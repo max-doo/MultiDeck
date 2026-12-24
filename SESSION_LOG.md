@@ -1,6 +1,433 @@
 
 
+## 2026-12-24
+
+### 20:57 | Antigravity
+
+- done: 修复插件托管 MCP 折叠区块误用 bg-surface-subtle/60 导致浅色模式下变成 60% 黑灰底色的问题
+- modified:
+  - `src/renderer/src/components/workbench/agent/AgentMcpSettings.tsx`
+- lesson: surface-subtle/surface-hover/surface-panel 在 tailwind.config.js 中使用固定 alpha 变量（无 <alpha-value>），禁止追加 Tailwind /透明度 修饰符，否则会把原 0.04 透明度覆盖成 0.6 纯黑
+
+### 20:56 | Antigravity
+
+- done: 重构自定义 MCP 列表与表单弹窗：分离插件托管的底层 MCP 为默认折叠区块，将 MCP 新增/编辑表单迁入统一 Modal（glass）并按 DESIGN.md 重排样式
+- modified:
+  - `src/renderer/src/components/workbench/agent/AgentMcpSettings.tsx`
+  - `src/renderer/src/components/workbench/agent/AgentPluginsSettings.tsx`
+
+### 20:47 | Antigravity
+
+- done: 收紧 browser-use 决定性动作检测：区分真实导航链接与操作控件、分开检测 text 与 ariaLabel、剥离描述态/时间/名词短语并限制链接/控件长度与元信息模式，同时将 browser_type 触发收窄为 submit=true；补全单测消除头条「2小时前发布」文章链接误报
+- decision: 保留短操作链接（如 <a href='/checkout'>去结算</a>、<a href='/pay'>Pay now</a>）和伪按钮链接（# / javascript:）的不可逆拦截，同时放行长标题/元信息内容卡片链接；描述态短语采用先剥离再匹配词表以保留复合按钮里的真实动作词（如「删除已发布文章」仍命中删除）
+- added:
+  - `src/main/services/browserUse/consequentialActions.test.ts`
+- modified:
+  - `src/main/services/browserUse/consequentialActions.ts`
+  - `src/main/services/browserUse/BrowserUseService.ts`
+- lesson: browser-use 决定性动作判定不可把 text 与 ariaLabel 拼接做裸中文子串匹配，必须结合 tag/href、元信息特征与描述态短语剥离，避免文章时间戳（如「2小时前发布」）绕过域名授权与 bypass 强弹审批
+- unresolved: 需在 pnpm run dev 中实测头条文章链接点击、真实发布/删除按钮拦截及 browser_type submit=false/true 行为
+
+### 20:38 | Antigravity
+
+- done: 修复侧边栏浏览器面板 surface 归属错判（kb-panel-* 误判为 free）；扩展 browser_tabs 支持全量枚举（active/background/hibernated/start-page）与 action=select 切换唤醒；校准 browser_* 与 computer-use 边界（不封禁无专用工具的 MultiDeck 非网页原生 UI，严禁替代内置网页/标签或点击权限审批卡/Agent 侧边栏），并修正 deferredToolsCatalog 中 tool_search limit=10
+- decision: 复用现有 browser_tabs 工具扩展 action=list|select 而非新增第 10 个工具，保持与 playwright-mcp 对齐并配合 limit 10 一次激活全部 9 个 browser_* 工具；computer-use 对自身应用采用分层边界而非一刀切禁令
+- added:
+  - `src/shared/types/browserUse.ts`
+  - `src/renderer/src/utils/browserTabRouting.ts`
+  - `src/main/services/browserUse/browserUseTabs.test.ts`
+- modified:
+  - `src/main/services/browserUse/BrowserUseService.ts`
+  - `src/main/services/browserUse/index.ts`
+  - `src/main/services/browserUse/browserUseTools.ts`
+  - `src/main/ipc/browser.ts`
+  - `src/preload/domains/browser.ts`
+  - `src/renderer/src/components/pane-surfaces/web/WebTabView.tsx`
+  - `src/renderer/src/components/workbench/KbBrowserSurface.tsx`
+  - `src/renderer/src/components/free-workbench/content/FreeWebPaneContent.tsx`
+  - `src/renderer/src/App.tsx`
+  - `src/main/extensions/deferredToolsCatalog.ts`
+  - `src/main/services/permissionPolicy.ts`
+  - `build/skills/internal/computer-use/SKILL.md`
+- lesson: browser_tabs list 切换标签前必须先同步挂 waitForNextBrowserUsePaneWcId 再调用 activateTab/webActivateTab/routeKbPanel；已是当前可见激活态时绝不能走 waitForNext，否则会因不重触发登记而 6s 超时
+- lesson: pi tool_search 默认 DEFAULT_TOOL_SEARCH_LIMIT=8，9 个 browser_* 工具必须在 deferredToolsCatalog 中提示 limit 10 才能一次全部激活
+- unresolved: 需要在 pnpm run dev 桌面环境下实测后台/休眠标签切换唤醒、侧边栏浏览器面板可见性及 Agent 对新边界提示词的遵循情况；另 out/ 需在下次 build 时纳入 browserUseTools.ts 末尾的 tabList 浅拷贝微调
+
+### 20:33 | Codex
+
+- done: browser use 指针默认高度 36px→32px
+- modified:
+  - `src/renderer/src/components/pane-surfaces/web/agentCursorSvg.ts`
+
+### 20:24 | Codex
+
+- done: browser use 指针默认高度 40px→36px（微调尺寸）
+- modified:
+  - `src/renderer/src/components/pane-surfaces/web/agentCursorSvg.ts`
+
+### 20:21 | Codex
+
+- done: browser use 指针改回 computer use 参考图同款圆润经典箭头（尖端+右翼+内凹缺口+左尾），填充改回主题蓝 --color-primary-rgb、白描边+蓝色柔光，点击涟漪同步改回 primary；边缘渐变保持 0.26/30px
+- modified:
+  - `src/renderer/src/components/pane-surfaces/web/agentCursorSvg.ts`
+  - `src/renderer/src/components/pane-surfaces/web/AgentControlOverlay.tsx`
+  - `docs/agent/browser-use-impl-contract.md`
+
+### 20:20 | Codex
+
+- done: 移除 Computer Use 自定义光标主题的全部接线、随包主题和临时产物；把屏幕边缘呼吸光改为项目主蓝与项目粉色配色。
+- context: 用户确认不再尝试 CUA 光标主题，并要求保留原来的柔和呼吸光样式，仅改为项目蓝粉渐变。
+- decision: 不覆盖 CUA 的 agent cursor 主题；边缘光继续使用三层 inset box-shadow 与 2.8 秒呼吸，仅替换为项目蓝和粉色。
+- modified:
+  - `src/main/services/ComputerUseIndicator.ts`
+  - `src/main/services/CuaDriverHost.ts`
+  - `src/main/services/AgentSessionService.ts`
+  - `src/main/services/bundledSkills.ts`
+  - `build/skills/internal/computer-use/SKILL.md`
+  - `build/skills/internal/computer-use/ORIGIN.md`
+  - `docs/agent/computer-use-skill-design.md`
+  - `.memory/KNOWLEDGE.md`
+- removed:
+  - `build/skills/internal/computer-use/themes/multideck.blue.cua-theme`
+  - `scratch/cua-cursor-theme/cua.default.lottie`
+  - `scratch/cua-cursor-theme/multideck-blue.lottie`
+  - `scratch/build_cua_blue_theme.py`
+- unresolved: 真实 Electron 桌面中的置顶、点击穿透与蓝粉呼吸光最终观感仍需人工验收。
+
+### 20:16 | Codex
+
+- done: browser use 指针改为 computer use 风格圆润对称箭头（accent-violet 填充 + 白描边 + 柔光，默认高度 30→40px，热点在 (0,0)），点击涟漪同步换 violet；边缘渐变透明度 0.42→0.26、渐隐 36→30px 降侵入感
+- modified:
+  - `src/renderer/src/components/pane-surfaces/web/agentCursorSvg.ts`
+  - `src/renderer/src/components/pane-surfaces/web/AgentControlOverlay.tsx`
+  - `docs/agent/browser-use-impl-contract.md`
+
+### 20:10 | Codex
+
+- done: 把 Computer Use 屏幕边缘光恢复为克制的内侧呼吸光并换成主题蓝/紫/浅青配色；为私有 CUA daemon 固定 multideck.blue 默认主题，消除漏传主题时的随机指针颜色。
+- context: 用户认为旋转渐变硬环侵入感过强，并要求仅调整此前呼吸光的颜色；同时发现 Agent 光标颜色随机变化。
+- decision: 恢复三层 inset box-shadow 与 2.8 秒呼吸节奏；daemon 启动时传 --cursor-theme multideck.blue，Skill 仍显式选择同一主题。
+- modified:
+  - `src/main/services/ComputerUseIndicator.ts`
+  - `src/main/services/CuaDriverHost.ts`
+  - `src/main/services/AgentSessionService.ts`
+  - `build/skills/internal/computer-use/SKILL.md`
+  - `docs/agent/computer-use-skill-design.md`
+  - `.memory/KNOWLEDGE.md`
+- unresolved: 真实 Electron 桌面中的边缘光置顶、点击穿透和最终指针观感仍需人工验收。
+
+### 20:04 | Codex
+
+- done: 将 Computer Use 光标改为主题蓝并让屏幕边缘光复用 Browser Use 的旋转渐变，补齐最终经验。
+- context: Computer Use 视觉提示与主题实现已通过静态检查、构建、私有 daemon 主题查询与无头渲染预览。
+- decision: 光标颜色由随包 multideck.blue.cua-theme 固定，屏幕边缘光由宿主透明置顶窗口绘制。
+- modified:
+  - `.memory/KNOWLEDGE.md`
+- unresolved: 真实 Electron 桌面中的置顶、全屏覆盖、点击穿透与光标最终观感尚未人工验收。
+
+### 20:03 | Codex
+
+- done: 将 Computer Use 光标替换为应用主题蓝 #3B82F6 的 multideck.blue CUA 主题，并把屏幕边缘光改为 Browser Use 同款旋转锥形渐变；daemon 通过私有主题目录加载主题，Skill 在 start_session 时指定主题。已通过主题构建、daemon 会话主题验证、headless 光效预览、lint、tsc 和 production build。
+- decision: 光标颜色用随包 .cua-theme 固定为主题蓝，而不是修改 CUA 默认会话调色板；边缘光复刻 AgentControlOverlay 的旋转 conic-gradient、0.42 透明度、0.5px 模糊和 36px 向内遮罩。
+- added:
+  - `build/skills/internal/computer-use/themes/multideck.blue.cua-theme`
+- modified:
+  - `src/main/services/ComputerUseIndicator.ts`
+  - `src/main/services/CuaDriverHost.ts`
+  - `src/main/services/bundledSkills.ts`
+  - `src/main/services/AgentSessionService.ts`
+  - `build/skills/internal/computer-use/SKILL.md`
+  - `build/skills/internal/computer-use/ORIGIN.md`
+  - `docs/agent/computer-use-skill-design.md`
+  - `.memory/KNOWLEDGE.md`
+- lesson: CUA 自定义 cursor theme 的产物文件名必须是 <theme-id>.cua-theme；CUA_DRIVER_CURSOR_THEME_DIR 可隔离主题库，start_session 的 cursor_theme 是 {theme_id, reduced_motion} 对象而非字符串。
+- unresolved: 实际桌面上的屏幕边缘旋转光、置顶层级与点击穿透尚未人工验收；尚未提供任意颜色选择 UI。
+
+### 20:00 | Codex
+
+- done: browser use 指针改为 computer use 风格的主题蓝箭头（--color-primary-rgb 填充 + 白色托底描边），控制会话期间常显（不再只在 500ms 动作窗口显示），导航后落到新视口中央
+- modified:
+  - `src/renderer/src/components/pane-surfaces/web/agentCursorSvg.ts`
+  - `src/renderer/src/components/pane-surfaces/web/AgentControlOverlay.tsx`
+  - `src/renderer/src/hooks/useBrowserUseWebview.ts`
+  - `src/main/services/browserUse/BrowserUseService.ts`
+  - `docs/agent/browser-use-impl-contract.md`
+
+### 19:58 | Codex
+
+- done: 修复 MCP 在对话中途停用后仍可调用的问题：在每次 MCP 工具执行前实时读取 mcp.json 启停状态，已停用或已移除的服务器直接阻止调用；不改变工具声明、不重载会话、不改懒加载策略。
+- context: 用户确认只修停用中途不生效的问题，保持全部 deferred + tool_search，不新增 UI 文案，并关注前缀缓存。
+- decision: 采用 tool_call 守卫做执行层撤销：避免 session.reload 改变工具列表导致前缀缓存失效，也避免会话重建；新会话仍按最新 mcp.json 加载。
+- added:
+  - `src/main/extensions/mcpEnabledGuard.ts`
+  - `src/main/services/mcpEnabledGuard.test.ts`
+- modified:
+  - `src/main/services/McpConfigService.ts`
+  - `src/main/services/mcpConfigTrust.test.ts`
+  - `src/main/services/AgentSessionService.ts`
+- lesson(promoted): MCP 配置只在会话 session_start 读取；要让停用在现有会话立即生效且不破坏前缀缓存，应在 tool_call 前读取实时配置并 block，而不是 mid-session 改工具声明或重载会话。
+- unresolved: 尚未在真实桌面会话中做停用后再让 Agent 调用的交互复验；MCP resource 工具与 URL/headers 编辑的现有会话热更新仍未覆盖。
+
+### 19:50 | Codex
+
+- done: browser use 常亮提示改为仅边缘一圈浅色应用渐变、向内 36px 渐隐，中间完全可见（去除整面颜色罩）
+- modified:
+  - `src/renderer/src/components/pane-surfaces/web/AgentControlOverlay.tsx`
+
+### 19:38 | Codex
+
+- done: browser use 发光改为控制会话级常亮：拆分 active(常亮渐变发光) 与 blocking(动作后500ms输入拦截)，Agent 运行结束/会话销毁/接管时熄灭，接管后下一动作恢复；渐变改为应用渐变语言(紫粉→蓝)
+- context: browser_* 工具经 resolveTargetOrError 登记控制会话归属，AgentSessionService 在 agent_end 与各清理路径调用 endControlSession
+- decision: 发光状态挂在 Agent 会话归属集合上而非 500ms 心跳；wait_for 只关输入拦截窗口不关发光
+- modified:
+  - `src/main/services/browserUse/BrowserUseService.ts`
+  - `src/main/services/browserUse/browserUseTools.ts`
+  - `src/main/services/AgentSessionService.ts`
+  - `src/main/webviewManager.ts`
+  - `src/preload/domains/browser.ts`
+  - `src/renderer/src/hooks/useBrowserUseWebview.ts`
+  - `src/renderer/src/components/pane-surfaces/web/AgentControlOverlay.tsx`
+  - `src/renderer/src/components/pane-surfaces/web/WebTabView.tsx`
+  - `src/renderer/src/components/WebviewCard.tsx`
+  - `docs/agent/browser-use-impl-contract.md`
+  - `docs/agent/browser-use-web-ai-dev-plan.md`
+- unresolved: 未在 pnpm run dev 里实跑 browser use 验收常亮消失时机与渐变观感
+
+### 19:30 | Codex
+
+- done: 继续收紧 Computer Use 懒加载并新增屏幕边缘呼吸光：daemon 改为首条获准的 cua-driver 命令前才启动；新增 ComputerUseIndicator 透明置顶点击穿透 overlay，按 Agent 回合淡入淡出；调研确认 CUA 光标颜色按主题机制控制。重新通过 node/web tsc、ESLint 与生产构建，并完成边缘光 HTML 无头渲染检查。
+- context: 屏幕边缘光做在 MultiDeck 主进程宿主层，不修改 CUA 工具协议；CUA 自带的 agent cursor 颜色由 session 调色板或自定义 .cua-theme 决定。
+- decision: daemon 启动从 buildSessionExtensions 移到 beforeToolCall 检测到 cua-driver 命令后；不提供简单 RGB 参数，因为 CUA 0.85 只支持主题级颜色，后续颜色设置应生成/加载应用私有 .cua-theme。
+- added:
+  - `src/main/services/ComputerUseIndicator.ts`
+- modified:
+  - `src/main/services/AgentSessionService.ts`
+  - `build/skills/internal/computer-use/SKILL.md`
+  - `docs/agent/computer-use-skill-design.md`
+  - `.memory/KNOWLEDGE.md`
+- lesson: CUA CLI 的动作命令需要宿主先启动嵌入式 daemon；将 start() 放在 beforeToolCall 检测到 cua-driver 命令之后再执行，可同时做到按需启动与命令前就绪。
+- lesson: Electron 屏幕边缘提示层应为每显示器一个 transparent/frame:false/alwaysOnTop/focusable:false/skipTaskbar 窗口，并立即 setIgnoreMouseEvents(true)，避免抢焦点或拦截点击。
+- lesson: CUA 0.85 agent cursor 的颜色不是可传入的 RGB 参数：默认按 session 取色并可启用 halo/glow 动效，真正自定义颜色需要一个受信任的 .cua-theme 编译产物。
+- unresolved: 屏幕边缘光只在无头 HTML 中检查了样式；实际 Electron 置顶、点击穿透与全屏应用覆盖仍需桌面验收。鼠标箭头颜色 UI（主题预设或自定义取色）尚未实现。
+
+### 19:15 | Codex
+
+- done: Context7 增加 OAuth 2.1 双鉴权：保留免 Key 与 CONTEXT7_API_KEY，同时支持系统浏览器授权和粘贴回调链接；修复模式切换专用 Header 残留、加强回调 state/redirect_uri 预检、消除授权页重复打开，并按真实字段展示配置状态。
+- context: 用户要求 Context7 与 Firecrawl 一样支持 OS 浏览器授权，无法自动回调时可粘贴回调链接，同时保留 API Key 模式；完成后独立 worker 审查。
+- decision: Context7 OAuth 使用 https://mcp.context7.com/mcp/oauth，沿用 pi 自动注册；浏览器仅由主进程打开，UI 只保留手动重新打开入口。
+- modified:
+  - `src/main/services/plugins/pluginConfig.ts`
+  - `src/main/services/plugins/pluginRegistry.ts`
+  - `src/main/services/PluginService.ts`
+  - `src/main/services/PluginService.test.ts`
+  - `src/main/services/plugins/pluginConfig.test.ts`
+  - `src/main/services/plugins/pluginRegistry.test.ts`
+  - `src/shared/types/plugin.ts`
+  - `src/renderer/src/components/workbench/agent/plugins/PluginSetupModal.tsx`
+  - `docs/agent/agent-plugin-system-design.md`
+- lesson(promoted): 远程 MCP 切鉴权模式时必须按 manifest 所有字段清除其他模式的 header/query/env，不能只移除 Authorization；粘贴 OAuth 回调需在 resolve 前校验 state 与 redirect_uri，避免毁掉 loopback 监听；授权 URL 只由主进程打开一次。
+- unresolved: 真实 Context7 账号的浏览器登录与令牌刷新仍需在开发桌面中用真实账号做交互验收。
+
+### 18:19 | Codex
+
+- done: 编写文件预览扩展（内置插件按需安装）开发设计文档并经独立 worker 审查修订；覆盖 DXF/DWG/3DM/SKP 四个首版扩展、独立非持久分区 webview 协议/CSP/桥接、签名索引分发、DWG 官方 zip 直链获取与 GPL 合规、rhino3dm/openskp 真实 API 与后续小众格式池。
+- context: 首版 4 个内置扩展默认不启用，用户在设置页或兜底卡片自行安装；不复用 Agent PluginService。
+- decision: 采用独立 Session webview 隔离；DWG 不重打包分发 GPL 二进制而由主进程直连官方 LibreDWG zip 校验哈希后本地提取；SKP 发布需真实 VFF/MFC 样本门禁。
+- added:
+  - `docs/workbench/workbench-preview-extension-design.md`
+- modified:
+  - `docs/DOCS_INDEX.md`
+- lesson(promoted): Electron protocol.handle 是 per-Session 作用域，独立 partition webview 必须单独注册协议 handler；CSP connect-src none 会阻断同源 fetch WASM；WebContents 无 close() 销毁 webview 应卸载 DOM；rhino3dm 9.x 用属性 API 且无 Mesh.createFromBrep；SKP 浏览器解码需传字节并可用 extractThumbnail 兜底。
+
+### 18:18 | Antigravity
+
+- done: 修复自动审批 maxTokens 硬编码 512 导致隐式推理模型截断回落问题：新增 resolveBackgroundMaxTokens 统一按思考档位分层放宽上限（off/low 4096、medium 10240、high+ 16384，按 model.maxTokens 钳制），同步对齐审批解释与会话自动命名；新增 modelFallbackReason 将自动审批失败/超时/截断/熔断原因透传到 ApprovalCard 并补全单测
+- modified:
+  - `src/shared/types/agentRuntime.ts`
+  - `src/main/services/agent/AgentModelApprovalCoordinator.ts`
+  - `src/main/services/agent/AgentSessionNamingService.ts`
+  - `src/main/services/PermissionEngine.ts`
+  - `src/main/services/AgentSessionService.ts`
+  - `src/preload/domains/shared.ts`
+  - `src/renderer/src/types/agent.ts`
+  - `src/renderer/src/components/workbench/agent/ApprovalCard.tsx`
+  - `src/main/services/agent/AgentModelApprovalCoordinator.test.ts`
+  - `src/main/services/agent/AgentSessionNamingService.test.ts`
+- lesson(promoted): pi-ai 的 openai-completions/openai-responses/google-generative-ai 及新版 Anthropic adaptive thinking 会把调用方传入的 maxTokens 直接透传，不自动叠加 thinkingBudget；后台辅助调用（审批/解释/命名）若给 512/1024，遇隐式开思考的网关模型极易撞 stopReason=length 截断且无正文。应按思考档位预留有界上限（如 off/low 4096、medium 10240、high+ 16384 并按 model.maxTokens 钳制），正常短输出提前 stop 不增成本；模型审批失败回落人工时应显式透出 fallback 原因，避免看似未触发自动审批。
+
+### 18:14 | Codex
+
+- done: 内置 Computer Use Skill：采用 CUA Driver 0.85.0 CLI，SKILL.md 与平台参考文档随包，新增应用私有 daemon 生命周期与 PATH 注入；Skill 元数据常驻、正文按需读取，不注册为默认工具；补充社区方案对比与加载策略设计稿。
+- context: 现有树含未提交插件系统改动；本次只在 Agent Skill/运行时相关文件增量接入，不触碰用户已有 CUA 默认 daemon。
+- decision: 不把 CUA 注册成 deferred MCP 工具组：tool_search 只能发现工具，不能发现 Skill；CUA 走随包 CLI + 应用私有 daemon，避免每会话 MCP 子进程和共享默认服务；安装包体积换离线可用。
+- added:
+  - `build/skills/internal/computer-use/SKILL.md`
+  - `build/skills/internal/computer-use/ORIGIN.md`
+  - `build/skills/internal/computer-use/LICENSE`
+  - `build/skills/internal/computer-use/README.md`
+  - `build/skills/internal/computer-use/WORKFLOW.md`
+  - `build/skills/internal/computer-use/RUNTIME.md`
+  - `build/skills/internal/computer-use/WINDOWS.md`
+  - `build/skills/internal/computer-use/MACOS.md`
+  - `build/skills/internal/computer-use/LINUX.md`
+  - `build/skills/internal/computer-use/BROWSER.md`
+  - `build/skills/internal/computer-use/RECORDING.md`
+  - `build/skills/internal/computer-use/EMBEDDING.md`
+  - `build/skills/internal/computer-use/VISUAL.md`
+  - `docs/agent/computer-use-skill-design.md`
+  - `src/main/services/CuaDriverHost.ts`
+- modified:
+  - `scripts/prepare-runtime.mjs`
+  - `src/main/services/agentRuntimeEnv.ts`
+  - `src/main/services/AgentSessionService.ts`
+  - `src/renderer/src/components/workbench/agent/skillIcons.ts`
+  - `docs/DOCS_INDEX.md`
+- lesson: Skill 的常驻路由广告与正文读取是两层懒加载；tool_search 只搜索/激活 deferred 或 codemode 工具，不搜索 Skill。
+- lesson: 随包 CLI 不等于可用：CUA CLI 在干净机器不会自动启动 daemon；应使用应用私有 socket 的 serve --embedded 并显式让模型命令带 --socket，不能连接用户默认服务。
+- lesson: DO_NOT_TRACK=1 是 CUA Driver 0.85 支持的无全局配置遥测退出方式；无需改写用户的 ~/.cua-driver/config.json。
+- unresolved: macOS CuaDriver.app 签名/TCC 授权路径与 Linux 运行时未在对应系统实机验收；NSIS 打包与桌面内真实 GUI 操作尚未做人工验收。
+
+### 16:57 | Codex
+
+- done: 收尾 CLI 生命周期：状态探测不再占用用户动作锁，退出时统一回收全部在途子进程；补充插件 OAuth 失败回滚与 UI 回调粘贴可用性
+- context: 最终 lint、Node/Web 定向 tsc、20 项插件与安全单测、生产构建均通过
+- modified:
+  - `src/main/services/plugins/pluginCliRuntime.ts`
+  - `src/main/services/PluginService.ts`
+  - `src/renderer/src/components/workbench/agent/AgentPluginsSettings.tsx`
+  - `src/renderer/src/components/workbench/agent/plugins/PluginSetupModal.tsx`
+  - `src/renderer/src/components/workbench/agent/AgentMcpSettings.tsx`
+- unresolved: 最终独立 worker 复核因模型额度限制未完成；未做桌面手动视觉验收、真实 OAuth/飞书登录与 NSIS 重打
+
+### 16:50 | Codex
+
+- done: 按 v2.1 规格落地插件系统：10 款静态清单、双载体 PluginService、MCP 探针与 OAuth 编排、飞书 CLI 下载校验/取消/退出清理、插件 IPC/Preload、Agent 插件三视角 UI、MCP/Skills 联动与安全/备份/运行时加固
+- context: 用户并行修改的 workbenchService/FileTypeIcon/WorkbenchFileSurface 保持原样；已有联网搜索改动保留
+- decision: mcp.json/mcp-auth.json 用敏感文件名走询问，agentDir/bin 进保护根硬拒；已有 OAuth 测试沿用真实凭据存储以保留刷新令牌轮转；钉钉首批用四子能力 paste-url 部分配置
+- added:
+  - `src/shared/types/plugin.ts`
+  - `src/preload/domains/plugin.ts`
+  - `src/main/ipc/plugin.ts`
+  - `src/main/services/PluginService.ts`
+  - `src/main/services/PluginService.test.ts`
+  - `src/main/services/mcpCredentialStore.ts`
+  - `src/main/services/plugins/`
+  - `src/main/services/agentRuntimeEnv.test.ts`
+  - `src/main/services/backupPluginIsolation.test.ts`
+  - `src/main/services/mcpConfigTrust.test.ts`
+  - `src/main/services/permissionPolicy.pluginPaths.test.ts`
+  - `src/renderer/src/components/ui/ToggleSwitch.tsx`
+  - `src/renderer/src/components/workbench/agent/AgentPluginsSettings.tsx`
+  - `src/renderer/src/components/workbench/agent/plugins/`
+  - `build/skills/plugin-assets/`
+- modified:
+  - `scripts/prepare-runtime.mjs`
+  - `src/main/ipc/context.ts`
+  - `src/main/ipcHandlers.ts`
+  - `src/main/services/AgentSessionService.ts`
+  - `src/main/services/McpConfigService.ts`
+  - `src/main/services/agentRuntimeEnv.ts`
+  - `src/main/services/backupService.ts`
+  - `src/main/services/bundledSkills.ts`
+  - `src/main/services/mcpKernelBridge.ts`
+  - `src/main/services/permissionPolicy.ts`
+  - `src/preload/index.ts`
+  - `src/renderer/src/components/icons/AppIcon.tsx`
+  - `src/renderer/src/components/workbench/agent/AgentMcpSettings.tsx`
+  - `src/renderer/src/components/workbench/agent/AgentSkillsSettings.tsx`
+  - `src/renderer/src/pages/SettingsPage.tsx`
+  - `src/renderer/src/store/appStore.ts`
+- lesson(promoted): pi 的 FileAuthStorageBackend 只读也会创建 mcp-auth.json，应用侧需懒落盘后端；MCP 校验函数在 core/mcp-servers.js 而非 extensions/mcp/config.js；OAuth 回调粘贴必须在等待期间保持可提交
+- unresolved: 未做桌面手动视觉验收与真实 OAuth/飞书登录全流程；NSIS 安装包未重打；完整 vitest 仍有 26 项因缺少 scratch/markdown-inventory 语料夹具失败
+
+### 16:38 | Codex
+
+- done: 修复 DXF 等不支持预览的文件被强行按文本送入 Markdown 编辑器导致渲染进程卡死（且因关闭走渲染 IPC 无法关窗）的问题；other 类型统一展示不支持预览卡片并允许用系统默认程序打开；主进程 readFile 对 other 直接返回空内容；未识别扩展名文件图标改为带问号图标（file_question）。
+- context: 工作区存在其它任务的未提交改动（含 AppIcon.tsx、SESSION_LOG.md 等），本次只叠加 DXF/不支持预览修复。
+- added:
+  - `src/main/services/workbenchService.readFile.test.ts`
+- modified:
+  - `src/main/services/workbenchService.ts`
+  - `src/renderer/src/components/workbench/WorkbenchFileSurface.tsx`
+  - `src/renderer/src/components/workbench/FileTypeIcon.tsx`
+  - `src/renderer/src/components/icons/AppIcon.tsx`
+- lesson(promoted): Workbench category==='other' 不能只靠前 1024 字节是否含 NUL 判断可否进 Markdown 编辑器：DXF 等 ASCII 图纸/结构化文本无 NUL，会被误判为普通文本进入 BlockNote 富文本解析卡死主线程，进而让经渲染进程转发的 window-close 也失效；other 应始终走轻量不支持预览卡片且后端 readFile 返回空内容。
+- unresolved: 未在 pnpm run dev 桌面 GUI 中实测（避免干扰用户当前运行实例且未获 computer use 授权）。
+
+### 16:13 | Antigravity
+
+- done: 吸收独立架构评审意见，将插件系统设计文档升级为 v2.1 可执行规格（关闭 6 项 P0、6 项 P1、5 项 P2 缺陷与契约缺口），同步更新 DOCS_INDEX
+- modified:
+  - `docs/agent/agent-plugin-system-design.md`
+  - `docs/DOCS_INDEX.md`
+
+### 15:22 | Antigravity
+
+- done: 补充插件系统 v2 前端设计：修正 Agent 二级标签实名，新增 Agent→插件市场标签页并将 MCP 归并其下（原 Skill 和 MCP 收敛为 Skills），设计发现/已安装/自定义 MCP 三视角与 ui/Modal 统一向导，同步更新文档索引
+- modified:
+  - `docs/agent/agent-plugin-system-design.md`
+  - `docs/DOCS_INDEX.md`
+
+### 15:15 | Antigravity
+
+- done: 将插件系统设计文档升级为 v2 实施方案（双载体、内核原生探针与 OAuth 2.1 复用、Agent→能力落点、首批 10 款纳入与 6 类裁剪），并同步更新文档索引
+- modified:
+  - `docs/agent/agent-plugin-system-design.md`
+  - `docs/DOCS_INDEX.md`
+
+### 15:03 | Codex
+
+- done: 设置页新增联网搜索平台下拉（默认自动，含内置网页搜索选项），优化 auto 候选排序，指定平台认证失败级联与 SERP 兜底
+- context: 原 web_search 的 auto 候选按 listPlatformIds 字母序排列（arena/chatglm 排在 perplexity 前），非 auto 指定平台认证失败直接报错不走级联或 SERP；用户确认方案后追加要求支持关闭 AI 平台仅用内置搜索。
+- decision: 1. 配置键 agent_web_search_platform 存 electron-store（默认 auto，可选 builtin 或 13 个适配 AI 平台），纳入备份白名单；2. 解析优先级：模型显式非 auto 的 platform > 用户默认配置 > auto，模型传 auto 时也尊重用户默认；3. builtin 跳过全部 AI 平台直接返回 DuckDuckGo/Bing 结果链接；4. 候选排序为首选置顶、已登录优先于未知、无进行中后台任务优先、停止信号已适配优先、搜索质量顺序；5. 普通问答候选全部认证/能力不可用时走 SERP 兜底，research=true 在 AI 模式不走 SERP。
+- added:
+  - `src/shared/utils/webSearchPlatform.ts`
+  - `src/main/services/webSearchCandidates.test.ts`
+  - `src/main/services/webSearchTool.test.ts`
+  - `src/renderer/src/components/workbench/agent/AgentWebSearchSettings.tsx`
+- modified:
+  - `src/main/services/webSearchTool.ts`
+  - `src/main/services/AgentSessionService.ts`
+  - `src/main/ipc/agent.ts`
+  - `src/preload/domains/agent.ts`
+  - `src/renderer/src/types/agent.ts`
+  - `src/renderer/src/pages/SettingsPage.tsx`
+  - `src/shared/types/backup.ts`
+  - `docs/agent/web-ai-mode-design.md`
+- lesson(promoted): Vitest 中测试含顶层 new Function('s','return import(s)') 的工具模块时，可在 vi.hoisted 中 Proxy 拦截 Function 构造并换用 vm.runInNewContext 配 importModuleDynamically: vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER 的原生 import。
+
+### 14:58 | Antigravity
+
+- done: OTA 更新重启守卫改为按终端活跃子进程判定：新增纯逻辑模块 terminalActivity.ts（BFS 进程树复用、basename 脱敏、自定义 executable 会话与查询失败 fail-closed 拦截），接入 TerminalService.inspectActiveSessions 与 ipcHandlers.getUpdateWorkBlocker，补充单测并同步 docs/design/in-app-update.md
+- context: Windows node-pty 实测空闲 cmd/powershell/pwsh 子进程表为空（conhost 挂在宿主而非 shell 下），ping 子进程运行中正确拦截并在退出后恢复放行
+- decision: 选择方案 A（精确检测 + fail-closed + basename 提示），不在 UpdateModal 引入强杀绕过按钮
+- added:
+  - `src/main/services/terminalActivity.ts`
+  - `src/main/services/terminalActivity.test.ts`
+- modified:
+  - `src/main/services/TerminalService.ts`
+  - `src/main/ipcHandlers.ts`
+  - `docs/design/in-app-update.md`
+
 ## 2026-12-23
+
+### 18:12 | Antigravity
+
+- done: 编写 GitHub 仓库更名实施方案文档，同步 DOCS_INDEX 并登记 TODO
+- decision: 采用方案 1：同账号原位 Rename、永久不复用旧名占位仓、永久冻结 multideck-update.json 的 repository 为 max-doo/MultiChat-desk
+- added:
+  - `docs/design/repo-rename-implementation.md`
+- modified:
+  - `docs/DOCS_INDEX.md`
+  - `TODO.md`
+
+### 17:43 | Antigravity
+
+- done: 发布 MultiDeck v1.3.10 到 GitHub Releases（Latest）：推送 main 与 tag v1.3.10（a87cc6b0），通过 GitHub Actions 完成 macOS 双架构 DMG 构建（run 51289751743），下载校验三平台包并用离线 Ed25519 私钥签署 multideck-update.json/.sig，上传全部 5 个资产并正式发布
+- modified:
+  - `.memory/KNOWLEDGE.md`
+  - `.memory/INDEX.md`
+- lesson: GitHub Actions macOS artifact 大文件下载用 gh run download 会因无断点续传触发 unexpected EOF，应取重定向 URL 后用 curl.exe -C - --retry 20 续传；macos-15 arm64 算力紧张时会被排队 15 分钟自动取消（无步骤日志，需查 check-runs annotations），gh run rerun --failed 重跑即可保留已成功的 x64 产物
 
 ### 16:14 | Antigravity
 
@@ -553,563 +980,4 @@
 - done: 重打 Windows NSIS 安装包（1.3.9，含 12-17 之后的 EPUB/暗黑主题/Skill 图标改动）
 - context: 用户请求打包最新安装包；HEAD=3a676ef4；工作区仅有 docs 与 SESSION_LOG/TODO 未提交改动
 - lesson: build:win:nsis 会同时覆盖 dist/win-unpacked 与 dist/MultiDeck.Setup.<version>.exe，产物约 139MB，NotSigned
-
-## 2026-12-17
-
-### 21:18 | Codex
-
-- done: 按第二版原型编写无限画布开发实施计划，明确逐节点操作、代码复用、文件兼容、AI 四条路径与七阶段验收。检查本地链接、示例 JSON 引用和人日合计。
-- decision: 优先验证现有 DOM 和 SVG 画布代码的移植，使用 .canvas 与 MultiDeck 扩展，保留独立导图，AI 仅按用户显式选择的材料运行。
-- added:
-  - `docs/workbench/infinite-canvas-implementation-plan.md`
-- modified:
-  - `docs/DOCS_INDEX.md`
-
-### 21:04 | Codex
-
-- done: 完成无限画布 V2 独立 HTML 原型，移植 infinite-canvas 视口，新增节点内双通道模拟、拖线创建、生成版本及输入更新提示；无头 Chromium 验证停止重试、导图生图、连线与 JSON 往返
-- decision: 保留 V1。V2 内嵌仓库已有 React 18 及许可声明，生成过程完全离线，不接真实模型和业务数据。
-- added:
-  - `docs/prototypes/infinite-canvas-v2.html`
-- modified:
-  - `docs/DOCS_INDEX.md`
-
-### 20:30 | Codex
-
-- done: 制作文档工作台无限画布离线交互原型，串联文件引用、AI 观点与导图，支持查看和导入导出 .canvas JSON，已通过无头 Chromium 交互与往返验证
-- decision: 基础结构采用 JSON Canvas 1.0，独立文件用工作区相对路径引用，multideck 字段保留生成记录，可另存不带扩展的副本。原型仅模拟 AI，不接入应用。
-- added:
-  - `docs/prototypes/infinite-canvas.html`
-- modified:
-  - `docs/DOCS_INDEX.md`
-
-### 20:03 | Codex
-
-- done: 按独立主题本地提交当前修改：补齐多 AI 审查的上下文约束，并为内置 Skill 配置专属图标；未推送
-- context: 提交前 lint 与渲染端 tsc --noEmit 通过；桌面手动视觉验证仍未执行
-- decision: Skill 审查提示词与渲染层图标映射分别提交，SESSION_LOG 独立收尾并保留现有未验证项
-- modified:
-  - `SESSION_LOG.md`
-
-### 20:01 | Codex
-
-- done: multi-ai-review skill 补齐外部 AI 无工作区访问的约束：材料须自带项目背景与相关代码上下文，不可用路径清单代替；提示词要求材料未覆盖处标存疑；合成前须回工作区核验再采纳或驳回
-- modified:
-  - `build/skills/internal/multi-ai-review/SKILL.md`
-
-### 19:59 | Codex
-
-- done: 调整内置 skill 图标：docx 改为带 W 的 Word 文档图标，html-report 改为报纸图标
-- context: 用户反馈原 docx 文档图标和 html-report 地球图标不贴合功能
-- decision: 在 AppIcon 新增单色描边 WordIcon，复用 lucide Newspaper 作为 html-report 图标
-- modified:
-  - `src/renderer/src/components/icons/AppIcon.tsx`
-  - `src/renderer/src/components/workbench/agent/skillIcons.ts`
-- unresolved: dev 桌面实际渲染观感未验证（14px 下 W 字形清晰度）
-
-### 19:57 | Codex
-
-- done: 给内置 skill 配置专属图标：/ 菜单与输入框 chip 按 bundled skill 名称映射语义图标，非内置 skill 仍用闪电图标
-- context: 用户希望内置 skill 与项目/用户 skill 在图标上有区分，8 个内置 skill 各有专属图标
-- decision: 仅在渲染层按 source==='bundled' 且名称查表解析图标，未改主进程 skill 数据契约
-- added:
-  - `src/renderer/src/components/workbench/agent/skillIcons.ts`
-- modified:
-  - `src/renderer/src/components/workbench/agent/AgentComposer.tsx`
-  - `src/renderer/src/components/workbench/agent/AgentComposerEditor.tsx`
-- unresolved: dev 桌面手动验证未执行（/ 菜单与 chip 图标渲染）
-
-### 19:55 | Codex
-
-- done: 按可独立回滚主题将当前工作区拆分为七组本地提交，覆盖 Harness 提示词裁剪、iframe 滚动条、EPUB 编辑脏状态与导航布局、暗黑主题可读性与 Git gutter 配色；未推送。
-- context: 提交前 git diff --check、pnpm run lint、node/web 两侧 tsc --noEmit 均通过；vitest markdown 全量 1413 项通过，26 项因 scratch/markdown-inventory/corpus 语料缺失失败，与本次改动无关；未启动桌面手动验收。
-- decision: 按 SESSION_LOG 中的 9 条工作记录映射主题；iframeScrollbar 共享文件随滚动条主题提交，EPUB 编辑器主题样式移除与脏状态同步随 EPUB 脏状态修复提交；主题 token 拆为暗黑信息按钮与 Git gutter 两组；会话日志按 hunk 分入对应提交，创建时间记为 19:55。
-
-### 19:50 | Codex
-
-- done: 恢复浅色模式下工作台 Git 行内标记的重构前配色，暗色保持不变
-- context: 用户反馈设计系统重构后浅色模式下 Git 修改标记由 #38bdf8 变为深蓝 #1e40af，视觉过重
-- decision: 为工作台 Gutter 增/改/删色条与竖排标签新增 git-gutter 语义 token：浅色恢复重构前取值，暗色沿用原状态前景；源码编辑器、预览覆盖层与行号 Gutter 统一消费新 token
-- modified:
-  - `src/renderer/src/styles/themeTokens.css`
-  - `src/renderer/src/styles/themeTokens.test.ts`
-  - `src/renderer/src/assets/index.css`
-  - `tailwind.config.js`
-  - `DESIGN.md`
-
-### 19:44 | Codex
-
-- done: 修复暗黑模式下工作台「发送到 AI」悬浮按钮背景透明度过高、透出底层正文的问题
-- context: 用户截图指出暗黑模式下按钮背后的文档文字直接透出；原 info-action-surface 在暗色作用域仅 0.15 不透明度且无背景模糊，与相邻状态胶囊的可读性不一致
-- decision: 将暗黑作用域的 info-action-surface 改为不透明深蓝底(30 46 77)、悬停底(37 57 96)，并提高描边透明度(0.4/0.62)；组件仍只消费语义 token，浅色及纸白/羊皮纸作用域保持不变
-- added:
-  - `scratch/send-ai-before.png`
-  - `scratch/send-ai-after.png`
-- modified:
-  - `src/renderer/src/styles/themeTokens.css`
-  - `src/renderer/src/styles/themeTokens.test.ts`
-
-### 19:42 | Codex
-
-- done: 调整 EPUB 预览顶栏：将阅读/编辑模式切换分段控件移到排版/背景与保存/放弃更改之后再置于打开外链按钮之前，右对齐下分段控件位置不再随模式切换左右跳动
-- modified:
-  - `src/renderer/src/components/workbench/epub/WorkbenchEpubDocument.tsx`
-
-### 19:31 | Codex
-
-- done: 修复 EPUB 编辑未做修改也提示保存：编辑 iframe 主题样式改由根属性 CSS 驱动，不再写入 body.style，避免 MutationObserver 误报脏状态；宿主按 dirty 布尔双向同步；源码子模式与章节切换按基准 XHTML 比较，撤销回到原内容不再标记未保存
-- modified:
-  - `src/shared/utils/epubRuntime.ts`
-  - `src/renderer/src/components/workbench/epub/WorkbenchEpubDocument.tsx`
-- lesson(promoted): iframe 编辑器以 body.innerHTML 快照判脏时，宿主注入的 body.style 会触发 MutationObserver 误报脏，且会混入序列化结果；展示样式应放在 html 根或 CSS 规则
-- lesson(promoted): doUndo/doRedo 恢复 innerHTML 后需同步 observer.takeRecords()，否则异步回调会在 isApplyingHistory 复位后再次误报脏
-
-### 19:23 | Codex
-
-- done: 回补 Harness 审查的 9 项约束与触发条件，覆盖未提交改动、根因排错、最终交付、Web AI 路由、长期记忆及 4 个 Skill。核对渲染结果并用 o200k_base 测量，固定样本 5682 → 5764，另一环境 5796。
-- modified:
-  - `src/main/extensions/systemPromptTrim.ts`
-  - `src/main/extensions/deferredToolsCatalog.ts`
-  - `src/main/services/memoryPrompt.ts`
-  - `build/skills/internal/docx/SKILL.md`
-  - `build/skills/internal/xlsx/SKILL.md`
-  - `build/skills/internal/html-report/SKILL.md`
-  - `build/skills/internal/workbench-assets/SKILL.md`
-
-### 19:16 | Codex
-
-- done: 精简 Harness 内置 8 个 Skill 描述、Miao 行为与记忆规则、读取策略、延迟目录和 Worker 工具说明。按开发会话固定 16 工具、排除外部 Skill 与项目指令，用修改前后源码重建并测得 o200k_base 7958 → 5682。验证参数结构、正文、动态配额、目录状态及 shell 单测。
-- modified:
-  - `build/skills/internal/docx/SKILL.md`
-  - `build/skills/internal/html-report/SKILL.md`
-  - `build/skills/internal/multi-ai-review/SKILL.md`
-  - `build/skills/internal/pdf/SKILL.md`
-  - `build/skills/internal/pptx/SKILL.md`
-  - `build/skills/internal/skill-creator/SKILL.md`
-  - `build/skills/internal/workbench-assets/SKILL.md`
-  - `build/skills/internal/xlsx/SKILL.md`
-  - `src/main/extensions/deferredToolsCatalog.ts`
-  - `src/main/extensions/systemPromptTrim.ts`
-  - `src/main/services/SubagentService.ts`
-  - `src/main/services/agentGuidancePrompt.ts`
-  - `src/main/services/memoryPrompt.ts`
-  - `src/main/services/memoryTool.ts`
-  - `src/main/services/subagentTools.ts`
-  - `src/main/services/subagentTypes.ts`
-
-### 19:10 | Codex
-
-- done: EPUB 阅读器底部章节导航按方案一调整：底栏内容与当前版心同宽，上一章/下一章收进正文列两侧，并改为浅底描边按钮。
-- context: 用户确认采用方案一，解决最大化窗口下章节按钮贴近窗口边缘、不显眼且切换距离远的问题。
-- decision: 底栏外层仍横跨面板，内层 maxWidth 跟随窄/中/宽版心与还原原书样式的 960px；章节信息居中，长章节名保持截断。
-- modified:
-  - `src/renderer/src/components/workbench/epub/WorkbenchEpubDocument.tsx`
-
-### 19:03 | Codex
-
-- done: 沉淀 iframe 滚动条注入经验到知识库与路由索引。
-- modified:
-  - `.memory/INDEX.md`
-  - `.memory/KNOWLEDGE.md`
-  - `SESSION_LOG.md`
-
-### 19:03 | Codex
-
-- done: 统一应用内 iframe 的滚动条样式：EPUB、HTML 代码块预览、HTML 文件标注/可视化编辑、外部 HTML 嵌入和 draw.io 本地查看器均使用 8px 透明轨道与主题化 thumb。
-- context: 用户要求 EPUB 阅读器先与编辑器/预览器滚动条一致，随后扩展为所有 iframe。
-- decision: 抽出 src/shared/utils/iframeScrollbar.ts 作为共享规则；HTML 可视化编辑按阅读主题传递 iframeTheme；强制浅色 HTML 文档固定使用浅色 thumb；跨域 draw.io 在线编辑器无法由宿主注入 CSS。
-- added:
-  - `src/shared/utils/iframeScrollbar.ts`
-- modified:
-  - `src/main/index.ts`
-  - `src/main/services/epubService.test.ts`
-  - `src/renderer/public/drawio/viewer.html`
-  - `src/renderer/src/components/workbench/WorkbenchCodePreview.tsx`
-  - `src/renderer/src/components/workbench/WorkbenchHtmlVisualEditor.tsx`
-  - `src/renderer/src/components/workbench/htmlPreview/htmlPreviewUtils.ts`
-  - `src/renderer/src/components/workbench/markdown/nodes/codeBlockHtml.test.ts`
-  - `src/renderer/src/components/workbench/markdown/nodes/fileEmbed.test.ts`
-  - `src/shared/utils/epubRuntime.ts`
-  - `src/shared/utils/workbenchHtmlAnnotations.ts`
-  - `src/shared/utils/workbenchHtmlEditor.ts`
-  - `src/shared/utils/workbenchHtmlEmbed.ts`
-- lesson(promoted): iframe 是独立文档，不继承宿主 CSS 变量和滚动条规则；应用内 iframe 需注入共享滚动条样式，跨域 iframe 受同源策略限制无法注入。
-- unresolved: 尚未在 pnpm run dev 中做桌面视觉验收；跨域 draw.io 在线编辑器 iframe 不受宿主样式控制。
-
-### 18:43 | Codex
-
-- done: 按主题拆分并本地提交当前工作区：外观设置与暗黑主题色阶、当前会话 AI 自动命名、EPUB 电子书预览与轻度编辑；未推送。
-- context: 工作区包含并行产生的三条改动线；提交前通过 EPUB/主题 14 项单测、全量 lint、node/web 类型检查与 pnpm run build。
-- decision: 主题、会话重命名与 EPUB 各自独立提交，共享文件按 hunk 拆分，仓库会话记录单独收尾提交。
-- modified:
-  - `.memory/INDEX.md`
-  - `.memory/KNOWLEDGE.md`
-  - `SESSION_LOG.md`
-
-### 18:25 | Antigravity
-
-- done: 恢复方案A（微冷炭灰）暗色主色调，并保留浏览器/终端标签条及Markdown/XLSX/HTML预览工具栏的surface-chrome层级对齐修复
-- modified:
-  - `src/renderer/src/styles/themeTokens.css`
-  - `src/shared/utils/epubRuntime.ts`
-  - `src/renderer/src/components/workbench/WorkbenchReaderThemePicker.tsx`
-  - `src/renderer/src/assets/index.css`
-  - `src/renderer/src/components/pane-surfaces/web/WebTabStrip.tsx`
-  - `src/renderer/src/components/pane-surfaces/terminal/TerminalPaneContent.tsx`
-  - `src/renderer/src/components/workbench/markdown/toolbar/WorkbenchToolbar.tsx`
-  - `src/renderer/src/components/workbench/WorkbenchXlsxDocument.tsx`
-  - `src/renderer/src/components/workbench/htmlPreview/HtmlPreviewLightbox.tsx`
-  - `DESIGN.md`
-- lesson(promoted): 浏览器与终端标签栏槽位应使用surface-chrome而非surface-elevated，使活动标签(surface-solid)向上凸起并与下方地址栏/内容区自然衔接
-
-### 17:48 | Antigravity
-
-- done: 按方案A（微冷炭灰）重构深色模式色阶体系与表面/前景语义绑定，修复三栏明度错位、色温混搭及分段控件凹陷问题
-- modified:
-  - `tailwind.config.js`
-  - `src/renderer/src/styles/themeTokens.css`
-  - `src/shared/utils/epubRuntime.ts`
-  - `src/renderer/src/assets/index.css`
-  - `src/renderer/src/components/workbench/WorkbenchPreviewChrome.tsx`
-  - `src/renderer/src/components/workbench/WorkbenchSourceToolbar.tsx`
-  - `src/renderer/src/components/workbench/epub/WorkbenchEpubDocument.tsx`
-  - `src/renderer/src/components/workbench/epub/EpubSidebar.tsx`
-  - `src/renderer/src/components/workbench/WorkbenchReaderThemePicker.tsx`
-  - `src/renderer/src/components/Layout.tsx`
-  - `src/renderer/src/components/workbench/AgentCard.tsx`
-  - `src/renderer/src/components/workbench/files/WorkbenchFileTree.tsx`
-  - `src/renderer/src/styles/themeTokens.test.ts`
-  - `DESIGN.md`
-- lesson(promoted): 深色模式下需拆分文档工具栏表面(surface-chrome)与抬升滑块表面(surface-elevated)，防止工具栏反亮于正文画布及分段控件选中态凹陷
-
-### 17:34 | Codex
-
-- done: 将深色模式背景渐变改为与浅色一致的底部径向四段结构，使用低明度暖金、暗玫瑰、深蓝和深色基底
-- context: 用户希望深色渐变与浅色类似，但保留深色模式色系；未触碰现有其他未提交改动
-- decision: 沿用浅色 radial-gradient(ellipse at bottom) 的 0%/30%/65%/100% 停靠点，深色使用 #262017、#241b24、#171d29、#101115
-- modified:
-  - `src/renderer/src/styles/themeTokens.css`
-
-### 17:30 | Codex
-
-- done: 彻底删除渐变样式选择与另外两套色板；深色模式固定使用原第三套浅雾柔和渐变，设置面板仅保留渐变开关
-- context: 用户明确要求渐变样式不可配置，暗黑模式只采用第三种方案
-- decision: 移除 DarkGradientPalette、色板持久化与 IPC、data-grad-palette 和多余 CSS；深色渐变直接挂在 html[data-app-theme='dark'] 上，由 gradientEnabled 控制显隐
-- modified:
-  - `src/shared/types/appAppearance.ts`
-  - `src/shared/types/backup.ts`
-  - `src/main/services/AppThemeService.ts`
-  - `src/main/ipc/windowShell.ts`
-  - `src/preload/index.ts`
-  - `src/renderer/src/store/appearanceStore.ts`
-  - `src/renderer/src/styles/themeTokens.css`
-  - `src/renderer/src/components/AppearanceSettingsSection.tsx`
-
-### 17:28 | Codex
-
-- done: 修复 EPUB 暗黑模式勾选还原原书样式时正文变黑的问题，保留原书排版并强制可读浅色文字
-- modified:
-  - `src/shared/utils/epubRuntime.ts`
-
-### 17:25 | Codex
-
-- done: 重排外观设置面板并补充颜色模式图标；渐变开关改为即时反馈并校验主进程返回状态；确认浅色关闭渐变为淡蓝纯色、深色关闭渐变为当前深色纯底
-- context: 用户反馈分段控件铺满整行且渐变开关点击无反馈；同时确认关闭渐变的纯色背景预期
-- decision: 颜色模式保持紧凑右对齐分段控件并加太阳/月亮/窗口图标；渐变开关先乐观更新界面，IPC 失败时回滚；纯色回退保持浅色 #EBF4FF、深色 #101115
-- modified:
-  - `src/renderer/src/components/AppearanceSettingsSection.tsx`
-
-### 17:23 | Codex
-
-- done: 在会话重命名弹窗的自动命名菜单新增「重命名当前会话」，复用命名模型为当前会话生成标题并回填输入框
-- context: 重命名弹窗原本只有批量补齐未命名对话，无法为当前已有标题的会话重新生成 AI 标题
-- decision: 单会话命名只返回生成结果回填输入框，不直接写入会话，用户点击保存后走既有 renameSession 落盘；批量补齐逻辑保持不变
-- modified:
-  - `src/main/services/AgentSessionService.ts`
-  - `src/main/ipc/agent.ts`
-  - `src/preload/index.ts`
-  - `src/renderer/src/types/agent.ts`
-  - `src/renderer/src/components/RenameModal.tsx`
-  - `src/renderer/src/components/HistoryDrawer.tsx`
-  - `src/renderer/src/components/workbench/agent/AgentOverlayHost.tsx`
-  - `src/renderer/src/components/workbench/agent/AgentSessionNamingAction.tsx`
-  - `docs/design/agent-session-renaming-entry-design.md`
-
-### 17:22 | Codex
-
-- done: 为 EPUB 原书样式模式增加运行时内联背景兜底，确保暗黑主题不被原书背景覆盖
-- modified:
-  - `src/shared/utils/epubRuntime.ts`
-
-### 17:18 | Codex
-
-- done: 简化外观与主题设置：颜色模式改为分段控件，渐变改为开关并支持浅色/深色关闭，深色默认色板改为浅雾柔和
-- context: 外观设置由主进程 AppThemeService 持久化并经 preload/IPC 同步到渲染层；工作区已有其他未提交修改
-- decision: 保留三套深色渐变色样，默认改为 horizon-mist；新增 gradientEnabled 状态而非复用色板字段，关闭渐变时两种主题均回退纯色背景
-- modified:
-  - `src/shared/types/appAppearance.ts`
-  - `src/shared/types/backup.ts`
-  - `src/main/services/AppThemeService.ts`
-  - `src/main/ipc/windowShell.ts`
-  - `src/preload/index.ts`
-  - `src/renderer/src/store/appearanceStore.ts`
-  - `src/renderer/src/styles/themeTokens.css`
-  - `src/renderer/src/components/AppearanceSettingsSection.tsx`
-
-### 17:16 | Codex
-
-- done: 优化 EPUB 阅读界面工具栏、发送 AI 位置、背景菜单失焦关闭及原书样式下的背景主题独立性
-- context: EPUB 阅读器未提交改动保留，未触碰无关工作区修改
-- decision: 背景主题始终固定 html/body 表面色，还原原书样式仅恢复书内排版样式；通用下拉菜单在窗口失焦时关闭以覆盖 iframe 点击
-- modified:
-  - `src/renderer/src/components/icons/AppIcon.tsx`
-  - `src/renderer/src/components/workbench/WorkbenchDropDown.tsx`
-  - `src/renderer/src/components/workbench/epub/WorkbenchEpubDocument.tsx`
-  - `src/shared/utils/epubRuntime.ts`
-
-### 17:14 | Codex
-
-- done: 将阅读背景「跟随应用」改为按应用解析主题显示太阳或月亮
-- context: 用户反馈半黑半白圆形、SunMoon 叠加和显示器图标都不合适，提出浅色显示太阳、暗色显示月亮。
-- decision: WorkbenchReaderThemePicker 读取 useAppearanceStore.resolvedTheme：浅色显示 wb_sunny，暗色显示 dark_mode；固定背景继续使用圆形色块；不新增图标映射。
-- modified:
-  - `src/renderer/src/components/workbench/WorkbenchReaderThemePicker.tsx`
-  - `.memory/KNOWLEDGE.md`
-  - `.memory/INDEX.md`
-
-### 17:08 | Codex
-
-- done: 统一 Spark 图标配色：知识库与自由工作台均使用主题 primary，移除无独立语义的 accent-blue-emphasis 角色及其映射。
-- decision: 同一个 AI 面板 Spark 图标只消费一个语义角色；浅色和深色取值仍由全局主题统一解析。
-- modified:
-  - `src/renderer/src/components/workbench/kbPanelMeta.ts`
-  - `src/renderer/src/components/workbench/KbSecondaryDock.tsx`
-  - `src/renderer/src/styles/themeTokens.css`
-  - `src/renderer/src/styles/themeTokens.test.ts`
-  - `tailwind.config.js`
-
-### 17:05 | Codex
-
-- done: 恢复发送到 AI 按钮在浅色上下文中的原有蓝色样式，同时让代码编辑器固定深色边界内的标题栏、画布、查找条和状态区保持一致主题；补充信息操作语义角色与回归断言。
-- decision: 按钮随最近的主题边界解析：Markdown 浅色界面恢复原浅蓝样式，固定深色的代码编辑器保持深色样式；原始色值集中在 themeTokens.css。
-- modified:
-  - `DESIGN.md`
-  - `src/renderer/src/components/workbench/WorkbenchCodePreview.tsx`
-  - `src/renderer/src/components/workbench/WorkbenchFileSurface.tsx`
-  - `src/renderer/src/components/workbench/WorkbenchFindReplaceBar.tsx`
-  - `src/renderer/src/components/workbench/WorkbenchSendToAiButton.tsx`
-  - `src/renderer/src/components/workbench/WorkbenchStatusPill.tsx`
-  - `src/renderer/src/styles/themeTokens.css`
-  - `src/renderer/src/styles/themeTokens.test.ts`
-  - `tailwind.config.js`
-
-### 16:59 | Codex
-
-- done: 诊断工作台阅读背景「跟随应用」圆形色块的黑边与方形错觉
-- context: 用户截图询问图标为何像被裁切、有黑边，以及圆形里为什么是方形。
-- decision: 确认这是 linear-gradient 135deg 黑白硬切色块加 border-border-strong 描边，不是图片资源或布局裁切。
-- modified:
-  - `.memory/KNOWLEDGE.md`
-  - `.memory/INDEX.md`
-
-### 16:35 | Antigravity
-
-- done: 实现 EPUB 电子书预览与轻度编辑（零新增依赖）
-- decision: 复用 jszip + fast-xml-parser + CodeMirror 6 + workbench-file://epub 虚拟协议与隔离 iframe（sandbox=allow-scripts），零新增 npm 依赖实现 EPUB2/3 解析、单章滚动预览及元数据/封面/目录/正文/XHTML源码轻度编辑与 OCF 规范重打包
-- added:
-  - `src/shared/types/epub.ts`
-  - `src/shared/utils/epubRuntime.ts`
-  - `src/main/services/epubService.ts`
-  - `src/main/services/epubService.test.ts`
-  - `src/renderer/src/assets/file-icons/epub.svg`
-  - `src/renderer/src/components/workbench/epub/epubPreferences.ts`
-  - `src/renderer/src/components/workbench/epub/EpubSidebar.tsx`
-  - `src/renderer/src/components/workbench/epub/EpubVisualEditToolbar.tsx`
-  - `src/renderer/src/components/workbench/epub/EpubSourceEditor.tsx`
-  - `src/renderer/src/components/workbench/epub/WorkbenchEpubDocument.tsx`
-- modified:
-  - `src/shared/types/workbench.ts`
-  - `src/main/services/workbenchService.ts`
-  - `src/main/index.ts`
-  - `src/main/ipc/workbench.ts`
-  - `src/preload/index.ts`
-  - `src/renderer/src/store/workbenchStore.ts`
-  - `src/renderer/src/components/workbench/FileTypeIcon.tsx`
-  - `src/renderer/src/components/workbench/WorkbenchFileSurface.tsx`
-  - `src/renderer/src/components/icons/AppIcon.tsx`
-- lesson(promoted): 浏览器以 text/html 渲染 EPUB XHTML 时必须展开 <title/>/<a/>/<div/> 等非 void 自闭合标签（保护 svg/math 内标签）以免吞噬后续文档流；同时重打包需按 resolveExistingZipKey 还原原始条目大小写并用全新 JSZip 首写 mimetype STORE 才符合 OCF 规范
-
-### 16:07 | Codex
-
-- done: 按语义颜色主题提交当前工作区改动
-- context: 当前 225 个改动均属于明暗主题边界、语义 Token 收敛与复审收尾；提交前 lint、Web tsc、themeTokens 7 项测试和 git diff --check 均通过。
-- decision: 通用 UI 统一消费主题边界语义 Token，内容调色板留在各渲染模块；本次按单一功能主题提交，不推送。
-- added:
-  - `src/renderer/src/styles/themeTokens.css`
-  - `src/renderer/src/styles/themeTokens.test.ts`
-- modified:
-  - `DESIGN.md`
-  - `SESSION_LOG.md`
-  - `tailwind.config.js`
-  - `vitest.config.markdown.ts`
-  - `src/renderer/src/assets/index.css`
-  - `src/renderer/src/components`
-  - `src/renderer/src/hooks/useMindmapCanvas.ts`
-  - `src/renderer/src/pages`
-  - `src/renderer/src/utils/mindmapExport.ts`
-- unresolved: 未验安装包或 macOS；未切换 Windows 全局主题设置。
-
-### 15:25 | Codex
-
-- done: 完成暗色模式复审收尾：修复 HTML 编辑状态栏和历史遮罩、校正状态与主按钮对比度、恢复选择卡悬停，区分输入和浮层表面，公式弹层继承阅读画布。Windows 隔离实例核验五组画布、四组公式弹层、HTML 底栏、历史遮罩、悬停、查找焦点、双窗口和冷启动；10 项测试、Web tsc、lint 通过。
-- decision: 沿用语义色与应用/阅读双作用域；不改内容色、不覆盖其他进行中的变更。
-- added:
-  - `src/renderer/src/styles/themeTokens.test.ts`
-- modified:
-  - `DESIGN.md`
-  - `tailwind.config.js`
-  - `vitest.config.markdown.ts`
-  - `src/renderer/src/styles/themeTokens.css`
-  - `src/renderer/src/assets/index.css`
-  - `src/renderer/src/components/HistoryDrawer.tsx`
-  - `src/renderer/src/components/RenameModal.tsx`
-  - `src/renderer/src/components/workbench/WorkbenchHtmlVisualEditor.tsx`
-  - `src/renderer/src/components/workbench/WorkbenchFindReplaceBar.tsx`
-  - `src/renderer/src/components/workbench/shared/CompanionMenu.tsx`
-  - `src/renderer/src/components/workbench/markdown/plugins/slashMenu.tsx`
-  - `src/renderer/src/components/workbench/agent/AgentProviderSettings.tsx`
-  - `src/renderer/src/components/workbench/agent/AgentGatewayEditorModal.tsx`
-  - `src/renderer/src/pages/SettingsPage.tsx`
-- unresolved: 未验安装包或 macOS；未切换 Windows 全局主题设置。
-
-### 13:39 | Codex
-
-- done: 将明暗主题收敛为单一主题边界与语义颜色角色，并清理剩余组件主题分支和固定色
-- context: 用户要求优化为适合长期维护的颜色架构，避免在各组件中硬编码明暗数值
-- decision: 通用 UI 只消费主题边界解析后的语义 Token；代码高亮、插画、媒体、终端和用户文档保留各自局部内容色板
-- added:
-  - `src/renderer/src/styles/themeTokens.css`
-- modified:
-  - `tailwind.config.js`
-  - `src/renderer/src/assets/index.css`
-  - `DESIGN.md`
-  - `src/renderer/src/components`
-  - `src/renderer/src/hooks/useMindmapCanvas.ts`
-  - `src/renderer/src/utils/mindmapExport.ts`
-  - `src/renderer/src/pages`
-
-### 12:23 | Codex
-
-- done: 按主题分组本地提交暗黑模式、Agent Shell 提示词、快捷窗口显示排队与日志归档，并重新打包 Windows NSIS 安装包
-- context: 暗黑模式改动涉及 208 个文件，按 hunk 拆分 webviewManager 与按行拆分 SESSION_LOG 后分四次提交；Windows NSIS 已用 build/update-public-key.pem 重新打包并覆盖 dist 中的 1.3.9 安装包，未做安装验收
-- added:
-  - `src/main/services/AppThemeService.ts;src/main/services/shell.test.ts;src/renderer/src/components/AppearanceSettingsSection.tsx;src/renderer/src/store/appearanceStore.ts;src/shared/types/appAppearance.ts;src/shared/utils/readerTheme.ts;src/renderer/src/components/workbench/markdown/readerTheme.test.ts;.memory/sessions/2026-12-10.md`
-- modified:
-  - `DESIGN.md;SESSION_LOG.md;docs/DOCS_INDEX.md;package.json;pnpm-lock.yaml;tailwind.config.js;vitest.config.markdown.ts;src/main/index.ts;src/main/ipc/context.ts;src/main/ipc/historyBackup.ts;src/main/ipc/misc.ts;src/main/ipc/windowShell.ts;src/main/ipcHandlers.ts;src/main/services/agentGuidancePrompt.ts;src/main/services/backupService.ts;src/main/services/shell.ts;src/main/webviewManager.ts;src/main/extensions/contextCompression.ts;src/preload/index.ts;src/shared/types/backup.ts;src/renderer/public/drawio/viewer-shell.js;src/renderer/public/drawio/viewer.html;src/renderer/src/main.tsx`
-- lesson: Markdown 全量 vitest 仍有 26 项因 scratch/markdown-inventory/corpus 本地语料缺失而失败，与本次主题改动无关；新增的 readerTheme/shell 测试均通过
-
-### 12:06 | Antigravity
-
-- done: 优化 Agent 跨平台 Shell 提示词路由（Windows + macOS）及 UI Shell 提示符展示
-- added:
-  - `src/main/services/shell.test.ts`
-- modified:
-  - `src/main/services/agentGuidancePrompt.ts`
-  - `src/main/services/shell.ts`
-  - `src/main/extensions/contextCompression.ts`
-  - `src/renderer/src/components/workbench/agent/ToolGroup.tsx`
-
-### 11:56 | Codex
-
-- done: 清理暗黑模式改动中的尾随空格
-- modified:
-  - `src/renderer/src/pages/DiagnosticsPage.tsx`
-  - `src/renderer/src/pages/QuickPage.tsx`
-
-### 11:56 | Codex
-
-- done: 完成暗黑模式遗漏组件复查与收尾修复
-- context: 按 dark-mode-implementation-plan 复查应用壳层、设置/历史/模式控件、自由工作台、浏览器外壳、导图外层和工作台状态提示；通过隔离 Electron + CDP 检查运行态，并以静态扫描复核条件分支与 hover/错误状态。
-- decision: 应用壳层及共享宿主补 dark/reader-dark；PDF、PPTX、Drawio、Office、用户 HTML、图片与固定深色终端/灯箱保留原色方案。
-- modified:
-  - `src/renderer/src/components/HistoryDrawer.tsx`
-  - `src/renderer/src/components/ControlBar.tsx`
-  - `src/renderer/src/pages/SettingsPage.tsx`
-  - `src/renderer/src/pages/DiagnosticsPage.tsx`
-  - `src/renderer/src/components/workbench/WorkbenchTabBar.tsx`
-  - `src/renderer/src/components/pane-surfaces/web/WebTabStrip.tsx`
-  - `src/renderer/src/components/pane-surfaces/web/bookmarks/BrowserStartPage.tsx`
-  - `src/renderer/src/components/pane-surfaces/web/bookmarks/BrowserBookmarkPanel.tsx`
-  - `src/renderer/src/components/pane-surfaces/web/bookmarks/BrowserBookmarkDialogs.tsx`
-  - `src/renderer/src/components/pane-surfaces/web/history/BrowserHistoryPanel.tsx`
-  - `src/renderer/src/components/pane-surfaces/web/OmniboxDropdown.tsx`
-  - `src/renderer/src/components/webclip/webClipMenuContent.tsx`
-  - `src/renderer/src/components/workbench/agent/AgentMcpSettings.tsx`
-  - `src/renderer/src/components/workbench/WorkbenchGitPanel.tsx`
-  - `src/renderer/src/components/workbench/files/WorkbenchFileTree.tsx`
-  - `src/renderer/src/components/workbench/WorkbenchWorkspaceSettings.tsx`
-  - `src/renderer/src/components/workbench/WorkbenchFileSurface.tsx`
-  - `src/renderer/src/components/free-workbench/runtime/FreePaneContextMenu.tsx`
-  - `src/renderer/src/components/ConversationMindmapPanel.tsx`
-  - `src/renderer/src/components/SelectorDiagnosticsPanel.tsx`
-  - `src/renderer/src/components/SummaryPromptSettings.tsx`
-  - `src/renderer/src/components/AnnotationCommentCard.tsx`
-  - `src/renderer/src/components/SessionAuthSection.tsx`
-  - `src/renderer/src/components/StandaloneMindmapPanel.tsx`
-  - `src/renderer/src/components/workbench/agent/AgentAuthDialog.tsx`
-  - `src/renderer/src/components/workbench/agent/SubagentWorkerGroup.tsx`
-  - `src/renderer/src/components/workbench/agent/ChangedFilesCard.tsx`
-  - `src/renderer/src/components/free-workbench/runtime/FreePaneHost.tsx`
-  - `src/renderer/src/components/MindmapActionsMenu.tsx`
-  - `src/renderer/src/components/WebviewFindBar.tsx`
-  - `src/renderer/src/components/workbench/WorkbenchGridEditMenu.tsx`
-
-### 11:20 | Codex
-
-- done: 修复自由工作台文件面板 Header 的暗黑样式，并让工作台思维导图随应用外观即时切换浅色/深色
-- context: 用户截图显示文件面板 Header 仍为浅色半透明，导图在应用切到浅色后仍保持暗色。隔离实例 CDP 复现并修正。
-- decision: 文件面板中的思维导图直接按应用外观解析主题，避免残留的阅读画布偏好导致应用浅色与导图暗色不一致；切换只更新样式，不重建画布。
-- modified:
-  - `src/renderer/src/components/free-workbench/runtime/FreePaneHost.tsx`
-  - `src/renderer/src/components/workbench/WorkbenchFileSurface.tsx`
-
-### 11:04 | Codex
-
-- done: 按暗黑模式方案完成应用外观、阅读画布与特殊渲染器主题拆分，补齐多窗口同步、持久化、迁移与备份恢复，并修复自由工作台布局卡片、顶部布局菜单和统一发送栏残留的硬编码浅色。
-- context: 用户补充截图指出布局管理卡片与底部统一发送栏仍未适配；使用隔离开发实例与 CDP 做深浅两态验收，未切分支、提交或推送。
-- decision: 应用壳层由 data-app-theme 驱动 dark: 变体，阅读岛由 data-reader-scope/theme 独立驱动；浅色类保留原位并追加 dark:，避免改变浅色视觉。
-- added:
-  - `src/main/services/AppThemeService.ts`
-  - `src/renderer/src/components/AppearanceSettingsSection.tsx`
-  - `src/renderer/src/components/workbench/markdown/readerTheme.test.ts`
-  - `src/renderer/src/store/appearanceStore.ts`
-  - `src/shared/types/appAppearance.ts`
-  - `src/shared/utils/readerTheme.ts`
-- modified:
-  - `DESIGN.md`
-  - `docs/DOCS_INDEX.md`
-  - `package.json`
-  - `pnpm-lock.yaml`
-  - `tailwind.config.js`
-  - `src/main/index.ts`
-  - `src/main/services/backupService.ts`
-  - `src/main/webviewManager.ts`
-  - `src/preload/index.ts`
-  - `src/renderer/public/drawio/viewer-shell.js`
-  - `src/renderer/public/drawio/viewer.html`
-  - `src/renderer/src/assets/index.css`
-  - `src/renderer/src/main.tsx`
-  - `src/renderer/src/store/workbenchStore.ts`
-  - `src/renderer/src/pages/SettingsPage.tsx`
-  - `src/renderer/src/components/free-workbench/chrome/FreeTopPill.tsx`
-  - `src/renderer/src/components/free-workbench/chrome/FreeUnifiedBar.tsx`
-  - `src/renderer/src/components/free-workbench/freePaneConstants.ts`
-  - `src/renderer/src/components/free-workbench/runtime/FreeLayoutManagerPopover.tsx`
-  - `src/renderer/src/components/workbench/shared/CompanionMenu.tsx`
-  - `src/renderer/src/components/workbench/markdown`
-  - `src/renderer/src/components/workbench/agent`
-  - `src/renderer/src/components/pane-surfaces/web`
-  - `src/renderer/src/components/modes`
-  - `src/shared/types/backup.ts`
-- unresolved: Markdown 全量单测 26 项因被忽略的 scratch/markdown-inventory/corpus 四个语料文件缺失而无法运行；真实操作系统设置切换未人工触发，首帧监视未取得 React 挂载前有效采样。
 

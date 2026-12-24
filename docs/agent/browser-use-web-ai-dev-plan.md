@@ -99,7 +99,7 @@ export interface BrowserPaneInfo {
   - `label` / `platformId` 做去空白归一化（空串转为 `undefined`）。
   - 当 `this.panes.get(wcId)` 已存在（`existing` 分支）时：
     - 同步更新 `existing.paneId`、`existing.url`（`url || existing.url`）、`existing.kind`、`existing.surface`、`existing.label`、`existing.platformId`；
-    - 保留 D6 `this.sendToMainWindow('browseruse:overlay-state', { wcId, active: this.isOverlayActive(wcId) })` 重播逻辑。
+    - 保留 D6 状态重播逻辑（`this.sendOverlayState(wcId, true)`：`active` 常亮发光 + `blocking` 输入拦截窗口）。
 - `listPanes(activeSurfaceOnly = true)`：
   - 过滤条件从 `surfaceOfPane(entry.paneId) === surface` 改为 `entry.surface === surface`。
   - 返回字段包含 `paneId`、`wcId`、`url`、`kind`、`surface`、`label`、`platformId`。
@@ -256,7 +256,7 @@ export interface BrowserWaitForOutcome {
 
 关键实现细节：
 
-1. **绝不调用 `noteOverlayActivity(wcId)`**：等待是纯只读观测（与 `takeSnapshot` 一致），等待期间不弹出遮罩、不封锁用户键盘鼠标。
+1. **绝不调用 `noteOverlayActivity(wcId)`**：等待是纯只读观测（与 `takeSnapshot` 一致），等待期间不开启 500ms 输入拦截窗口、不封锁用户键盘鼠标；控制会话级的常亮发光不受影响，仍保持点亮。
 2. **可中断睡眠 `sleepAbortable(ms, signal)`**：每次轮询或固定等待若 `signal?.aborted`，立即清理定时器并返回 `{ success: false, matched: false, reason: 'aborted', elapsedMs, error: '等待已取消' }`。
 3. **超时与稳定窗口归一化**：
    - `clampedTimeMs = hasTime ? Math.round(Math.min(30, Math.max(0.5, timeSeconds)) * 1000) : undefined`

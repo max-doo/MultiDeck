@@ -57,6 +57,7 @@ docs/
 - [Agent 会话重命名方案](design/agent-session-renaming-entry-design.md) · [交互原型](prototypes/agent-session-renaming.html) — 命名模型设置入口、单条重命名与批量标题处理
 - [应用内更新本地验收手册](design/in-app-update-acceptance.md) — 临时密钥和本地更新源、失败用例、双版本打包与平台实测
 - [代码大文件拆分方案（路线 1 / A+）](design/code-splitting-route-a-plus-plan.md) — `preload` 按域拆分、`AgentSessionService` 外围协作者剥离及两个巨型 Store 纯逻辑抽离与单测基线建设
+- [GitHub 仓库更名实施方案](design/repo-rename-implementation.md) — 原位改名、重定向兼容边界、签名清单 `repository` 冻结策略、代码/文档改造清单与跨版本 OTA 验收
 
 ### agent/ — Agent 模式
 
@@ -70,6 +71,7 @@ docs/
 - [agent/command-safety-ast-plan.md](agent/command-safety-ast-plan.md) — 命令安全 AST 化判定
 - [agent/web-ai-mode-design.md](agent/web-ai-mode-design.md) — Web AI 模式设计
 - [agent/browser-use-design.md](agent/browser-use-design.md) — Agent 浏览器操作（browser use）设计
+- [agent/computer-use-skill-design.md](agent/computer-use-skill-design.md) — Computer Use 内置 Skill、私有 CUA daemon 与按需加载策略
 - [agent/browser-use-web-ai-dev-plan.md](agent/browser-use-web-ai-dev-plan.md) — Agent browser-use 操控 Web AI 面板（双工作台接入、`browser_wait_for` 与 `browser_type.submit`）开发方案
 - [agent/webai-tools-and-download-dev-plan.md](agent/webai-tools-and-download-dev-plan.md) — Web AI 专用工具组（`webai_*`）与 `browser_*` 受控下载开发方案
 - [agent/task-split-web-backend-design.md](agent/task-split-web-backend-design.md) — 任务拆解改走后台 Web AI
@@ -77,7 +79,7 @@ docs/
 - [agent/agent-subagent-dev-plan.md](agent/agent-subagent-dev-plan.md) — 子 Agent（Worker）功能开发方案：派发/通信协议、权限集成、Worker 可见性 UI
 - [agent/pi-agent-ecosystem-research.md](agent/pi-agent-ecosystem-research.md) — π 系 Agent 生态调研
 - [agent/agent-mcp-integration-design.md](agent/agent-mcp-integration-design.md) — Agent 接入 MCP：内置扩展选型、嵌入适配与分阶段实施
-- [agent/agent-plugin-system-design.md](agent/agent-plugin-system-design.md) — 插件系统：预置办公插件注册表、一键授权与设置页"Skill和插件"改造
+- [agent/agent-plugin-system-design.md](agent/agent-plugin-system-design.md) — 插件系统（v2.1 可执行规格）：双载体预置插件、安全与隔离加固、OAuth 2.1 编排、首批 10 款插件清单与 Agent→插件市场页设计
 - [agent/agent-pause-resume-and-model-switch-design.md](agent/agent-pause-resume-and-model-switch-design.md) — Agent 断点续跑（暂停/播放）、中途切模型与限流状态收敛方案
 
 ### workbench/ — 工作台
@@ -110,6 +112,7 @@ docs/
 - [workbench/browser-chrome-parity-dev-plan.md](workbench/browser-chrome-parity-dev-plan.md) — 浏览器面板 Chrome 体验对齐：快捷键、地址栏联想、右键菜单、链接原生导航、站点权限、下载与全屏
 - [workbench/workbench-archive-support-plan.md](workbench/workbench-archive-support-plan.md) — 压缩包浏览与解压（zip 走 jszip + tar 家族走系统 tar，零新增依赖，含实测依据）
 - [workbench/workbench-media-preview-plan.md](workbench/workbench-media-preview-plan.md) — 媒体预览（mp4/mkv/webm/mp3/flac 等，Chromium 原生解码零新增依赖，含协议 Range 改造与图标方案）
+- [workbench/workbench-preview-extension-design.md](workbench/workbench-preview-extension-design.md) — 文件预览扩展（内置插件按需安装）设计与实施方案：DXF / DWG / 3DM / SKP 四款首版扩展、独立 webview 进程隔离、Ed25519 验签分发、DWG 外部进程转换与 GPL 边界、后续小众格式扩展池
 
 ### mindmap/ — 思维导图
 

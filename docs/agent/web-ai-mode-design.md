@@ -174,7 +174,7 @@ Web AI 模式的 prompt 组装与 API 模式**不同**——API 模式靠 Pi 原
 
 「沿用 WebAI-to-API 实现」指复用 **MultiChat 已有的 `web_search`/`image_gen` customTools**——它们的底层（提示词包装 + 平台默认联网/生图 + `AgentTaskService` 驱动 `__agent_` 会话）正是 WebAI-to-API 思路的移植，**不新增链路、不再搬 WAA Python 侧实现**：
 
-- `web_search`：`resolvePlatform` 选已登录平台，`AgentTaskService.submit` 发「请使用联网搜索…」提示词；`research=true` 走 `researchMode.steps` UI 开关（豆包/千问已下架，自动 `CAPABILITY_UNSUPPORTED`）。Web AI 模式下该工具照常可用（它本身就走 webview）；与 `WebAiSessionPool` 的会话抢占按 4.4 的共享锁处理。
+- `web_search`：按「模型显式 `platform`（非 `auto`）> 设置页「联网搜索平台」（默认 `auto`）」解析首选平台。`builtin`（内置网页搜索）跳过全部 AI 平台，直接调用 `serpSearch` 返回 DuckDuckGo/Bing 原始结果链接，不经 AI 平台综合，由 Agent 用 `web_fetch` 精读原文；`auto` 或具体平台按候选列表（首选平台置顶，其余按「已登录优先于未知 → 无进行中后台任务优先 → 停止信号已适配优先 → 搜索质量顺序」排列，见 `src/shared/utils/webSearchPlatform.ts`）依次经 `AgentTaskService.submit` 发「请使用联网搜索…」提示词。首选或指定平台认证失败时级联后续候选，普通问答全部认证失败降级 DuckDuckGo/Bing SERP 兜底；`research=true` 在 AI 平台模式只选支持 `researchMode` 的平台且全部失败时不走 SERP，在 `builtin` 模式直接返回 SERP 链接。Web AI 模式下该工具照常可用（它本身就走 webview）；与 `WebAiSessionPool` 的会话抢占按 4.4 的共享锁处理。
 - `image_gen`：`genImage:true` + 平台原生「生图」开关 steps + `imageDownload` 点击下载 + `generateExtractImagesScript` 提取，落盘 `.multichat/image/`。Agent 回复以 markdown `![](abs-path)` + backtick 路径内联，`AttachmentChips` 已识别 `imageFiles` 字段。
 - 选择：搜索继续走「提示词包装 + 平台默认联网」（方案 A），不为「强制联网开关」给各平台补 `searchMode.steps`（维护重、收益低）。
 

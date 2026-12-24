@@ -40,7 +40,7 @@ Chromium 的 PDF 由 PDFium 绘制在插件/OOPIF 中，页面 DOM 只有查看�
 
 1. Agent 感知当前布局中的 browser 面板后，直接在其中操作；
 2. 没有 browser 面板时，Agent 通过工具自己创建一个；
-3. Agent 操作期间，被操作的浏览器面板覆盖**边缘渐变遮罩**（中间透明），显示**专门设计的 Agent 鼠标指针**，遮罩拦截用户输入避免干扰；用户有明确的退出接管通道。
+3. Agent 操作期间，被操作的浏览器面板四边常亮**渐变发光**（紫粉→蓝，中间透明，跨动作间隔与等待保持点亮）；控制会话期间显示**主题蓝 Agent 指针**（圆润经典箭头，对齐 computer use 的指针形状，跨动作间隔保持可见）；动作窗口内拦截用户输入避免干扰；用户有明确的退出接管通道。
 
 因此设计文档中「browser-use 专用后台隐藏窗口池」**不在本期范围**：操作目标就是用户可见的浏览器面板。非自由组合模式下 browser 工具退化为「不可用」错误说明。下载拦截、权限分级、scheme 白名单、审批叙事等安全要求**不变**。
 
@@ -62,7 +62,7 @@ Chromium 的 PDF 由 PDFium 绘制在插件/OOPIF 中，页面 DOM 只有查看�
     ├─ 面板创建仲裁：发 browseruse:create-pane，等待 pane-created（超时 8s）
     ├─ 感知：注入 domSerializer → snapshot
     ├─ 动作：webContents.debugger CDP（Input/Runtime/Page）
-    ├─ 演出：动作时广播 overlay-state / cursor-move
+    ├─ 演出：控制会话开始即点亮常亮发光；动作时广播 overlay-state / cursor-move
     └─ 权限：browser 工具登记 permissionPolicy，域名授权存储
 
   browserUseTools.ts → defineTool ×7 → customTools 注入 Agent 会话
@@ -80,14 +80,14 @@ Chromium 的 PDF 由 PDFium 绘制在插件/OOPIF 中，页面 DOM 只有查看�
 | `browseruse:unregister-pane` | `{ wcId: number }` | 面板销毁/LRU 注销 |
 | `browseruse:pane-created` | `{ requestId: string, paneId?: string, wcId?: number, error?: string }` | 创建结果回执 |
 | `browseruse:list-panes` | 无 | 调试用：返回注册表快照 |
-| `browseruse:overlay-released` | `{ wcId: number }` | 用户接管回报（Esc/接管按钮）：main 立即结束控制会话窗口，键盘封锁与遮罩演出同步解除 |
+| `browseruse:overlay-released` | `{ wcId: number }` | 用户接管回报（Esc/接管按钮）：main 立即结束输入拦截窗口并抑制发光，直到 Agent 的下一个动作重新点亮 |
 
 ### Main → Renderer（send/on）
 
 | 通道 | 负载 | 说明 |
 |---|---|---|
 | `browseruse:create-pane` | `{ requestId: string }` | 请求自由工作台创建 browser 面板 |
-| `browseruse:overlay-state` | `{ wcId: number, active: boolean }` | 控制开始/结束（渲染遮罩） |
+| `browseruse:overlay-state` | `{ wcId: number, active: boolean, blocking: boolean }` | `active`：控制会话常亮发光（Agent 开始操作面板起，到运行结束/面板销毁/用户接管）；`blocking`：动作后的输入拦截窗口（键鼠拦截、接管控件与 Agent 指针） |
 | `browseruse:cursor-move` | `{ wcId: number, x: number, y: number, vw: number, vh: number, kind: 'move' \| 'click' \| 'type' }` | 指针演出。x/y 为页面视口 CSS 坐标，vw/vh 为当时视口尺寸；渲染层按 webview 元素尺寸换算缩放 |
 
 坐标换算契约：渲染层 `scale = webview元素CSS宽度 / vw`，元素内偏移 `(x*scale, y*scale)`。vw/vh 由 main 在动作时实测（`window.innerWidth/innerHeight`）。
@@ -146,8 +146,8 @@ Chromium 的 PDF 由 PDFium 绘制在插件/OOPIF 中，页面 DOM 只有查看�
 
 - 拥有：`src/renderer/src/components/free/web/AgentControlOverlay.tsx`、`src/renderer/src/components/free/web/agentCursorSvg.ts`（或内联）
 - 专门设计 Agent 指针图标：SVG，风格遵循 DESIGN.md token，视觉上与普通鼠标明确区分（建议机器人/星芒徽章+箭头组合），深色浅色底都可辨
-- 遮罩：四边缘渐变（中间透明）、全量拦截 pointer/keyboard 事件、右上角或顶边的「退出接管」小控件（点击或 Esc 释放）。释放语义：停止当前控制会话的演出与输入封锁、不中止 Agent 任务本身（中止走既有 agent abort）；Agent 的下一个动作会开启新的控制会话，演出自动恢复。接管实现要点：键盘封锁发生在 main 侧 `before-input-event`（webview 聚焦时按键到不了宿主遮罩），故释放必须经 `browseruse:overlay-released` 回报 main 结束会话窗口，否则接管后鼠标已自由、键盘仍被吞。
-- 指针动画：监听 `browseruse:cursor-move`，平滑移动（CSS transition），click 时有点击反馈动画，type 时图标微变
+- 遮罩：控制会话期间四边常亮渐变发光（紫粉→蓝，中间透明，pointer-events-none，不拦截输入）；动作后的输入拦截窗口叠加边缘深色渐晕、全量拦截 pointer/keyboard 事件、右上角或顶边的「退出接管」小控件（点击或 Esc 释放）。释放语义：结束输入拦截并抑制发光、不中止 Agent 任务本身（中止走既有 agent abort）；Agent 的下一个动作会重新点亮发光。接管实现要点：键盘封锁发生在 main 侧 `before-input-event`（webview 聚焦时按键到不了宿主遮罩），故释放必须经 `browseruse:overlay-released` 回报 main 结束拦截窗口，否则接管后鼠标已自由、键盘仍被吞。
+- 指针：监听 `browseruse:cursor-move`，圆润经典箭头指针（取 `--color-primary-rgb` 主题蓝，白描边 + 柔光），平滑移动（CSS transition），click 时有点击涟漪，控制会话期间常显（导航后落在新视口中央）
 - 纯展示组件：props 驱动；可先以 dev 实例手动验证。**不碰** FreeWebPaneContent 的挂载点（集成由 W3 完成），但需给出挂载说明（组件 props/使用方式写文件头注释）
 
 ### W2 服务与工具（wave 2，依赖 W1）
