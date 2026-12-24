@@ -6,6 +6,13 @@ import { execFile, execFileSync } from 'child_process'
 import { app, webContents } from 'electron'
 import type { IPty } from 'node-pty'
 import { enumerateWindowsProcessTable } from './winProcessTable'
+import {
+  buildDescendantProcessTrees,
+  inspectTerminalActivity,
+  type ProcessTableRow,
+  type TerminalActivityInspection,
+  type TerminalSessionSnapshot
+} from './terminalActivity'
 import type {
   TerminalCreateOptions,
   TerminalDataEvent,
@@ -505,32 +512,31 @@ export class TerminalService {
     const table = await this.queryProcessTable()
     if (!table) return result
 
-    // 内存建树：ppid → children 索引后按会话 BFS 收集子孙（排除 shell 自身）
-    const childrenByPpid = new Map<number, TerminalProcessNode[]>()
-    for (const proc of table) {
-      if (proc.ppid <= 0) continue
-      const list = childrenByPpid.get(proc.ppid)
-      const node: TerminalProcessNode = { pid: proc.pid, name: proc.name, commandLine: proc.commandLine }
-      if (list) list.push(node)
-      else childrenByPpid.set(proc.ppid, [node])
+    return buildDescendantProcessTrees(table, roots, 20)
+  }
+
+  /**
+   * 活跃会话检测（供更新重启守卫使用）：
+   * - 与 getProcessTrees 的“查询失败降级为空表直通”不同，此方法显式返回 ok: false（fail-closed）；
+   * - 空闲标准 shell 返回 activeCount: 0；自定义直启程序（shell === null）直接计为活跃。
+   */
+  async inspectActiveSessions(): Promise<TerminalActivityInspection> {
+    const snapshots: TerminalSessionSnapshot[] = [...this.sessions.values()]
+      .filter((session) => !session.info.exited)
+      .map((session) => ({
+        id: session.info.id,
+        pid: session.info.pid,
+        shell: session.info.shell,
+        executable: session.info.executable
+      }))
+    if (snapshots.length === 0) {
+      return { ok: true, totalCount: 0, activeCount: 0, activeProcessNames: [] }
     }
-    const PER_SESSION_CAP = 20
-    for (const { sessionId, pid } of roots) {
-      const collected: TerminalProcessNode[] = []
-      const queue = [...(childrenByPpid.get(pid) ?? [])]
-      const seen = new Set<number>([pid])
-      while (queue.length > 0 && collected.length < PER_SESSION_CAP) {
-        const node = queue.shift() as TerminalProcessNode
-        if (seen.has(node.pid)) continue
-        seen.add(node.pid)
-        collected.push(node)
-        for (const child of childrenByPpid.get(node.pid) ?? []) {
-          if (!seen.has(child.pid)) queue.push(child)
-        }
-      }
-      result[sessionId] = collected
+    if (snapshots.every((snapshot) => snapshot.shell === null)) {
+      return inspectTerminalActivity(snapshots, [])
     }
-    return result
+    const table = await this.queryProcessTable()
+    return inspectTerminalActivity(snapshots, table)
   }
 
   /**
@@ -538,7 +544,7 @@ export class TerminalService {
    * Windows：内核 FFI 枚举，同步完成（微秒级），包装为 Promise 统一接口；
    * POSIX：ps -eo 三列解析（comm 无空格，args 取其余）。
    */
-  private queryProcessTable(): Promise<Array<{ pid: number; ppid: number; name: string; commandLine: string }> | null> {
+  private queryProcessTable(): Promise<ProcessTableRow[] | null> {
     if (process.platform === 'win32') {
       const table = enumerateWindowsProcessTable()
       if (!table) return Promise.resolve(null)

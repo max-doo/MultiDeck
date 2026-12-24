@@ -39,6 +39,7 @@ import { setDiffReviewEventEmitter, setDiffReviewEnabledPredicate } from './serv
 import { AgentSessionService } from './services/AgentSessionService'
 import { PluginService } from './services/PluginService'
 import { TerminalService } from './services/TerminalService'
+import { formatTerminalUpdateBlocker } from './services/terminalActivity'
 import { LegacyMigrationService } from './services/legacyMigrationService'
 import { agentTaskService } from './services/AgentTaskService'
 import type {
@@ -251,8 +252,9 @@ export async function registerIpcHandlers(
         const backgroundTasks = agentTaskService.getActiveWorkCount()
         if (backgroundTasks > 0) blockers.push(`有 ${backgroundTasks} 个后台任务未完成`)
 
-        const terminals = terminalService.list().length
-        if (terminals > 0) blockers.push(`有 ${terminals} 个终端仍打开，请先处理终端`)
+        const terminalActivity = await terminalService.inspectActiveSessions()
+        const terminalBlocker = formatTerminalUpdateBlocker(terminalActivity)
+        if (terminalBlocker) blockers.push(terminalBlocker)
 
         const mindmapTask = mindmapService.getTask()
         if (mindmapTask && !['done', 'error', 'cancelled'].includes(mindmapTask.phase)) {

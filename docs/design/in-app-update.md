@@ -223,7 +223,7 @@ interface UpdateState {
 - [主进程入口](../../src/main/index.ts) 保持普通退出与备份恢复语义。在现有 `app:quit-requested / app:quit-response` 上加 `{ requestId, reason: 'quit' | 'update' }` 和对应 `{ requestId, allow }`，同步 preload 和 App.tsx。只允许一个待答复请求，迟到、重复、跨窗口响应无效。若守卫未就绪、窗口销毁或超时未答复（建议 60 秒），终止本轮升级交接，保留已验证包，不能默认允许退出。用户取消不要被旧回复放行。
 - [App.tsx](../../src/renderer/src/App.tsx) 里现有面板缓冲 Promise 拒绝时有 `baseRespond(allow)` 分支；升级路径必须拒绝退出。历史队列、面板缓冲、文档、批注任一路失败或 HTML / Office leave guard 取消都要明确回复。准备期间阻止新的任务和编辑，退出失败解除冻结。不要在校验和保存之前设置 quitConfirmed、销毁托盘或 shutdown 服务。
 - [IPC 编排器](../../src/main/ipcHandlers.ts) 持有 Agent、终端、网页下载、导图和拆解实例。用一个只读阻塞查询把所需信息交给更新模块。涉及入口协作时走 [IpcContext](../../src/main/ipc/context.ts)，保持 IPC 域之间无互相导入。只返回原因和数量。检查所有会话及后台 Worker、等待审批和排队工作，不能仅看当前面板或用“存在会话”推断忙碌。
-- [TerminalService](../../src/main/services/TerminalService.ts) 已有 list 与 getProcessTrees，当前查询失败可能得到空数组。进程树无法证明 shell 内建命令已经空闲；对无法明确判断的活动终端，停止自动重启并提示先处理终端，禁止静默结束进程。导图和拆解先看 getTask 的阶段；页面回复采集由渲染层守卫补查，不能把更新下载本身计作用户下载。
+- [TerminalService](../../src/main/services/TerminalService.ts) 已有 list 与 getProcessTrees，另提供区分查询失败与空闲的 `inspectActiveSessions()`：空闲标准 shell 不阻塞升级重启；检测到活跃子进程、自定义非 shell 根进程或进程表查询失败（fail-closed）时停止重启并提示用户处理，不静默杀进程（提示仅展示进程 basename，不透出命令行或完整路径）。导图和拆解先看 getTask 的阶段；页面回复采集由渲染层守卫补查，不能把更新下载本身计作用户下载。
 - 通过守卫后再次核对任务和包，确认 NSIS 进程实际启动成功再放行退出。Windows 安装目录必须来自可信的现有安装记录，不接收网页或用户数据拼出的命令参数；不通过 shell 拼接调用。若安装器与现有 will-quit 清理并发导致抢占或强制结束，改为在交接前先收齐未决写入，并验证安装器等待旧进程的行为。主窗口销毁之后的异常由下次启动恢复，不请求第二次安装。
 
 升级退出请求只有在历史队列排空且未发生最终写入失败时才允许通过。同一窗口后一条保存成功不能掩盖先前被放弃的写入；检测到这类失败后，本次会话停用自动退出升级，保留已验签的安装包，供处理保存问题后正常退出并重开应用再用。普通退出路径不变。
