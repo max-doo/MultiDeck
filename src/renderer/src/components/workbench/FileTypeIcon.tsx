@@ -50,7 +50,6 @@ import tableIcon from '../../assets/file-icons/table.svg'
 import powerpointIcon from '../../assets/file-icons/powerpoint.svg'
 import logIcon from '../../assets/file-icons/log.svg'
 import zipIcon from '../../assets/file-icons/zip.svg'
-import documentIcon from '../../assets/file-icons/document.svg'
 import bibIcon from '../../assets/file-icons/bibliography.svg'
 import bibtexStyleIcon from '../../assets/file-icons/bibtex-style.svg'
 import videoIcon from '../../assets/file-icons/video.svg'
@@ -171,7 +170,7 @@ const EXT_TO_ICON: Record<string, string> = {
   '.opus': audioIcon
 }
 
-function resolveIcon(node: WorkbenchFileNode): string | null {
+function resolveIcon(node: WorkbenchFileNode): string | undefined {
   const name = node.name.toLowerCase()
   if (name === 'dockerfile') return dockerIcon
   if (name === '.gitignore' || name === '.gitattributes' || name === '.gitmodules') return gitIcon
@@ -180,7 +179,7 @@ function resolveIcon(node: WorkbenchFileNode): string | null {
   const ext = (node.extension || '').toLowerCase()
   if (EXT_TO_ICON[ext]) return EXT_TO_ICON[ext]
   const match = name.match(/\.([^.]+)$/)
-  return (match && EXT_TO_ICON[`.${match[1]}`]) || documentIcon
+  return (match && EXT_TO_ICON[`.${match[1]}`]) || undefined
 }
 
 interface FileTypeIconProps {
@@ -190,7 +189,9 @@ interface FileTypeIconProps {
 
 export default function FileTypeIcon({ node, className = '' }: FileTypeIconProps): JSX.Element | null {
   const src = resolveIcon(node)
-  if (!src) return null
+  if (!src) {
+    return <AppIcon name="file_question" className={`shrink-0 text-fg-muted ${className}`} />
+  }
   return <img src={src} alt="" draggable={false} className={`shrink-0 ${className}`} />
 }
 

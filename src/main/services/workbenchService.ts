@@ -1784,6 +1784,16 @@ export async function readFile(workspaceRoot: string, relativePath: string): Pro
     }
   }
 
+  if (category === 'other') {
+    return {
+      content: '',
+      mtime: fileStat.mtimeMs,
+      size: fileStat.size,
+      category: 'other',
+      isBinary: true
+    }
+  }
+
   // drawio 文件内联图片后体积容易超过 5MB；放宽到 20MB，避免误判为超大二进制文件。
   const textSizeLimit = ext === '.drawio' || ext === '.dio' ? 20 * 1024 * 1024 : 5 * 1024 * 1024
   const isHtml = ext === '.html' || ext === '.htm'
@@ -1794,24 +1804,12 @@ export async function readFile(workspaceRoot: string, relativePath: string): Pro
       mtime: fileStat.mtimeMs,
       size: fileStat.size,
       category,
-      isBinary: category === 'other',
+      isBinary: false,
       isOversized: true
     }
   }
 
   const buffer = await fsReadFile(safePath)
-  const isBinary = buffer.subarray(0, Math.min(1024, buffer.length)).includes(0)
-
-  if (isBinary && category === 'other') {
-    return {
-      content: '',
-      mtime: fileStat.mtimeMs,
-      size: fileStat.size,
-      category: 'other',
-      isBinary: true
-    }
-  }
-
   const content = decodeTextBuffer(buffer, ext)
   return {
     content,

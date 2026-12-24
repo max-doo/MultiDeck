@@ -234,11 +234,7 @@ function WorkbenchFileSurface({ isActive = true }: WorkbenchFileSurfaceProps): J
   const wbStoreApi = useWorkbenchPaneStoreApi()
   const activeFilePath = useWorkbenchStore((s) => s.activeFilePath)
   const activeFileCategory = useWorkbenchStore((s) => s.activeFileCategory)
-  const activeFileDataUrl = useWorkbenchStore((s) => s.activeFileDataUrl)
   const activeFileSize = useWorkbenchStore((s) => s.activeFileSize)
-  const hasOtherTextContent = useWorkbenchStore((s) =>
-    s.activeFileCategory === 'other' ? s.activeFileContent.length > 0 : false
-  )
   const editorMode = useWorkbenchStore((s) => s.editorMode)
   const contentWidth = useWorkbenchStore((s) => s.contentWidth)
   const markdownBackgroundTheme = useWorkbenchStore((s) => s.markdownBackgroundTheme)
@@ -513,20 +509,15 @@ function WorkbenchFileSurface({ isActive = true }: WorkbenchFileSurfaceProps): J
     )
   }
 
-  if (
-    activeFileCategory === 'other' &&
-    !hasOtherTextContent &&
-    !activeFileDataUrl &&
-    (activeFileSize ?? 0) >= 0
-  ) {
+  if (activeFileCategory === 'other') {
     return (
       <div className="flex-1 h-full flex flex-col items-center justify-center p-8 text-center bg-surface-solid select-none">
         <div className="w-16 h-16 rounded-2xl bg-surface-active flex items-center justify-center text-fg-muted mb-4">
-          <AppIcon name="draft" size={24} />
+          <AppIcon name="file_question" size={24} />
         </div>
-        <h3 className="text-body-lg font-semibold text-fg-primary mb-1">未识别格式的二进制文件</h3>
+        <h3 className="text-body-lg font-semibold text-fg-primary mb-1">暂不支持预览此文件</h3>
         <p className="text-body text-fg-muted max-w-sm mb-6 leading-relaxed">
-          该文件属于二进制或暂不支持直接预览的格式。您可以在系统默认关联应用中打开它。
+          该文件格式暂不支持在工作台内预览，可在系统默认应用中打开。
         </p>
         <button
           type="button"
