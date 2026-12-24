@@ -337,6 +337,7 @@ function KbBrowserSurfaceInner({
                 paneId={paneId}
                 tab={tab}
                 visible={surfaceVisible && tab.id === pane.activeTabId}
+                surface="workbench"
                 onNavStateChange={handleNavStateChange}
                 onFaviconChange={handleFaviconChange}
                 onAudibleChange={handleAudibleChange}

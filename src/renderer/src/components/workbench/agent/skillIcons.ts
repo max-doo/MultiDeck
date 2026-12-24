@@ -8,6 +8,7 @@ const BUNDLED_SKILL_ICONS: Record<string, AppIconName> = {
   pdf: 'picture_as_pdf',
   'html-report': 'newspaper',
   'multi-ai-review': 'forum',
+  'computer-use': 'ads_click',
   'skill-creator': 'auto_fix_high',
   'workbench-assets': 'inventory_2'
 }

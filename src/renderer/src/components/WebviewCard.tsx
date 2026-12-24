@@ -223,6 +223,7 @@ const WebviewCard = forwardRef<WebviewCardRef, WebviewCardProps>(
     const {
       reportWebviewReady: reportBrowserUseReady,
       overlayActive: browserUseOverlayActive,
+      overlayBlocking: browserUseOverlayBlocking,
       overlayCursor: browserUseOverlayCursor,
       handleOverlayRelease: handleBrowserUseOverlayRelease
     } = useBrowserUseWebview({
@@ -791,6 +792,7 @@ const WebviewCard = forwardRef<WebviewCardRef, WebviewCardProps>(
           {browserUse && (
             <AgentControlOverlay
               active={browserUseOverlayActive}
+              blocking={browserUseOverlayBlocking}
               cursor={browserUseOverlayCursor}
               onRelease={handleBrowserUseOverlayRelease}
             />

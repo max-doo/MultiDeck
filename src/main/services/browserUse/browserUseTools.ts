@@ -46,6 +46,7 @@ interface ResolveOk {
 }
 
 async function resolveTargetOrError(
+  ownerSessionId: string | undefined,
   wcId: number | undefined,
   initialUrl?: string,
   options?: { browserOnlyWhenImplicit?: boolean }
@@ -59,10 +60,12 @@ async function resolveTargetOrError(
     return { ok: false, result: fail(resolution.error) }
   }
   service.noteTargetUsed(resolution.target.wcId)
+  if (ownerSessionId) service.beginControlSession(resolution.target.wcId, ownerSessionId)
   return { ok: true, target: resolution.target, created: resolution.created }
 }
 
 async function resolveExistingTargetOrError(
+  ownerSessionId: string | undefined,
   wcId: number | undefined
 ): Promise<ResolveOk | { ok: false; result: ToolResult }> {
   const service = getBrowserUseService()
@@ -74,6 +77,7 @@ async function resolveExistingTargetOrError(
     return { ok: false, result: fail(resolution.error) }
   }
   service.noteTargetUsed(resolution.target.wcId)
+  if (ownerSessionId) service.beginControlSession(resolution.target.wcId, ownerSessionId)
   return { ok: true, target: resolution.target, created: resolution.created }
 }
 
@@ -151,7 +155,8 @@ export async function createBrowserUseTools(
   saveAsset: SaveAgentSessionAsset,
   fallbackDownloadDir: string,
   workspaceCwd?: string,
-  externalImages = false
+  externalImages = false,
+  ownerSessionId?: string
 ) {
   const { defineTool } = await importEsm<typeof import('@earendil-works/pi-coding-agent')>(
     '@earendil-works/pi-coding-agent'
@@ -167,33 +172,116 @@ export async function createBrowserUseTools(
     //（exposure 全部 9 个浏览器工具一致，目录与激活细节见 extensions/deferredToolsCatalog.ts）。
     exposure: 'deferred',
     description:
-      '列出当前活动工作台中所有已注册的浏览器面板和网页 AI 面板（含 kind/paneId/wcId/url/label）。' +
-      '常规 AI 问答与开 AI 面板优先使用 webai_* 工具组；当需要操作普通网页或对前台 AI 面板执行产物下载/非标 UI 控件时，通过此处返回的 wcId 调用 browser_*。',
-    promptSnippet: 'list the browser and web AI panes available for browser automation',
+      '列出当前活动工作台中全部已打开的浏览器标签（含当前可见、后台、休眠、起始页状态）与已注册网页 AI 面板（含 kind/paneId/tabId/wcId/url/label）。' +
+      '支持 action="select" + paneId + tabId 将后台/休眠标签切到前台并唤醒，返回其 live wcId 与首屏快照。' +
+      '常规 AI 问答与开 AI 面板优先使用 webai_* 工具组；操作普通网页或对前台 AI 面板执行产物下载/非标 UI 控件时使用 browser_*。',
+    promptSnippet: 'list all browser tabs (active/background/hibernated) and web AI panes, or select a tab to activate it',
     promptGuidelines: [
-      'Call browser_tabs when unsure which pane to operate, or when a tool reports multiple panes exist.',
+      'Call browser_tabs first when looking for an already-open tab or unsure which pane/tab to operate.',
+      'Background and hibernated tabs do not have a wcId until activated: call browser_tabs({ action: "select", paneId, tabId }) to bring the tab to foreground, wake it, and get its wcId + snapshot.',
       'For opening Web AI panels, chatting, deep research, or reading full AI replies, prefer webai_* tools first; use browser_* on AI panes only for UI controls webai_* does not cover (such as downloading artifacts with expectDownload=true or switching sub-models).',
       'When only [网页AI] panes exist without a browser pane, pass the AI pane wcId explicitly to operate it; omit wcId with browser_navigate to open a regular webpage in a browser pane.',
-      'NEVER guess or invent a wcId value: wcId is only valid when copied from browser_tabs output or a previous browser_* result.'
+      'NEVER guess or invent a wcId, paneId, or tabId value: copy them strictly from browser_tabs output or a previous browser_* result.',
+      'For web pages inside MultiDeck, always use browser_tabs (list/select) or browser_navigate — never fall back to computer-use to click MultiDeck browser tabs or webpages.'
     ],
-    parameters: Type.Object({}),
-    outputSchema: Type.Object({
-      count: Type.Number()
+    parameters: Type.Object({
+      action: Type.Optional(
+        Type.String({
+          description: '操作类型：list（默认，列出全部标签与面板）或 select（切换到指定 paneId + tabId 的标签并获取 wcId）'
+        })
+      ),
+      paneId: Type.Optional(
+        Type.String({
+          description: 'action="select" 时必填：目标浏览器面板 paneId（从 list 结果复制）'
+        })
+      ),
+      tabId: Type.Optional(
+        Type.String({
+          description: 'action="select" 时必填：目标标签 tabId（从 list 结果复制）'
+        })
+      )
     }),
-    async execute(): Promise<ToolResult> {
+    outputSchema: Type.Object({
+      count: Type.Number(),
+      wcId: Type.Optional(Type.Number()),
+      paneId: Type.Optional(Type.String()),
+      tabId: Type.Optional(Type.String()),
+      finalUrl: Type.Optional(Type.String()),
+      title: Type.Optional(Type.String()),
+      snapshotId: Type.Optional(Type.Number()),
+      startPage: Type.Optional(Type.Boolean())
+    }),
+    async execute(
+      _toolCallId: string,
+      params: { action?: string; paneId?: string; tabId?: string }
+    ): Promise<ToolResult> {
       const service = getBrowserUseService()
       if (!service) return serviceUnavailable()
-      const panes = service.listPanes()
-      if (panes.length === 0) {
-        const text = '当前没有已注册的浏览器或网页 AI 面板。调用 browser_navigate 可自动创建一个浏览器面板（仅限工作台模式）。'
+      const action = String(params.action ?? 'list').trim().toLowerCase()
+      if (action !== 'list' && action !== 'select') {
+        return fail(`action 只能是 list 或 select，收到: ${action}`)
+      }
+
+      if (action === 'select') {
+        const paneId = String(params.paneId ?? '').trim()
+        const tabId = String(params.tabId ?? '').trim()
+        if (!paneId || !tabId) {
+          return fail('action="select" 时必须传入从 browser_tabs list 结果复制的 paneId 与 tabId')
+        }
+        const outcome = await service.selectTab(paneId, tabId)
+        if (!outcome.ok) return fail(outcome.error)
+        if (outcome.startPage) {
+          const text =
+            `已切换到空白起始页标签（pane=${outcome.paneId} · tab=${outcome.tabId}）。` +
+            '该标签暂无网页内容，请调用 browser_navigate({ url }) 打开目标网址。'
+          return {
+            content: [{ type: 'text', text }],
+            details: { count: 1, paneId: outcome.paneId, tabId: outcome.tabId, startPage: true },
+            structuredContent: { count: 1, paneId: outcome.paneId, tabId: outcome.tabId, startPage: true }
+          }
+        }
+        if (typeof outcome.wcId !== 'number') {
+          return fail('标签已切换但未获取到有效 wcId')
+        }
+        service.noteTargetUsed(outcome.wcId)
+        if (ownerSessionId) service.beginControlSession(outcome.wcId, ownerSessionId)
+        const snapshot = await service.takeSnapshot(outcome.wcId)
+        const headerLines = [
+          `已切换并激活标签（wcId=${outcome.wcId} · pane=${outcome.paneId} · tab=${outcome.tabId}）。`
+        ]
+        if (outcome.loadError) {
+          headerLines.push(`提示：等待页面加载时出现异常（${outcome.loadError}），以下为当前状态：`)
+        }
+        const body = snapshot
+          ? snapshotDigest(snapshot, snapshot.llmText)
+          : `已切换至 ${outcome.url || '(无 URL)'}\n但页面快照提取失败，可用 browser_snapshot 重试`
         return {
-          content: [{ type: 'text', text }],
-          details: { count: 0 },
-          structuredContent: { count: 0 }
+          content: [{ type: 'text', text: `${headerLines.join('\n')}\n${body}` }],
+          details: {
+            count: 1,
+            wcId: outcome.wcId,
+            paneId: outcome.paneId,
+            tabId: outcome.tabId,
+            finalUrl: outcome.url,
+            title: outcome.title,
+            snapshotId: snapshot?.snapshotId ?? -1,
+            ...(outcome.loadError ? { loadError: outcome.loadError } : {})
+          },
+          structuredContent: {
+            count: 1,
+            wcId: outcome.wcId,
+            paneId: outcome.paneId,
+            tabId: outcome.tabId,
+            finalUrl: outcome.url,
+            title: outcome.title,
+            snapshotId: snapshot?.snapshotId ?? -1
+          }
         }
       }
-      const paneList = await Promise.all(
-        panes.map(async (pane) => {
+
+      const { browserTabs: listedTabs, aiPanes } = await service.listAllTabs()
+      const aiPaneList = await Promise.all(
+        aiPanes.map(async (pane) => {
           const meta = await service.describePane(pane.wcId)
           return {
             paneId: pane.paneId,
@@ -208,24 +296,72 @@ export async function createBrowserUseTools(
           }
         })
       )
-      const lines = paneList.map((pane) => {
-        const kindTag =
-          pane.kind === 'ai'
-            ? `[网页AI · ${pane.label || pane.platformId || pane.paneId}]`
-            : '[浏览器]'
-        return `- ${kindTag} wcId=${pane.wcId} · pane=${pane.paneId} · ${pane.title ? `「${pane.title}」` : ''}${pane.url}${pane.viewport ? ` · 视口 ${pane.viewport}` : ''}`
-      })
-      const hasBrowser = paneList.some((pane) => pane.kind === 'browser')
-      const hasAi = paneList.some((pane) => pane.kind === 'ai')
-      const hint =
-        !hasBrowser && hasAi
-          ? '\n提示：当前没有浏览器面板，只有网页 AI 面板；如需操作网页 AI 请在工具参数中显式传入对应 wcId，如需打开普通网页请调用 browser_navigate（省略 wcId）。'
-          : ''
-      const text = `共 ${panes.length} 个面板：\n${lines.join('\n')}${hint}`
+      const totalCount = listedTabs.length + aiPaneList.length
+      if (totalCount === 0) {
+        const text = '当前没有已打开的浏览器标签或网页 AI 面板。调用 browser_navigate 可自动创建一个浏览器面板（仅限工作台模式）。'
+        return {
+          content: [{ type: 'text', text }],
+          details: { count: 0 },
+          structuredContent: { count: 0 }
+        }
+      }
+
+      const hostLabelMap: Record<'editor' | 'sidebar' | 'free', string> = {
+        editor: '编辑区标签',
+        sidebar: '侧边栏浏览器',
+        free: '浏览器面板'
+      }
+      const statusLabelMap: Record<'active' | 'background' | 'hibernated' | 'start-page', string> = {
+        active: '当前可见',
+        background: '后台',
+        hibernated: '休眠',
+        'start-page': '起始页'
+      }
+
+      const lines: string[] = []
+      for (const tab of listedTabs) {
+        const hostLabel = hostLabelMap[tab.hostKind]
+        const statusLabel = statusLabelMap[tab.status]
+        const wcPart = typeof tab.wcId === 'number' ? `wcId=${tab.wcId} · ` : ''
+        const tabPart = tab.tabId ? ` · tab=${tab.tabId}` : ''
+        const titlePart = tab.title ? `「${tab.title}」` : ''
+        const urlPart = tab.url || '(起始页)'
+        const viewportPart = tab.viewport ? ` · 视口 ${tab.viewport}` : ''
+        lines.push(`- [${hostLabel} · ${statusLabel}] ${wcPart}pane=${tab.paneId}${tabPart} · ${titlePart}${urlPart}${viewportPart}`)
+      }
+      for (const pane of aiPaneList) {
+        const kindTag = `[网页AI · ${pane.label || pane.platformId || pane.paneId}]`
+        lines.push(
+          `- ${kindTag} wcId=${pane.wcId} · pane=${pane.paneId} · ${pane.title ? `「${pane.title}」` : ''}${pane.url}${pane.viewport ? ` · 视口 ${pane.viewport}` : ''}`
+        )
+      }
+
+      const hints: string[] = []
+      const hasInactiveTabs = listedTabs.some((t) => t.status === 'background' || t.status === 'hibernated')
+      if (hasInactiveTabs) {
+        hints.push('提示：标注「后台/休眠」的标签需先调用 browser_tabs({ action: "select", paneId, tabId }) 切到前台并获取 wcId 后再操作。')
+      }
+      const hasBrowser = listedTabs.length > 0
+      const hasAi = aiPaneList.length > 0
+      if (!hasBrowser && hasAi) {
+        hints.push('提示：当前没有浏览器面板，只有网页 AI 面板；如需操作网页 AI 请在工具参数中显式传入对应 wcId，如需打开普通网页请调用 browser_navigate（省略 wcId）。')
+      }
+      const header = `共 ${totalCount} 项（浏览器标签 ${listedTabs.length} 个，网页 AI 面板 ${aiPaneList.length} 个）：`
+      const text = [header, ...lines, ...hints].join('\n')
+      const tabList = listedTabs.map((tab) => ({
+        paneId: tab.paneId,
+        tabId: tab.tabId,
+        hostKind: tab.hostKind,
+        title: tab.title,
+        url: tab.url,
+        status: tab.status,
+        ...(tab.wcId !== undefined ? { wcId: tab.wcId } : {}),
+        ...(tab.viewport ? { viewport: tab.viewport } : {})
+      }))
       return {
         content: [{ type: 'text', text }],
-        details: { count: panes.length, panes: paneList },
-        structuredContent: { count: panes.length, panes: paneList }
+        details: { count: totalCount, tabs: tabList, panes: aiPaneList },
+        structuredContent: { count: totalCount, tabs: tabList, panes: aiPaneList }
       }
     }
   })
@@ -241,6 +377,7 @@ export async function createBrowserUseTools(
     promptSnippet: 'navigate a browser pane to a URL and return the page snapshot',
     promptGuidelines: [
       'Only http and https URLs are accepted; other schemes are refused.',
+      'If the user refers to an already-open tab, call browser_tabs first and select it with action="select" instead of opening a duplicate or falling back to computer-use.',
       'Never navigate a Web AI pane (kind="ai") to an external domain; omit wcId to open regular web pages in a browser pane instead.',
       'After navigation, use the returned element indexes [N] with browser_click/browser_type directly — no extra snapshot needed unless the page changed.',
       'If the result reports a PDF, do not summarize it from memory: call browser_read_pdf to read the actual pages.',
@@ -262,7 +399,7 @@ export async function createBrowserUseTools(
       if (!/^https?:\/\//i.test(url)) {
         return fail('仅支持 http/https 协议的 URL，file/javascript/data 等 scheme 一律拒绝')
       }
-      const resolved = await resolveTargetOrError(params.wcId, url, { browserOnlyWhenImplicit: true })
+      const resolved = await resolveTargetOrError(ownerSessionId, params.wcId, url, { browserOnlyWhenImplicit: true })
       if (!resolved.ok) return resolved.result
       // 创建面板路径下渲染层已按 url 发起导航（D1），跳过二次 loadURL 避免 ERR_ABORTED 竞态；
       // waitNavigationSettled 只等待既有加载安定，不重复发起。
@@ -324,7 +461,7 @@ export async function createBrowserUseTools(
     async execute(_toolCallId: string, params: { wcId?: number; page?: number }): Promise<ToolResult> {
       const service = getBrowserUseService()
       if (!service) return serviceUnavailable()
-      const resolved = await resolveTargetOrError(params.wcId)
+      const resolved = await resolveTargetOrError(ownerSessionId, params.wcId)
       if (!resolved.ok) return resolved.result
       const snapshot = await service.takeSnapshot(resolved.target.wcId, { page: params.page })
       if (!snapshot) {
@@ -387,7 +524,7 @@ export async function createBrowserUseTools(
       if (mode !== 'text' && mode !== 'outline') {
         return fail('mode 只能是 text 或 outline')
       }
-      const resolved = await resolveExistingTargetOrError(params.wcId)
+      const resolved = await resolveExistingTargetOrError(ownerSessionId, params.wcId)
       if (!resolved.ok) return resolved.result
       const outcome = await service.readPdf(resolved.target.wcId, {
         pages: params.pages,
@@ -547,7 +684,7 @@ export async function createBrowserUseTools(
     ): Promise<ToolResult> {
       const service = getBrowserUseService()
       if (!service) return serviceUnavailable()
-      const resolved = await resolveTargetOrError(params.wcId)
+      const resolved = await resolveTargetOrError(ownerSessionId, params.wcId)
       if (!resolved.ok) return resolved.result
       const check = service.resolveElementForAction(resolved.target.wcId, params.index, params.snapshotId)
       if (!check.ok) return fail(check.error)
@@ -654,7 +791,7 @@ export async function createBrowserUseTools(
     ): Promise<ToolResult> {
       const service = getBrowserUseService()
       if (!service) return serviceUnavailable()
-      const resolved = await resolveTargetOrError(params.wcId)
+      const resolved = await resolveTargetOrError(ownerSessionId, params.wcId)
       if (!resolved.ok) return resolved.result
       const check = service.resolveElementForAction(resolved.target.wcId, params.index, params.snapshotId)
       if (!check.ok) return fail(check.error)
@@ -722,7 +859,7 @@ export async function createBrowserUseTools(
       if (!['up', 'down', 'left', 'right'].includes(direction)) {
         return fail(`direction 必须是 up/down/left/right 之一，收到: ${direction}`)
       }
-      const resolved = await resolveTargetOrError(params.wcId)
+      const resolved = await resolveTargetOrError(ownerSessionId, params.wcId)
       if (!resolved.ok) return resolved.result
       const outcome = await service.scrollPage(
         resolved.target,
@@ -815,7 +952,7 @@ export async function createBrowserUseTools(
       if (!hasTime && !text && !textGone && !untilStable) {
         return fail('至少提供 time、text、textGone 或 untilStable 之一')
       }
-      const resolved = await resolveExistingTargetOrError(params.wcId)
+      const resolved = await resolveExistingTargetOrError(ownerSessionId, params.wcId)
       if (!resolved.ok) return resolved.result
 
       const outcome = await service.waitFor(resolved.target, {
@@ -908,7 +1045,7 @@ export async function createBrowserUseTools(
     ): Promise<ToolResult> {
       const service = getBrowserUseService()
       if (!service) return serviceUnavailable()
-      const resolved = await resolveTargetOrError(params.wcId)
+      const resolved = await resolveTargetOrError(ownerSessionId, params.wcId)
       if (!resolved.ok) return resolved.result
       const shot = await service.captureScreenshot(resolved.target)
       if (!shot.success || !shot.jpeg) {

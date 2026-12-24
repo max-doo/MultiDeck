@@ -3,7 +3,7 @@
  * 负责处理主进程与渲染进程之间的 IPC 通信
  */
 
-import { app, BrowserWindow } from 'electron'
+import { app, BrowserWindow, shell } from 'electron'
 import { registerWindowShellIpc } from './ipc/windowShell'
 import type { IpcContext } from './ipc/context'
 import { registerGenofficeIpc } from './ipc/genoffice'
@@ -14,6 +14,7 @@ import { registerHistoryBackupIpc } from './ipc/historyBackup'
 import { registerWorkbenchIpc } from './ipc/workbench'
 import { registerAgentIpc } from './ipc/agent'
 import { registerAutomationSessionIpc } from './ipc/automationSession'
+import { registerPluginIpc } from './ipc/plugin'
 
 // 兼容层：index.ts 原有的具名 import 保持不变（拆分方案 §4）。
 export { teardownGenofficeRenderer } from './ipc/genofficeGrants'
@@ -36,6 +37,7 @@ import { initBrowserUseService } from './services/browserUse'
 import { registerWorkspaceTeardownHook } from './services/workbenchService'
 import { setDiffReviewEventEmitter, setDiffReviewEnabledPredicate } from './services/diffReviewService'
 import { AgentSessionService } from './services/AgentSessionService'
+import { PluginService } from './services/PluginService'
 import { TerminalService } from './services/TerminalService'
 import { LegacyMigrationService } from './services/legacyMigrationService'
 import { agentTaskService } from './services/AgentTaskService'
@@ -60,6 +62,23 @@ export async function registerIpcHandlers(
     await historyManager.ready
     const agentSessionService = new AgentSessionService(store, () => getMainWindow()?.webContents ?? null)
     await agentSessionService.init()
+    const pluginService = new PluginService({
+      store,
+      agentDir: agentSessionService.getAgentDir(),
+      mcpConfigService: agentSessionService.getMcpConfigService(),
+      agentBridge: agentSessionService,
+      emitAuthEvent: (event) => {
+        BrowserWindow.getAllWindows().forEach((window) => {
+          if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
+            window.webContents.send('plugin:auth-event', event)
+          }
+        })
+      },
+      openExternal: (url) => {
+        void shell.openExternal(url)
+      }
+    })
+    await pluginService.init()
     const browserHistoryService = new BrowserHistoryService(dirname(store.path))
     await browserHistoryService.init()
     app.once('will-quit', (event) => {
@@ -72,6 +91,7 @@ export async function registerIpcHandlers(
       }, 3000)
       void Promise.allSettled([
         agentSessionService.dispose(),
+        pluginService.dispose(),
         browserHistoryService.flush()
       ]).finally(() => {
         app.quit()
@@ -186,7 +206,8 @@ export async function registerIpcHandlers(
       assertLegacyWritable,
       agentSessionService,
       terminalService,
-      taskSplitService
+      taskSplitService,
+      pluginService
     }
     registerWindowShellIpc(ipcContext)
     registerGenofficeIpc(ipcContext)
@@ -196,6 +217,7 @@ export async function registerIpcHandlers(
     registerHistoryBackupIpc(ipcContext)
     registerWorkbenchIpc(ipcContext)
     registerAgentIpc(ipcContext)
+    registerPluginIpc(ipcContext)
     registerAutomationSessionIpc(ipcContext)
 
     // diffReview 域的变更广播器在此注入（模块级单例接线，不随域文件搬迁）

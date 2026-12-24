@@ -15,6 +15,32 @@ export function isAgentThinkingLevel(value: unknown): value is AgentThinkingLeve
   return typeof value === 'string' && AGENT_THINKING_LEVEL_VALUES.has(value as AgentThinkingLevel)
 }
 
+/**
+ * 后台辅助模型调用（模型审批、审批解释、会话自动命名）的输出 token 上限。
+ * 推理模型及未声明 reasoning 元数据但默认开思考的网关模型，思考 token 与正文共享
+ * max_tokens / max_completion_tokens / maxOutputTokens 池，且 pi-ai 对多数适配器
+ * 直接透传该值；即便是 off 档也要为隐式思考预留余量，正常短输出会提前 stop 不增费用。
+ */
+export function resolveBackgroundMaxTokens(
+  reasoning: AgentThinkingLevel,
+  modelMaxTokens?: number
+): number {
+  const desired =
+    reasoning === 'high' || reasoning === 'xhigh' || reasoning === 'max'
+      ? 16_384
+      : reasoning === 'medium'
+        ? 10_240
+        : 4_096
+  if (
+    typeof modelMaxTokens === 'number' &&
+    Number.isFinite(modelMaxTokens) &&
+    modelMaxTokens > 0
+  ) {
+    return Math.min(desired, Math.floor(modelMaxTokens))
+  }
+  return desired
+}
+
 export interface AgentGlobalMemoryEntry {
   key: string
   date: string

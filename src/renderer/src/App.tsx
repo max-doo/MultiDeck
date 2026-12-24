@@ -17,6 +17,7 @@ import { useFreeWorkbenchStore } from './store/freeWorkbenchStore'
 import { initWebviewResourceGovernor } from './services/webviewResourceGovernor'
 import { openExternalLinkInApp } from './utils/externalLinkRouting'
 import { openUrlInAppBrowser } from './utils/browserOpenRouting'
+import { listBrowserTabsInApp, selectBrowserTabInApp } from './utils/browserTabRouting'
 import type { HistoryItem } from './store/appStore'
 import type { AppQuitProblem } from '../../shared/types/update'
 
@@ -241,6 +242,40 @@ function MainApp(): JSX.Element {
         })
         .catch(() => undefined)
     })
+  }, [])
+
+  // Browser Use 全量标签列表与切换（browseruse:list-tabs / browseruse:select-tab）。
+  // 单监听方：quick/toolbar 不注册；所有请求都必须回执，避免主进程超时悬挂。
+  useEffect(() => {
+    if (window.location.hash === '#quick' || window.location.hash === '#toolbar') return
+    const unsubList = window.api.onBrowserUseListTabs?.(({ requestId }) => {
+      const outcome = listBrowserTabsInApp()
+      void window.api
+        .browserUseTabsListed({
+          requestId,
+          ...(outcome.ok ? { tabs: outcome.tabs } : { error: outcome.error })
+        })
+        .catch(() => undefined)
+    })
+    const unsubSelect = window.api.onBrowserUseSelectTab?.(({ requestId, paneId, tabId }) => {
+      void selectBrowserTabInApp(paneId, tabId)
+        .then((res) =>
+          window.api.browserUseTabSelected({
+            requestId,
+            ...res
+          })
+        )
+        .catch((err: unknown) => {
+          const message = err instanceof Error ? err.message : String(err)
+          void window.api
+            .browserUseTabSelected({ requestId, paneId, tabId, error: message })
+            .catch(() => undefined)
+        })
+    })
+    return () => {
+      unsubList?.()
+      unsubSelect?.()
+    }
   }, [])
 
   // 监听 location hash 自动进入 quick 页

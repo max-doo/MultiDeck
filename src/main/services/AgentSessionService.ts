@@ -8,7 +8,10 @@ import { showAndFocusWindow } from '../webviewManager'
 import { AgentNotificationManager } from './agent/AgentNotificationManager'
 import { AgentWorkspaceConfigService, type SkillListItem } from './agent/AgentWorkspaceConfigService'
 import { AgentSessionNamingService } from './agent/AgentSessionNamingService'
-import { AgentModelApprovalCoordinator } from './agent/AgentModelApprovalCoordinator'
+import {
+  AgentModelApprovalCoordinator,
+  type ModelApprovalVerdictResult
+} from './agent/AgentModelApprovalCoordinator'
 import {
   AgentSessionHistoryService,
   type HistoryActiveSessionHandle,
@@ -45,13 +48,16 @@ import { parseMode, registerMcpToolResolver } from './permissionPolicy'
 import { AgentResourceLoader } from './AgentResourceLoader'
 import { AgentSessionAssets } from './AgentSessionAssets'
 import { getBundledSkillsRoot } from './bundledSkills'
-import { getBundledNodeHostExe, getCliBundlePath } from './agentRuntimeEnv'
+import { getBundledCuaDriverPath, getBundledNodeHostExe, getCliBundlePath } from './agentRuntimeEnv'
+import { CuaDriverHost, getCuaDriverSocketPath } from './CuaDriverHost'
+import { ComputerUseIndicator } from './ComputerUseIndicator'
 import { excludedShellTools, shellEnvironmentPrompt, shellToolForPlatform, shellToolModifiers } from './shell'
 import { createWebSearchTool } from './webSearchTool'
+import { normalizeWebSearchPlatform, WEB_SEARCH_PLATFORM_STORE_KEY } from '../../shared/utils/webSearchPlatform'
 import { createWebFetchTool } from './webFetchTool'
 import { createImageGenTool } from './imageGenTool'
 import { createWebAiTools } from './webAiTools'
-import { archiveNormalizedBrowserScreenshots, createBrowserUseTools } from './browserUse'
+import { archiveNormalizedBrowserScreenshots, createBrowserUseTools, getBrowserUseService } from './browserUse'
 import { ShellTool } from './ShellTool'
 import { CustomGatewayProvider, MAGPIE_PROVIDER, classifyGatewayFetchError } from './customGatewayProvider'
 import {
@@ -85,6 +91,7 @@ import { ProviderAuthController } from './ProviderAuthController'
 import { safeError, redactCredential } from './redact'
 import { createContextCompressionExtension, DEFAULT_COMPRESSION_CONFIG, type CompressionConfig } from '../extensions/contextCompression'
 import { createDeferredToolsCatalogExtension } from '../extensions/deferredToolsCatalog'
+import { createMcpEnabledGuardExtension } from '../extensions/mcpEnabledGuard'
 import { createSystemPromptTrimExtension } from '../extensions/systemPromptTrim'
 import { createWorkbenchContextExtension } from '../extensions/workbenchContext'
 import { fileReadingGuidancePrompt, workerDelegationGuidancePrompt } from './agentGuidancePrompt'
@@ -95,7 +102,8 @@ import { createMemorySnapshotExtension, MEMORY_SNAPSHOT_FORCE_REINJECT } from '.
 import { memorySystemPrompt, workerMemoryGuidancePrompt } from './memoryPrompt'
 import { createMemoryTool } from './memoryTool'
 import { McpConfigService } from './McpConfigService'
-import { ensureMcpKernelBridge } from './mcpKernelBridge'
+import { ensureMcpKernelBridge, type KernelMcpCredentialStore } from './mcpKernelBridge'
+import { createMcpCredentialStore } from './mcpCredentialStore'
 import {
   closeMcpTransports,
   createRegisteredTransportFactory,
@@ -464,6 +472,9 @@ export class AgentSessionService {
   private quotaService: ProviderQuotaService
   private connectivityService: ModelConnectivityService
   private mcpConfigService: McpConfigService
+  private cuaDriverHost: CuaDriverHost
+  private computerUseIndicator: ComputerUseIndicator
+  private mcpCredentialStore: KernelMcpCredentialStore | null = null
   private mcpBridgeError: string | null = null
   private defaultBaseUrls = new Map<string, string>()
   private providerCatalogRefreshStates = new Map<string, ProviderCatalogRefreshState>()
@@ -636,11 +647,11 @@ export class AgentSessionService {
     // 防御 pi 语义漂移的显式边界（幂等：正确实现下过滤是 no-op）。
     const shellToolDef = await this.shellCustomTool(cwd)
     const factoryTools = [
-      await createWebSearchTool(),
+      await createWebSearchTool({ getDefaultPlatform: () => this.getWebSearchPlatform() }),
       await createWebFetchTool(saveAsset),
       await createImageGenTool(cwd),
       shellToolDef as unknown,
-      ...(await createBrowserUseTools(saveAsset, join(this.agentDir, 'browser-shots', 'downloads'), cwd, true)) as unknown[],
+      ...(await createBrowserUseTools(saveAsset, join(this.agentDir, 'browser-shots', 'downloads'), cwd, true, workerSessionId)) as unknown[],
       ...(await createWebAiTools(cwd)) as unknown[]
     ]
     const allCustom = [...factoryTools, ...(params.childToolDefinitions as unknown[])]
@@ -828,6 +839,8 @@ export class AgentSessionService {
         // intentionally ignored
       }
       this.activeSessions.delete(workerSessionId)
+      this.computerUseIndicator.end(workerSessionId)
+      getBrowserUseService()?.endControlSession(workerSessionId)
     }
   }
 
@@ -1335,6 +1348,9 @@ export class AgentSessionService {
       [
         join(this.agentDir, 'auth.json'),
         join(this.agentDir, 'models.json'),
+        join(this.agentDir, 'mcp.json'),
+        join(this.agentDir, 'mcp-auth.json'),
+        join(this.agentDir, 'bin'),
         this.store.path,
         join(dirname(this.store.path), 'Partitions')
       ],
@@ -1369,6 +1385,11 @@ export class AgentSessionService {
       onEvent: (event) => this.sendModelConnectivityUpdated(event)
     })
     this.mcpConfigService = new McpConfigService(this.agentDir, store)
+    this.cuaDriverHost = new CuaDriverHost(
+      getBundledCuaDriverPath(),
+      getCuaDriverSocketPath(this.agentDir)
+    )
+    this.computerUseIndicator = new ComputerUseIndicator()
 
     // ---- SubagentService（Worker 内核）接线 ----
     this.migrateWorkerConcurrencyConfig()
@@ -1582,6 +1603,7 @@ export class AgentSessionService {
               return normalized as never
             },
             logPath: mcpLogPath(agentDir),
+            credentials: this.mcpCredentialStore as never,
             // transport 登记到会话，dispose 前统一关闭。
             createTransport: createRegisteredTransportFactory(bridge, sessionId) as never,
             openUrl: (url: string) => {
@@ -1600,6 +1622,7 @@ export class AgentSessionService {
       // 目录必须在 trim 之前注册：trim 将渲染结果冻结为 forceSystemPrompt，
       // 排在 trim 之后的 sections 写入永远不会进入模型可见的提示词。
       createDeferredToolsCatalogExtension(),
+      createMcpEnabledGuardExtension((serverName) => this.mcpConfigService.isServerEnabled(serverName)),
       ...mcpFactories,
       createSystemPromptTrimExtension(),
       createWorkbenchContextExtension({
@@ -1727,6 +1750,8 @@ export class AgentSessionService {
     // MCP 桥接失败只禁用 MCP，不阻断 Agent 服务；错误留给设置页诊断。
     try {
       await this.mcpConfigService.init()
+      const bridge = await ensureMcpKernelBridge()
+      this.mcpCredentialStore = createMcpCredentialStore(bridge, this.agentDir)
     } catch (err) {
       this.mcpBridgeError = err instanceof Error ? err.message : String(err)
       console.error('[mcp] kernel bridge init failed:', err)
@@ -4057,6 +4082,12 @@ export class AgentSessionService {
     this.writeSessionPref('modelId', sessionId, resolved.modelId)
   }
 
+  private isCuaDriverCommand(toolName: string, args: Record<string, unknown>): boolean {
+    if (!SHELL_TOOLS.has(toolName)) return false
+    const command = args.command ?? args.cmd ?? args.script
+    return typeof command === 'string' && /\bcua-driver(?:\.exe)?\b/i.test(command)
+  }
+
   private wireSession(
     sessionId: string,
     session: AgentSession,
@@ -4111,6 +4142,7 @@ export class AgentSessionService {
           // AST 分析，模型裁决不覆盖该事实。
           let resolved: Awaited<ReturnType<PermissionEngine['checkOrRequestApproval']>> | null = null
           let modelExplanation: string | undefined
+          let modelFallbackReason: string | undefined
           if (parseMode(currentMode) === 'auto' && !evaluation.humanOnly) {
             const modelVerdict = await this.tryModelApproval(sessionId, {
               toolName,
@@ -4124,6 +4156,8 @@ export class AgentSessionService {
               resolved = { allowed: false, reason: modelVerdict.reason, readOnlyCommand: evaluation.readOnlyCommand }
             } else if (modelVerdict?.kind === 'ask') {
               modelExplanation = modelVerdict.explanation
+            } else if (modelVerdict?.kind === 'fallback') {
+              modelFallbackReason = modelVerdict.reason
             }
           }
           check =
@@ -4136,6 +4170,7 @@ export class AgentSessionService {
               check: evaluation,
               attribution: approvalAttribution,
               ...(modelExplanation ? { modelExplanation } : {}),
+              ...(modelFallbackReason ? { modelFallbackReason } : {}),
               ...(parseMode(currentMode) === 'bypass' && !modelExplanation
                 ? {
                     explain: () =>
@@ -4165,6 +4200,13 @@ export class AgentSessionService {
       }
 
       if (!active || signal?.aborted) return { block: true, reason: '会话已结束' }
+      if (this.isCuaDriverCommand(toolName, args)) {
+        const ready = await this.cuaDriverHost.start()
+        if (!ready) {
+          return { block: true, reason: 'Computer Use 运行时未就绪' }
+        }
+        this.computerUseIndicator.begin(sessionId)
+      }
       if (toolName === 'read' || FILE_MUTATION_TOOLS.has(toolName) || toolName === 'write_memory' ||
           (SHELL_TOOLS.has(toolName) && !check.readOnlyCommand)) {
         const tool = context.context.tools?.find(item => item.name === context.toolCall.name)
@@ -4235,6 +4277,8 @@ export class AgentSessionService {
             active.isRunning = false
             prepared.clear()
             this.writes.cancelSession(sessionId)
+            this.computerUseIndicator.end(sessionId)
+            getBrowserUseService()?.endControlSession(sessionId)
             this.scheduleFinalizeTurnFileChanges(sessionId, active)
           }
           if (event.type === 'agent_end' && active.providerId) {
@@ -4389,6 +4433,8 @@ export class AgentSessionService {
       entry.workerOwned = { workerId: worker.workerId }
     }
 
+    this.computerUseIndicator.end(sessionId)
+    getBrowserUseService()?.endControlSession(sessionId)
     this.activeSessions.delete(sessionId)
     this.activeSessions.set(sessionId, entry)
     this.evictIdleSessions(sessionId)
@@ -4459,6 +4505,8 @@ export class AgentSessionService {
         // intentionally ignored
       }
       this.activeSessions.delete(id)
+      this.computerUseIndicator.end(id)
+      getBrowserUseService()?.endControlSession(id)
       idleCount--
     }
   }
@@ -4504,8 +4552,8 @@ export class AgentSessionService {
       settingsManager: (await this.getPi()).SettingsManager.create(resolvedCwd, this.agentDir),
       excludeTools: excludedShellTools(),
       tools: shellToolModifiers(),
-      customTools: [await createWebSearchTool(), await createWebFetchTool(saveAsset), await createImageGenTool(resolvedCwd), await createMemoryTool(resolvedCwd, this.agentDir), await this.shellCustomTool(cwd && cwd.trim() ? cwd : process.cwd())]
-        .concat(await createBrowserUseTools(saveAsset, join(this.agentDir, 'browser-shots', 'downloads'), resolvedCwd, true))
+      customTools: [await createWebSearchTool({ getDefaultPlatform: () => this.getWebSearchPlatform() }), await createWebFetchTool(saveAsset), await createImageGenTool(resolvedCwd), await createMemoryTool(resolvedCwd, this.agentDir), await this.shellCustomTool(cwd && cwd.trim() ? cwd : process.cwd())]
+        .concat(await createBrowserUseTools(saveAsset, join(this.agentDir, 'browser-shots', 'downloads'), resolvedCwd, true, sessionId))
         .concat(await createWebAiTools(resolvedCwd) as never[])
         .concat(await this.createParentWorkerToolSet(sessionId) as never[])
     })
@@ -4632,8 +4680,8 @@ export class AgentSessionService {
       settingsManager: (await this.getPi()).SettingsManager.create(cwd, this.agentDir),
       excludeTools: excludedShellTools(),
       tools: shellToolModifiers(),
-      customTools: [await createWebSearchTool(), await createWebFetchTool(saveAsset), await createImageGenTool(cwd), await createMemoryTool(cwd, this.agentDir), await this.shellCustomTool(cwd && cwd.trim() ? cwd : process.cwd())]
-        .concat(await createBrowserUseTools(saveAsset, join(this.agentDir, 'browser-shots', 'downloads'), cwd, externalImages))
+      customTools: [await createWebSearchTool({ getDefaultPlatform: () => this.getWebSearchPlatform() }), await createWebFetchTool(saveAsset), await createImageGenTool(cwd), await createMemoryTool(cwd, this.agentDir), await this.shellCustomTool(cwd && cwd.trim() ? cwd : process.cwd())]
+        .concat(await createBrowserUseTools(saveAsset, join(this.agentDir, 'browser-shots', 'downloads'), cwd, externalImages, sessionId))
         .concat(await createWebAiTools(cwd) as never[])
         .concat(await this.createParentWorkerToolSet(sessionId) as never[])
     })
@@ -4984,6 +5032,19 @@ export class AgentSessionService {
 
   public setNotifyEnabled(enabled: boolean): { enabled: boolean } {
     return this.notificationManager.setNotifyEnabled(enabled)
+  }
+
+  public getWebSearchPlatform(): string {
+    return normalizeWebSearchPlatform(this.store.get(WEB_SEARCH_PLATFORM_STORE_KEY))
+  }
+
+  public setWebSearchPlatform(platform: unknown): { platform: string } {
+    if (platform !== undefined && (typeof platform !== 'string' || normalizeWebSearchPlatform(platform) !== platform.trim())) {
+      throw new Error('不支持的联网搜索平台')
+    }
+    const normalized = normalizeWebSearchPlatform(platform)
+    this.store.set(WEB_SEARCH_PLATFORM_STORE_KEY, normalized)
+    return { platform: normalized }
   }
 
   public listUnreadSessionIds(): string[] {
@@ -5776,8 +5837,8 @@ export class AgentSessionService {
       settingsManager: (await this.getPi()).SettingsManager.create(cwd, this.agentDir),
       excludeTools: excludedShellTools(),
       tools: shellToolModifiers(),
-      customTools: [await createWebSearchTool(), await createWebFetchTool(saveAsset), await createImageGenTool(cwd), await createMemoryTool(cwd, this.agentDir), await this.shellCustomTool(cwd && cwd.trim() ? cwd : process.cwd())]
-        .concat(await createBrowserUseTools(saveAsset, join(this.agentDir, 'browser-shots', 'downloads'), cwd, true))
+      customTools: [await createWebSearchTool({ getDefaultPlatform: () => this.getWebSearchPlatform() }), await createWebFetchTool(saveAsset), await createImageGenTool(cwd), await createMemoryTool(cwd, this.agentDir), await this.shellCustomTool(cwd && cwd.trim() ? cwd : process.cwd())]
+        .concat(await createBrowserUseTools(saveAsset, join(this.agentDir, 'browser-shots', 'downloads'), cwd, true, newSessionId))
         .concat(await createWebAiTools(cwd) as never[])
         .concat(await this.createParentWorkerToolSet(newSessionId) as never[])
     })
@@ -5900,6 +5961,8 @@ export class AgentSessionService {
         // intentionally ignored
       }
       this.activeSessions.delete(sessionId)
+      this.computerUseIndicator.end(sessionId)
+      getBrowserUseService()?.endControlSession(sessionId)
     }
 
     const sessionFile = await this.withFileOpsLock(sessionId, async () => {
@@ -6481,12 +6544,7 @@ export class AgentSessionService {
   private tryModelApproval(
     sessionId: string,
     params: { toolName: string; args: Record<string, unknown>; cwd: string; toolCallId?: string }
-  ): Promise<
-    | { kind: 'approve' }
-    | { kind: 'deny'; reason: string }
-    | { kind: 'ask'; explanation: string }
-    | null
-  > {
+  ): Promise<ModelApprovalVerdictResult> {
     return this.modelApprovalCoordinator.tryModelApproval(sessionId, params)
   }
 
@@ -6906,7 +6964,10 @@ export class AgentSessionService {
       }
     }
     this.activeSessions.clear()
+    getBrowserUseService()?.endAllControlSessions()
     this.historyService.clearCaches()
+    await withTimeout(this.computerUseIndicator.dispose())
+    await withTimeout(this.cuaDriverHost.dispose())
     this.authController.dispose()
     this.connectivityService.dispose()
     this.permissionEngine.dispose()
@@ -7333,6 +7394,10 @@ export class AgentSessionService {
 
   public getAgentDir(): string {
     return this.agentDir
+  }
+
+  public getMcpCredentialStore(): KernelMcpCredentialStore | null {
+    return this.mcpCredentialStore
   }
 
   public getSkillDirCandidates(): Array<{ path: string; exists: boolean; isDefault: boolean }> {

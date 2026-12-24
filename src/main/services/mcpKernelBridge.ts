@@ -55,6 +55,76 @@ export interface KernelMcpTransport {
   setProtocolVersion?(version: string): void
 }
 
+export interface KernelAuthStorageBackend {
+  withLock<T>(fn: (current: string | undefined) => { result: T; next?: string }): T
+  withLockAsync<T>(
+    fn: (current: string | undefined) => Promise<{ result: T; next?: string }>,
+    options?: Record<string, unknown>
+  ): Promise<T>
+}
+
+export interface KernelAuthStorageModule {
+  FileAuthStorageBackend: new (authPath?: string) => KernelAuthStorageBackend
+  InMemoryAuthStorageBackend: new () => KernelAuthStorageBackend
+}
+
+export interface KernelMcpCredentialStore {
+  forServer(name: string, serverUrl: string): unknown
+  remove(name: string, serverUrl: string): boolean
+  tokens?(name: string, serverUrl: string): unknown
+}
+
+export interface KernelMcpServerConnection {
+  state: 'connecting' | 'connected' | 'disconnected' | 'needs-auth' | 'failed' | 'closed'
+  error: string | undefined
+  tools: Array<{ name?: string }>
+  challenge?: unknown
+  reconnect(): Promise<void>
+  getClient(): Promise<unknown>
+  close(): Promise<void>
+  oauthSettings(): unknown
+}
+
+export interface KernelMcpOAuthPrompt {
+  showAuthorizationUrl(url: URL): void
+  promptForRedirectUrl(signal: AbortSignal): Promise<string | undefined>
+}
+
+export interface KernelMcpRuntimeModule {
+  createDefaultTransport(
+    entry: KernelMcpServerEntry,
+    cwd: string,
+    authProvider: unknown
+  ): KernelMcpTransport
+  McpServerConnection: new (options: {
+    entry: KernelMcpServerEntry
+    cwd: string
+    createTransport: (
+      entry: KernelMcpServerEntry,
+      cwd: string,
+      authProvider: unknown
+    ) => KernelMcpTransport
+    credentials: KernelMcpCredentialStore
+    providerToken?: (provider: string) => Promise<string | undefined>
+    onTools: (connection: KernelMcpServerConnection) => void
+    onChange?: (connection: KernelMcpServerConnection) => void
+    log?: unknown
+  }) => KernelMcpServerConnection
+  McpOAuthCredentialStore: new (
+    backend?: KernelAuthStorageBackend,
+    lockDir?: string
+  ) => KernelMcpCredentialStore
+  signInMcpServer(options: {
+    serverUrl: string
+    store: unknown
+    settings: unknown
+    challenge?: unknown
+    prompt: KernelMcpOAuthPrompt
+    signal?: AbortSignal
+  }): Promise<void>
+  McpSignInCancelledError: new (...args: unknown[]) => Error
+}
+
 interface KernelMcpConfigModule {
   loadMcpConfig(options: { agentDir: string; cwd: string; projectTrusted: boolean }): KernelLoadedMcpConfig
   updateMcpServerConfig(
@@ -67,18 +137,16 @@ interface KernelMcpConfigModule {
   removeMcpServerConfig(path: string, name: string): boolean
 }
 
-interface KernelMcpRuntimeModule {
-  createDefaultTransport(
-    entry: KernelMcpServerEntry,
-    cwd: string,
-    authProvider: unknown
-  ): KernelMcpTransport
+interface KernelMcpCoreModule {
+  validateMcpServerConfig(name: string, raw: unknown): KernelMcpServerConfig | string
 }
 
 export interface McpKernelBridge {
   pkgRoot: string
   config: KernelMcpConfigModule
+  core: KernelMcpCoreModule
   runtime: KernelMcpRuntimeModule
+  auth: KernelAuthStorageModule
 }
 
 let bridgePromise: Promise<McpKernelBridge> | null = null
@@ -109,17 +177,35 @@ export function ensureMcpKernelBridge(): Promise<McpKernelBridge> {
   if (!bridgePromise) {
     bridgePromise = (async () => {
       const pkgRoot = resolvePiPackageRoot()
-      const [config, runtime] = await Promise.all([
+      const [config, core, runtime, auth] = await Promise.all([
         importKernelFile<KernelMcpConfigModule>(pkgRoot, join('dist', 'extensions', 'mcp', 'config.js')),
-        importKernelFile<KernelMcpRuntimeModule>(pkgRoot, join('dist', 'extensions', 'mcp', 'runtime.js'))
+        importKernelFile<KernelMcpCoreModule>(pkgRoot, join('dist', 'core', 'mcp-servers.js')),
+        importKernelFile<KernelMcpRuntimeModule>(pkgRoot, join('dist', 'extensions', 'mcp', 'runtime.js')),
+        importKernelFile<KernelAuthStorageModule>(pkgRoot, join('dist', 'core', 'auth-storage.js'))
       ])
       if (typeof config.loadMcpConfig !== 'function' || typeof config.addMcpServerConfig !== 'function') {
         throw new Error('pi 内核 MCP config 模块签名漂移：loadMcpConfig/addMcpServerConfig 缺失')
       }
+      if (typeof core.validateMcpServerConfig !== 'function') {
+        throw new Error('pi 内核 MCP core 模块签名漂移：validateMcpServerConfig 缺失')
+      }
       if (typeof runtime.createDefaultTransport !== 'function') {
         throw new Error('pi 内核 MCP runtime 模块签名漂移：createDefaultTransport 缺失')
       }
-      return { pkgRoot, config, runtime }
+      if (
+        typeof runtime.McpServerConnection !== 'function' ||
+        typeof runtime.McpOAuthCredentialStore !== 'function' ||
+        typeof runtime.signInMcpServer !== 'function'
+      ) {
+        throw new Error('pi 内核 MCP runtime 模块签名漂移：连接/OAuth 导出缺失')
+      }
+      if (
+        typeof auth.FileAuthStorageBackend !== 'function' ||
+        typeof auth.InMemoryAuthStorageBackend !== 'function'
+      ) {
+        throw new Error('pi 内核 auth-storage 模块签名漂移：文件/内存后端缺失')
+      }
+      return { pkgRoot, config, core, runtime, auth }
     })()
     bridgePromise.catch(() => {
       // 失败后允许重试（例如依赖尚未安装完成的边缘场景）。

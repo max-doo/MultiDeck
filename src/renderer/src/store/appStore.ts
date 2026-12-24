@@ -75,6 +75,18 @@ const LEGACY_SETTINGS_ANCHOR_MAP: Record<string, { page: SettingsPageId; anchor:
   'settings-section-agent-behavior': {
     page: 'agent',
     anchor: 'settings-section-agent-notify'
+  },
+  'settings-section-agent-capabilities': {
+    page: 'agent',
+    anchor: 'settings-section-agent-skills'
+  },
+  'settings-section-agent-mcp': {
+    page: 'agent',
+    anchor: 'settings-section-agent-mcp'
+  },
+  'settings-section-agent-plugins': {
+    page: 'agent',
+    anchor: 'settings-section-agent-plugins'
   }
 }
 

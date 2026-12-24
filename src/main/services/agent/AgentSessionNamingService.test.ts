@@ -243,4 +243,46 @@ describe('AgentSessionNamingService', () => {
     expect(res.ok).toBe(false)
     expect(res.error).toContain('timed out')
   })
+
+  it('uses resolveBackgroundMaxTokens clamped to model.maxTokens', async () => {
+    const recordedMaxTokens: number[] = []
+    const runWithModel = async (model: Model<Api>) => {
+      const service = new AgentSessionNamingService({
+        store: createFakeStore({
+          agent_session_naming: { modelOverride: 'openai/gpt-mini', thinkingLevel: 'off' }
+        }),
+        sessionsDir: '/tmp/sessions',
+        getPi: async () => ({
+          SessionManager: {
+            open: () => ({
+              getSessionName: () => undefined,
+              getBranch: () => [],
+              appendSessionInfo: () => {}
+            })
+          }
+        }),
+        getModelRegistry: () => ({
+          find: () => model,
+          streamSimple: (_m, _ctx, opts) => {
+            recordedMaxTokens.push(opts.maxTokens)
+            return textResponse('{"title":"测试标题"}')
+          }
+        }),
+        findConfiguredModel: () => model,
+        levelsForModel: () => ['off', 'low'],
+        resolveThinkingLevelForModel: () => 'off',
+        withTimeout: (p) => p,
+        getActiveSession: () => undefined,
+        extractUserText: () => '',
+        findSessionFile: async () => undefined,
+        listSessions: async () => []
+      })
+      const res = await service.testSessionNamingModel()
+      expect(res.ok).toBe(true)
+    }
+
+    await runWithModel({ provider: 'openai', id: 'gpt-mini', maxTokens: 32_768 } as unknown as Model<Api>)
+    await runWithModel({ provider: 'openai', id: 'gpt-mini', maxTokens: 2_048 } as unknown as Model<Api>)
+    expect(recordedMaxTokens).toEqual([4096, 2048])
+  })
 })

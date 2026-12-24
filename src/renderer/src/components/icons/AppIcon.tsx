@@ -3,7 +3,7 @@
  * 详见 docs/archive/2026-11/lucide-migration-plan.md。
  * APP_ICON_MAP 用静态字面量映射保证 tree-shaking，只打包用到的图标。
  */
-import type { CSSProperties, SVGProps } from 'react'
+import type { CSSProperties, ReactNode, SVGProps } from 'react'
 import {
   AlertCircle,
   AlertTriangle,
@@ -64,6 +64,7 @@ import {
   FilePlus,
   FileDown,
   FileSearch,
+  FileQuestion,
   FileSignature,
   FileText,
   FileWarning,
@@ -348,6 +349,7 @@ export const APP_ICON_MAP = {
   "file_check": FileCheck2,
   "file_edit": FileEdit,
   "file_warning": FileWarning,
+  "file_question": FileQuestion,
   "filter_none": SquareStack,
   "find_in_page": FileSearch,
   "folder": Folder,
@@ -410,6 +412,7 @@ export const APP_ICON_MAP = {
   "link_off": Unlink,
   "location_on": MapPin,
   "mcp": McpIcon,
+  "extension": Blocks,
   "newspaper": Newspaper,
   "lock": Lock,
   "lock_open": LockOpen,
@@ -505,9 +508,10 @@ export interface AppIconProps extends SVGProps<SVGSVGElement> {
   size?: number | string
   /** 悬浮提示（HTML title 语义，渲染为 <title> 子节点） */
   title?: string
+  children?: ReactNode
 }
 
-export function AppIcon({ name, size, strokeWidth = 2.2, title, style, ...rest }: AppIconProps): JSX.Element {
+export function AppIcon({ name, size, strokeWidth = 2.2, title, children, style, ...rest }: AppIconProps): JSX.Element {
   const iconEntries = APP_ICON_MAP as Record<string, (props: SVGProps<SVGSVGElement>) => JSX.Element>
   const Comp = iconEntries[name] ?? FALLBACK_ICON
   if (import.meta.env.DEV && !(name in APP_ICON_MAP)) {
@@ -529,12 +533,14 @@ export function AppIcon({ name, size, strokeWidth = 2.2, title, style, ...rest }
     return (
       <Comp width={emSize} height={emSize} strokeWidth={strokeWidth} data-icon={name} style={mergedStyle} aria-hidden="true" {...rest}>
         {title ? <title>{title}</title> : null}
+        {children}
       </Comp>
     )
   }
   return (
     <Comp width={resolvedSize} height={resolvedSize} strokeWidth={strokeWidth} data-icon={name} style={mergedStyle} aria-hidden="true" {...rest}>
       {title ? <title>{title}</title> : null}
+      {children}
     </Comp>
   )
 }

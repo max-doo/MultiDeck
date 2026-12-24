@@ -165,6 +165,10 @@ export const agentApi = {
     ipcRenderer.invoke('agent:get-notify-config'),
   agentSetNotifyEnabled: (enabled: boolean): Promise<{ success: boolean; data?: { enabled: boolean }; error?: string }> =>
     ipcRenderer.invoke('agent:set-notify-enabled', { enabled }),
+  agentGetWebSearchPlatform: (): Promise<{ success: boolean; data?: { platform: string }; error?: string }> =>
+    ipcRenderer.invoke('agent:get-web-search-platform'),
+  agentSetWebSearchPlatform: (platform: string): Promise<{ success: boolean; data?: { platform: string }; error?: string }> =>
+    ipcRenderer.invoke('agent:set-web-search-platform', { platform }),
   agentListUnreadSessions: (): Promise<{ success: boolean; data?: string[]; error?: string }> =>
     ipcRenderer.invoke('agent:list-unread-sessions'),
   agentClearUnreadSession: (sessionId: string): Promise<{ success: boolean; error?: string }> =>

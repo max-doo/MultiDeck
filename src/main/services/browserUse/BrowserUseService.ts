@@ -19,7 +19,10 @@ const electronWebContents = electron.webContents
 import { buildSerializerExpression, SCOPE_RESOLVER_SCRIPT } from './domSerializer'
 import type { DomSnapshot, PdfSnapshotInfo, SerializedElement } from './serializerTypes'
 import { DomainGrantRegistry, domainKeyOfUrl } from './domainGrants'
-import { detectConsequentialAction } from './consequentialActions'
+import {
+  detectConsequentialAction,
+  type ConsequentialElementInput
+} from './consequentialActions'
 import { registerBrowserPermissionHooks } from '../PermissionEngine'
 import { safeFileName, uniquePath } from '../workbenchDownloadService'
 import { hasActiveNativeDownloadContext } from '../ImageDownloadService'
@@ -39,6 +42,14 @@ import {
   type PdfInspection,
   type PdfOutlineEntry
 } from './pdfContent'
+import type {
+  BrowserListedTab,
+  BrowserSelectTabOutcome,
+  BrowserSelectTabReply,
+  BrowserTabCatalogItem,
+  BrowserTabHostKind,
+  BrowserTabsListReply
+} from '../../../shared/types/browserUse'
 
 export type BrowserPaneKind = 'browser' | 'ai'
 export type BrowserSurface = 'workbench' | 'free'
@@ -218,19 +229,27 @@ export interface BrowserUseServiceDeps {
 }
 
 const PANE_CREATE_TIMEOUT_MS = 8000
+const TAB_LIST_TIMEOUT_MS = 3000
 const NAVIGATE_TIMEOUT_MS = 15000
 const OVERLAY_IDLE_MS = 500
 
 /**
  * 浏览器面板归属面判定。paneId 是跨进程契约：
- * 文档工作台槽位固定 `kb-browser-{slotId}`（渲染层 kbBrowserSlotStore）；
- * 编辑区网页标签固定 `kb-browser-editor`（workbenchWebTabStore/EDITOR_BROWSER_PANE_KEY）——
- * 同属文档工作台工作面，其余 paneId 为自由工作台面板。
+ * - 文档工作台编辑区网页标签固定 `kb-browser-editor`（EDITOR_BROWSER_PANE_KEY）；
+ * - 文档工作台侧边栏浏览器面板为 `kb-panel-{panelId}`（kbBrowserPanelStore）；
+ * - 历史槽位前缀 `kb-browser-*` 同属文档工作台；
+ * - 其余 paneId 为自由工作台面板。
  * 浏览器操作必须落在用户可见的工作面上——静默接管非前台模式的后台面板
  * 违背契约「可见操作 + 遮罩接管」的核心意图，目标解析按活动面过滤。
  */
-function surfaceOfPane(paneId: string): BrowserSurface {
-  return paneId.startsWith('kb-browser-') ? 'workbench' : 'free'
+export function surfaceOfPane(paneId: string): BrowserSurface {
+  return paneId.startsWith('kb-browser-') || paneId.startsWith('kb-panel-') ? 'workbench' : 'free'
+}
+
+function hostKindOfPane(paneId: string): BrowserTabHostKind {
+  if (paneId === 'kb-browser-editor') return 'editor'
+  if (paneId.startsWith('kb-panel-') || paneId.startsWith('kb-browser-')) return 'sidebar'
+  return 'free'
 }
 
 function sleep(ms: number): Promise<void> {
@@ -491,9 +510,43 @@ export class BrowserUseService {
     string,
     { resolve: (value: OpenAiPaneResult) => void; timer: NodeJS.Timeout }
   >()
-  /** wcId → overlay 活跃截止时间戳；动作演出心跳。 */
-  private overlayUntil = new Map<number, number>()
-  private overlayTimers = new Map<number, NodeJS.Timeout>()
+  /** list-tabs 在途请求：向渲染层查询全量标签快照（含后台/休眠/起始页）。 */
+  private pendingTabLists = new Map<
+    string,
+    {
+      resolve: (value: { ok: boolean; tabs?: BrowserTabCatalogItem[]; error?: string }) => void
+      timer: NodeJS.Timeout
+    }
+  >()
+  /** select-tab 在途请求：请渲染层切换并唤醒指定标签，回执带最新 wcId。 */
+  private pendingTabSelects = new Map<
+    string,
+    {
+      resolve: (value: {
+        ok: boolean
+        paneId?: string
+        tabId?: string
+        wcId?: number
+        url?: string
+        title?: string
+        startPage?: boolean
+        error?: string
+      }) => void
+      timer: NodeJS.Timeout
+    }
+  >()
+  /** wcId → 输入拦截窗口截止时间戳：动作后 500ms 内拦截用户键鼠。 */
+  private guardUntil = new Map<number, number>()
+  private guardTimers = new Map<number, NodeJS.Timeout>()
+  /**
+   * wcId → 正在操作该面板的 Agent 会话集合；非空即常亮发光（会话级，不随动作间隔熄灭）。
+   * 空集合表示无归属的演出点亮（调试/直连动作路径）。
+   */
+  private glowOwners = new Map<number, Set<string>>()
+  /** 用户接管（Esc/接管按钮）后抑制发光的 wcId；下一次动作解除。 */
+  private glowSuppressed = new Set<number>()
+  /** 最近一次广播给渲染层的 overlay 状态，用于状态去重。 */
+  private overlayState = new Map<number, { active: boolean; blocking: boolean }>()
   /** 下载拦截缓冲：wcId → 结构化说明列表，动作返回时读取并清空。 */
   private downloadNotices = new Map<number, Array<{ fileName: string; url: string; totalBytes: number }>>()
   /** 受控文件下载上下文：wcId → 落盘追踪（仅 browser_click expectDownload=true 时启用）。 */
@@ -535,7 +588,7 @@ export class BrowserUseService {
       existing.platformId = platformId
       // D6：宿主重建重挂载场景重播当前 overlay 状态，避免「无遮罩幽灵指针」撕裂态。
       // 首次注册不广播（初始必为 inactive，无信息增量）。
-      this.sendToMainWindow('browseruse:overlay-state', { wcId, active: this.isOverlayActive(wcId) })
+      this.sendOverlayState(wcId, true)
       return { ok: true }
     }
     const entry: PaneEntry = { paneId, wcId, url, wc, kind, surface, label, platformId, attentionAt: Date.now() }
@@ -569,10 +622,13 @@ export class BrowserUseService {
     this.pdfCache.delete(wcId)
     this.downloadNotices.delete(wcId)
     if (this.lastTargetWcId === wcId) this.lastTargetWcId = null
-    const timer = this.overlayTimers.get(wcId)
+    const timer = this.guardTimers.get(wcId)
     if (timer) clearTimeout(timer)
-    this.overlayTimers.delete(wcId)
-    this.overlayUntil.delete(wcId)
+    this.guardTimers.delete(wcId)
+    this.guardUntil.delete(wcId)
+    this.glowOwners.delete(wcId)
+    this.glowSuppressed.delete(wcId)
+    this.overlayState.delete(wcId)
   }
 
   /** 当前活动工作面（persisted productMode）。非两种工作台形态时返回 null（browser 工具不可用）。 */
@@ -919,6 +975,259 @@ export class BrowserUseService {
     }
   }
 
+  /** list-tabs 回执（ipc 通道转调）。 */
+  public handleTabsListed(payload: BrowserTabsListReply): void {
+    const pending = this.pendingTabLists.get(payload.requestId)
+    if (!pending) return
+    this.pendingTabLists.delete(payload.requestId)
+    clearTimeout(pending.timer)
+    if (payload.error || !Array.isArray(payload.tabs)) {
+      pending.resolve({ ok: false, error: payload.error || '标签列表格式异常' })
+      return
+    }
+    pending.resolve({ ok: true, tabs: payload.tabs })
+  }
+
+  /** select-tab 回执（ipc 通道转调）。 */
+  public handleTabSelected(payload: BrowserSelectTabReply): void {
+    const pending = this.pendingTabSelects.get(payload.requestId)
+    if (!pending) return
+    this.pendingTabSelects.delete(payload.requestId)
+    clearTimeout(pending.timer)
+    if (payload.error) {
+      pending.resolve({ ok: false, error: payload.error })
+      return
+    }
+    pending.resolve({
+      ok: true,
+      paneId: payload.paneId,
+      tabId: payload.tabId,
+      wcId: payload.wcId,
+      url: payload.url,
+      title: payload.title,
+      startPage: payload.startPage === true
+    })
+  }
+
+  private requestListTabs(): Promise<{ ok: boolean; tabs?: BrowserTabCatalogItem[]; error?: string }> {
+    const mainWc = this.deps.getMainWindowWebContents()
+    if (!mainWc || mainWc.isDestroyed()) {
+      return Promise.resolve({ ok: false, error: '主窗口未就绪' })
+    }
+    const requestId = `lt-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.pendingTabLists.delete(requestId)
+        resolve({ ok: false, error: '查询标签列表超时' })
+      }, TAB_LIST_TIMEOUT_MS)
+      this.pendingTabLists.set(requestId, { resolve, timer })
+      try {
+        mainWc.send('browseruse:list-tabs', { requestId })
+      } catch {
+        clearTimeout(timer)
+        this.pendingTabLists.delete(requestId)
+        resolve({ ok: false, error: '主窗口消息发送失败' })
+      }
+    })
+  }
+
+  /**
+   * 查询活动工作面下的全部浏览器标签（active / background / hibernated / start-page）与已注册网页 AI 面板。
+   * 主窗口未就绪或查询超时时降级回退到主进程已注册的活跃浏览器面板清单。
+   */
+  public async listAllTabs(): Promise<{
+    browserTabs: BrowserListedTab[]
+    aiPanes: BrowserPaneInfo[]
+    fallbackUsed: boolean
+  }> {
+    const surface = this.activeSurface()
+    const registered = this.listPanes(true)
+    const aiPanes = registered.filter((p) => p.kind === 'ai')
+    const registeredBrowsers = registered.filter((p) => p.kind === 'browser')
+    if (!surface) {
+      return { browserTabs: [], aiPanes: [], fallbackUsed: false }
+    }
+
+    const res = await this.requestListTabs()
+    if (!res.ok || !Array.isArray(res.tabs)) {
+      const browserTabs = await Promise.all(
+        registeredBrowsers.map(async (pane) => {
+          const meta = await this.describePane(pane.wcId)
+          return {
+            paneId: pane.paneId,
+            tabId: '',
+            hostKind: hostKindOfPane(pane.paneId),
+            title: meta.title,
+            url: pane.url,
+            status: 'active' as const,
+            wcId: pane.wcId,
+            ...(meta.viewport ? { viewport: meta.viewport } : {})
+          }
+        })
+      )
+      return { browserTabs, aiPanes, fallbackUsed: true }
+    }
+
+    const browserTabs = await Promise.all(
+      res.tabs.map(async (item): Promise<BrowserListedTab> => {
+        let matched: PaneEntry | undefined
+        if (typeof item.wcId === 'number') {
+          const candidate = this.panes.get(item.wcId)
+          if (
+            candidate &&
+            !candidate.wc.isDestroyed() &&
+            candidate.surface === surface &&
+            candidate.kind === 'browser' &&
+            candidate.paneId === item.paneId
+          ) {
+            matched = candidate
+          }
+        }
+        if (!matched && item.status === 'active') {
+          const fallbackInfo = registeredBrowsers.find((pane) => pane.paneId === item.paneId)
+          if (fallbackInfo) {
+            const candidate = this.panes.get(fallbackInfo.wcId)
+            if (candidate && !candidate.wc.isDestroyed()) {
+              matched = candidate
+            }
+          }
+        }
+
+        if (matched) {
+          const meta = await this.describePane(matched.wcId)
+          return {
+            paneId: item.paneId,
+            tabId: item.tabId,
+            hostKind: item.hostKind,
+            title: meta.title || item.title,
+            url: this.paneUrl(matched) || item.url,
+            status: 'active',
+            wcId: matched.wcId,
+            ...(meta.viewport ? { viewport: meta.viewport } : {})
+          }
+        }
+
+        return {
+          paneId: item.paneId,
+          tabId: item.tabId,
+          hostKind: item.hostKind,
+          title: item.title,
+          url: item.url,
+          // 未能在主进程注册表匹配到活体 webContents 时绝不返回幽灵 wcId，
+          // 若渲染层报 active 但尚无注册记录，降级标注为 background。
+          status: item.status === 'active' ? 'background' : item.status
+        }
+      })
+    )
+
+    return { browserTabs, aiPanes, fallbackUsed: false }
+  }
+
+  /**
+   * 切换并激活指定 paneId + tabId 的浏览器标签（后台/休眠标签自动唤醒并等待注册），
+   * 返回可立即用于 snapshot/click/type 的 live wcId。
+   */
+  public async selectTab(paneId: string, tabId: string): Promise<BrowserSelectTabOutcome> {
+    const surface = this.activeSurface()
+    if (!surface) {
+      return { ok: false, error: '当前不在文档工作台或自由工作台模式，无法切换浏览器标签' }
+    }
+    const mainWc = this.deps.getMainWindowWebContents()
+    if (!mainWc || mainWc.isDestroyed()) {
+      return { ok: false, error: '主窗口未就绪' }
+    }
+
+    const requestId = `st-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    const res = await new Promise<{
+      ok: boolean
+      paneId?: string
+      tabId?: string
+      wcId?: number
+      url?: string
+      title?: string
+      startPage?: boolean
+      error?: string
+    }>((resolve) => {
+      const timer = setTimeout(() => {
+        this.pendingTabSelects.delete(requestId)
+        resolve({ ok: false, error: '渲染层响应切换浏览器标签超时' })
+      }, PANE_CREATE_TIMEOUT_MS)
+      this.pendingTabSelects.set(requestId, { resolve, timer })
+      try {
+        mainWc.send('browseruse:select-tab', { requestId, paneId, tabId })
+      } catch {
+        clearTimeout(timer)
+        this.pendingTabSelects.delete(requestId)
+        resolve({ ok: false, error: '主窗口消息发送失败' })
+      }
+    })
+
+    if (!res.ok) {
+      return { ok: false, error: res.error || '切换浏览器标签失败' }
+    }
+    if (res.startPage === true) {
+      return {
+        ok: true,
+        paneId: res.paneId || paneId,
+        tabId: res.tabId || tabId,
+        url: '',
+        title: res.title || '',
+        startPage: true
+      }
+    }
+    if (typeof res.wcId !== 'number' || res.wcId <= 0) {
+      return { ok: false, error: '标签已切换但未获取到有效 wcId' }
+    }
+
+    const deadline = Date.now() + 4000
+    let entry = this.panes.get(res.wcId)
+    while ((!entry || entry.wc.isDestroyed()) && Date.now() < deadline) {
+      await sleep(120)
+      entry = this.panes.get(res.wcId)
+    }
+    if (!entry || entry.wc.isDestroyed()) {
+      return { ok: false, error: '标签已切换但注册超时，请重试' }
+    }
+
+    const target: BrowserActionTarget = {
+      wcId: entry.wcId,
+      paneId: entry.paneId,
+      wc: entry.wc,
+      kind: entry.kind,
+      ...(entry.label ? { label: entry.label } : {}),
+      ...(entry.platformId ? { platformId: entry.platformId } : {})
+    }
+
+    let currentUrl = ''
+    let isLoading = false
+    try {
+      currentUrl = entry.wc.getURL() || ''
+      isLoading = entry.wc.isLoading()
+    } catch {
+      return { ok: false, error: '目标标签页面已销毁' }
+    }
+    const expectedUrl = res.url || entry.url || ''
+    let loadError: string | undefined
+    if (expectedUrl && (isLoading || !currentUrl || currentUrl === 'about:blank')) {
+      const settled = await this.waitNavigationSettled(target, expectedUrl)
+      if (!settled.success) loadError = settled.error
+    }
+
+    this.noteTargetUsed(entry.wcId)
+    const url = this.paneUrl(entry) || expectedUrl
+    const title = this.paneTitle(entry) || res.title || ''
+    return {
+      ok: true,
+      paneId: entry.paneId,
+      tabId: res.tabId || tabId,
+      wcId: entry.wcId,
+      url,
+      title,
+      startPage: false,
+      ...(loadError ? { loadError } : {})
+    }
+  }
+
   /** pane-created 回执（ipcHandlers 通道转调）。 */
   public handlePaneCreated(payload: { requestId: string; paneId?: string; wcId?: number; error?: string }): void {
     const pending = this.pendingPaneCreates.get(payload.requestId)
@@ -1101,28 +1410,74 @@ export class BrowserUseService {
     }
   }
 
-  /** 动作心跳：500ms 无活动自动结束 overlay（契约：简单计数器或无活动自动结束）。 */
-  public noteOverlayActivity(wcId: number): void {
-    const now = Date.now()
-    const wasActive = (this.overlayUntil.get(wcId) ?? 0) > now
-    this.overlayUntil.set(wcId, now + OVERLAY_IDLE_MS)
-    if (!wasActive) {
-      this.sendToMainWindow('browseruse:overlay-state', { wcId, active: true })
-    }
-    const existing = this.overlayTimers.get(wcId)
-    if (existing) clearTimeout(existing)
-    const timer = setTimeout(() => {
-      this.overlayTimers.delete(wcId)
-      if ((this.overlayUntil.get(wcId) ?? 0) <= Date.now()) {
-        this.overlayUntil.delete(wcId)
-        this.sendToMainWindow('browseruse:overlay-state', { wcId, active: false })
-      }
-    }, OVERLAY_IDLE_MS + 30)
-    this.overlayTimers.set(wcId, timer)
+  private sendOverlayState(wcId: number, force = false): void {
+    const active = this.isControlGlowActive(wcId)
+    const blocking = this.isInputGuarded(wcId)
+    const previous = this.overlayState.get(wcId)
+    if (!force && previous && previous.active === active && previous.blocking === blocking) return
+    this.overlayState.set(wcId, { active, blocking })
+    this.sendToMainWindow('browseruse:overlay-state', { wcId, active, blocking })
   }
 
-  public isOverlayActive(wcId: number): boolean {
-    return (this.overlayUntil.get(wcId) ?? 0) > Date.now()
+  /** 常亮发光是否点亮：控制会话存续期间保持点亮，跨动作间隔与等待不熄灭。 */
+  public isControlGlowActive(wcId: number): boolean {
+    return this.glowOwners.has(wcId) && !this.glowSuppressed.has(wcId)
+  }
+
+  /** 动作后的输入拦截窗口（500ms）；思考间隔与等待期间不拦截用户键鼠。 */
+  public isInputGuarded(wcId: number): boolean {
+    return (this.guardUntil.get(wcId) ?? 0) > Date.now()
+  }
+
+  /**
+   * 登记控制会话归属：browser_* 工具解析到目标面板即点亮常亮发光，
+   * 直到所属 Agent 会话运行结束（endControlSession）、面板销毁或用户接管。
+   */
+  public beginControlSession(wcId: number, ownerSessionId: string): void {
+    const owners = this.glowOwners.get(wcId) ?? new Set<string>()
+    owners.add(ownerSessionId)
+    this.glowOwners.set(wcId, owners)
+    this.sendOverlayState(wcId)
+  }
+
+  /** Agent 会话运行结束/销毁：熄灭该会话名下所有面板的常亮发光。 */
+  public endControlSession(ownerSessionId: string): void {
+    for (const [wcId, owners] of [...this.glowOwners]) {
+      if (!owners.delete(ownerSessionId)) continue
+      if (owners.size === 0) {
+        this.glowOwners.delete(wcId)
+        this.glowSuppressed.delete(wcId)
+        this.sendOverlayState(wcId)
+      }
+    }
+  }
+
+  /** 进程退出等兜底：熄灭所有面板的发光状态。 */
+  public endAllControlSessions(): void {
+    for (const wcId of [...this.glowOwners.keys()]) {
+      this.glowOwners.delete(wcId)
+      this.glowSuppressed.delete(wcId)
+      this.sendOverlayState(wcId)
+    }
+  }
+
+  /** 动作心跳：点亮常亮发光并开启 500ms 输入拦截窗口。 */
+  public noteOverlayActivity(wcId: number): void {
+    const now = Date.now()
+    if (!this.glowOwners.has(wcId)) this.glowOwners.set(wcId, new Set<string>())
+    this.glowSuppressed.delete(wcId)
+    this.guardUntil.set(wcId, now + OVERLAY_IDLE_MS)
+    const existing = this.guardTimers.get(wcId)
+    if (existing) clearTimeout(existing)
+    const timer = setTimeout(() => {
+      this.guardTimers.delete(wcId)
+      if ((this.guardUntil.get(wcId) ?? 0) <= Date.now()) {
+        this.guardUntil.delete(wcId)
+        this.sendOverlayState(wcId)
+      }
+    }, OVERLAY_IDLE_MS + 30)
+    this.guardTimers.set(wcId, timer)
+    this.sendOverlayState(wcId)
   }
 
   /** Agent 即将直连 loadURL：先于 did-navigate 通知渲染层锁存历史抑制。 */
@@ -1136,7 +1491,7 @@ export class BrowserUseService {
    * 实测会把用户的输入泄漏进表单字段，必须主进程拦截。
    */
   public isKeyboardBlocked(wcId: number): boolean {
-    return this.isOverlayActive(wcId)
+    return this.isInputGuarded(wcId)
   }
 
   /** 接管释放转发：控制期按下的 Escape 不吞掉，转发渲染层触发本地接管（隐藏遮罩）。 */
@@ -1145,20 +1500,17 @@ export class BrowserUseService {
   }
 
   /**
-   * 渲染层用户接管回报（Esc/接管按钮）：立即结束该面板的控制会话窗口，
-   * 键盘封锁与遮罩演出同步解除。契约语义是「释放仅停止演出不中止 Agent 任务」，
-   * Agent 的下一个动作会经 noteOverlayActivity 开启新的控制会话，演出自然恢复——
-   * 与渲染层「下一批 active:true 重新点亮遮罩」的语义对称。
+   * 渲染层用户接管回报（Esc/接管按钮）：结束输入拦截窗口并抑制常亮发光。
+   * 契约语义是「释放仅停止演出不中止 Agent 任务」，Agent 的下一个动作
+   * （noteOverlayActivity）解除抑制、重新点亮发光。
    */
   public handleUserRelease(wcId: number): void {
-    const timer = this.overlayTimers.get(wcId)
+    const timer = this.guardTimers.get(wcId)
     if (timer) clearTimeout(timer)
-    this.overlayTimers.delete(wcId)
-    const wasActive = this.isOverlayActive(wcId)
-    this.overlayUntil.delete(wcId)
-    if (wasActive) {
-      this.sendToMainWindow('browseruse:overlay-state', { wcId, active: false })
-    }
+    this.guardTimers.delete(wcId)
+    this.guardUntil.delete(wcId)
+    if (this.glowOwners.has(wcId)) this.glowSuppressed.add(wcId)
+    this.sendOverlayState(wcId)
   }
 
   public broadcastCursor(wcId: number, x: number, y: number, vw: number, vh: number, kind: 'move' | 'click' | 'type'): void {
@@ -2176,6 +2528,18 @@ export class BrowserUseService {
     } catch {
       /* destroyed race */
     }
+    // 导航后旧页面的指针坐标已失效：把主题蓝指针落到新视口中央，控制会话期间保持可见
+    try {
+      const viewport = await this.evaluateInPage<{ vw: number; vh: number }>(
+        wc,
+        '({vw: window.innerWidth, vh: window.innerHeight})'
+      )
+      if (viewport && viewport.vw > 0 && viewport.vh > 0) {
+        this.broadcastCursor(wcId, viewport.vw / 2, viewport.vh / 2, viewport.vw, viewport.vh, 'move')
+      }
+    } catch {
+      /* destroyed race */
+    }
     return { success: true, finalUrl, title }
   }
 
@@ -2409,12 +2773,16 @@ export class BrowserUseService {
     return parts.join(' ')
   }
 
-  /** 决定性动作词表的检测输入：元素可见文本 + aria-label 拼接。 */
-  private detectionTextForElement(wcId: number, index: number): string | undefined {
+  /** 决定性动作词表的检测输入：保留元素标签/链接/可见文本/aria-label，避免内容链接误报。 */
+  private detectionInputForElement(wcId: number, index: number): ConsequentialElementInput | undefined {
     const element = this.snapshots.get(wcId)?.elements[index]
     if (!element) return undefined
-    const parts = [element.text, element.ariaLabel].filter((s): s is string => typeof s === 'string' && s.length > 0)
-    return parts.length ? parts.join(' ') : undefined
+    return {
+      text: element.text,
+      ariaLabel: element.ariaLabel,
+      tag: element.tag,
+      href: element.href
+    }
   }
 
   private resolveEntryForToolArgs(toolName: string, args: Record<string, unknown>): PaneEntry | undefined {
@@ -2475,14 +2843,16 @@ export class BrowserUseService {
       toolName === 'browser_click' && args.expectDownload === true
         ? `${baseLabel ? baseLabel + ' ' : ''}（允许下载文件到工作区）`
         : baseLabel
-    // 决定性动作词表：仅 click/type 有动作目标元素。命中后该动作豁免域名记忆与
-    // bypass 直通（逐次确认），语义优先级高于域名维度；Web AI 面板豁免 send message。
+    // 决定性动作词表：click 始终检测；browser_type 仅在 submit=true 时检测（纯填字不提交按常规域名授权走）。
+    // 命中后该动作豁免域名记忆与 bypass 直通（逐次确认），语义优先级高于域名维度；Web AI 面板豁免 send message。
+    const checksConsequential =
+      toolName === 'browser_click' || (toolName === 'browser_type' && args.submit === true)
     const consequential =
-      (toolName === 'browser_click' || toolName === 'browser_type') &&
+      checksConsequential &&
       typeof args.index === 'number' &&
       typeof targetWcId === 'number'
         ? detectConsequentialAction(
-            this.detectionTextForElement(targetWcId, args.index),
+            this.detectionInputForElement(targetWcId, args.index),
             { isAiPane: targetEntry?.kind === 'ai' }
           )
         : null

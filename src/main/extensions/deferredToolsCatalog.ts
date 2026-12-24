@@ -4,14 +4,14 @@ const SECTION_NAME = 'deferred_tools'
 
 /**
  * 目录探针：以代表性工具判定整组 deferred 工具的注册与激活状态。
- * - browser_*：9 个工具（tool_search("browser") 一次全激活）
+ * - browser_*：9 个工具（tool_search("browser", limit=10) 一次全激活；默认 limit=8 会漏 1 个）
  * - webai_*：5 个工具（tool_search("webai") 一次全激活）
  */
 const BROWSER_PROBE_TOOL = 'browser_navigate'
 const WEBAI_PROBE_TOOL = 'webai_ask'
 
 const BROWSER_CATALOG_LINE =
-  '- browser_*: first call tool_search with query "browser" for page navigation, pane listing, structure, clicks, typing, scrolling, waits, PDF pages, screenshots or non-chat controls or downloads on foreground Web AI panels (expectDownload=true only for requested downloads).'
+  '- browser_*: first call tool_search with query "browser" and limit 10 for web browsing or interacting with MultiDeck built-in browser tabs (listing all active/background/hibernated tabs, switching tabs, page navigation, structure, clicks, typing, scrolling, waits, PDF pages, screenshots, or non-chat controls/downloads on foreground Web AI panels; prefer over computer-use for web tasks).'
 
 const WEBAI_CATALOG_LINE =
   '- webai_*: first call tool_search with query "webai" for platform login checks, opening Web AI panels, asking one or more Web AI platforms, parallel comparisons, deep research, follow-ups or reading full foreground replies.'

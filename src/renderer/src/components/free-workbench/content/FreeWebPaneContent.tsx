@@ -299,6 +299,7 @@ function FreeWebPaneContentInner({
               paneId={paneId}
               tab={tab}
               visible={tab.id === pane.activeTabId}
+              surface="free"
               onNavStateChange={handleNavStateChange}
               onFaviconChange={handleFaviconChange}
               onAudibleChange={handleAudibleChange}

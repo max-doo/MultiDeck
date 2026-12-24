@@ -167,6 +167,19 @@ async function walkFiles(root: string, options: { include?: (rel: string) => boo
   return out
 }
 
+/**
+ * 插件托管的 Skill 不随常规备份迁移：目标机缺少 agent_plugins、mcp.json 与
+ * 凭据时，它们只会成为不可用且阻塞重装的孤儿目录。接受两种相对路径：
+ * 归档键 `data/agent/skills/...` 或 skills 根目录下的相对路径。
+ */
+export function isPluginManagedSkillRelPath(rel: string): boolean {
+  const normalized = rel.replace(/\\/g, '/')
+  const prefix = 'data/agent/skills/'
+  const skillRel = normalized.startsWith(prefix) ? normalized.slice(prefix.length) : normalized
+  const topLevel = skillRel.split('/')[0] ?? ''
+  return topLevel.startsWith('plugin-')
+}
+
 /** vault 内排除规则（POSIX 相对路径前缀匹配）。 */
 const VAULT_EXCLUDE_DIRS = ['.git/', 'node_modules/']
 const VAULT_INTERNAL_TOPS = new Set(['frontmatter-backup', 'office-backup', 'cache', 'logs'])
@@ -373,7 +386,9 @@ export class BackupService {
         addBuffer('data/agent/settings.json', settingsRaw)
       }
     }
-    for (const file of await walkFiles(path.join(this.dataRoot, 'agent', 'skills'))) {
+    for (const file of await walkFiles(path.join(this.dataRoot, 'agent', 'skills'), {
+      include: rel => !isPluginManagedSkillRelPath(rel)
+    })) {
       addDiskFile(`data/agent/skills/${file.rel}`, file.abs, file.size)
     }
 
@@ -470,7 +485,7 @@ export class BackupService {
         .map(group => [group, counts()])
     ) as Record<BackupAssetGroup, BackupGroupCounts>
 
-    const entries = Object.entries(manifest.files)
+    const entries = Object.entries(manifest.files).filter(([rel]) => !isPluginManagedSkillRelPath(rel))
 
     // 历史 / 笔记：按 ID 与本机业务数据深比较
     const localRecords = {
@@ -635,6 +650,7 @@ export class BackupService {
         safetyZip.file(rel, lazyReadStream(abs), { binary: true })
       }
       for (const [rel, meta] of Object.entries(manifest.files)) {
+        if (isPluginManagedSkillRelPath(rel)) continue
         if (rel.startsWith('vault/')) {
           const abs = path.join(vaultRoot, ...rel.slice('vault/'.length).split('/'))
           const localSha = await hashOrNull(abs)
@@ -785,6 +801,7 @@ export class BackupService {
 
     for (const rel of Object.keys(manifest.files)) {
       try {
+        if (isPluginManagedSkillRelPath(rel)) continue
         if (rel === 'config.json' || rel.startsWith('data/history/') || rel.startsWith('data/notes/')) continue
 
         if (rel.startsWith('summary-prompts/')) {

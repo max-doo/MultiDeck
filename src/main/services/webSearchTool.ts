@@ -1,11 +1,17 @@
 import { agentTaskService } from './AgentTaskService'
 import { formatSerpAnswer, serpSearch } from './serpFallback'
+import {
+  buildWebSearchCandidates,
+  normalizeWebSearchPlatform,
+  WEB_SEARCH_SUPPORTED_PLATFORM_IDS
+} from '../../shared/utils/webSearchPlatform'
 import type { AgentToolResult } from '@earendil-works/pi-coding-agent'
 import {
   AGENT_TASK_DEFAULT_TIMEOUT_MS,
   AGENT_TASK_MAX_TIMEOUT_MS,
   AGENT_TASK_RESEARCH_TIMEOUT_MS,
   isAgentTaskTerminal,
+  type AgentPlatformCapability,
   type AgentTaskView
 } from '../../shared/types/agentTask'
 
@@ -18,7 +24,11 @@ interface WebSearchParams {
 
 const importEsm = new Function('s', 'return import(s)') as <T>(s: string) => Promise<T>
 
-export async function createWebSearchTool() {
+export interface WebSearchToolDeps {
+  getDefaultPlatform?: () => string
+}
+
+export async function createWebSearchTool(deps: WebSearchToolDeps = {}) {
   const { defineTool } = await importEsm<typeof import('@earendil-works/pi-coding-agent')>(
     '@earendil-works/pi-coding-agent'
   )
@@ -27,22 +37,7 @@ export async function createWebSearchTool() {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const { Type } = await importEsm<{ Type: any }>('typebox')
 
-  const PLATFORM_IDS = [
-    'auto',
-    'chatgpt',
-    'gemini',
-    'claude',
-    'deepseek',
-    'grok',
-    'qwen',
-    'kimi',
-    'doubao',
-    'perplexity',
-    'chatglm',
-    'yiyan',
-    'yuanbao',
-    'arena'
-  ] as const
+  const PLATFORM_IDS = ['auto', 'builtin', ...WEB_SEARCH_SUPPORTED_PLATFORM_IDS] as const
 
   const SEARCH_PROMPT = (q: string) =>
     `请使用联网搜索功能，搜索以下关键词并提供最新、准确的信息。\n\n` +
@@ -66,27 +61,37 @@ export async function createWebSearchTool() {
     )
   }
 
-  // auto 模式产出按序排列的候选平台列表，无候选时返回空数组（由调用方决定兜底或报错）：
-  // 先已登录（含缓存判定，cookie 可能过期，失效时级联到下一个）、
-  // 再登录态未知——kimi/deepseek 等凭证在 localStorage 的平台没打开页面时能力表读不到准确状态，
-  // 它们当中可能就有已登录平台，页面侧仲裁比猜更准，确认游客的平台才排除。
-  async function resolveCandidates(requested: string, research: boolean): Promise<string[]> {
-    if (requested !== 'auto') return [requested]
-    const caps = await agentTaskService.capabilities()
-    const ranked = caps.sort(
-      (a, b) => (a.busySignal === 'adapted' ? 0 : 1) - (b.busySignal === 'adapted' ? 0 : 1)
-    )
-    const signedIn = ranked.filter((c) => c.signedIn === true && (!research || c.deepResearch))
-    const unknown = ranked.filter((c) => c.signedIn !== true && c.signedIn !== false && (!research || c.deepResearch))
-    return [...signedIn, ...unknown].map((c) => c.id)
+  // 产出按序排列的候选平台列表：显式参数 > 用户设置的默认平台 > auto。
+  // 指定/偏好平台置顶，其余可用平台跟在后面用于认证失败级联；auto 按搜索质量与空闲状态排序。
+  // 有进行中后台任务的平台排在空闲平台之后（队列仍保证同平台串行，不会互相打断）。
+  async function resolveCandidates(
+    requested: string,
+    research: boolean
+  ): Promise<{ preferred: string; candidates: string[] }> {
+    const explicit = requested && requested !== 'auto' ? requested : ''
+    const preferred = normalizeWebSearchPlatform(explicit || deps.getDefaultPlatform?.() || 'auto')
+    const caps: AgentPlatformCapability[] = await agentTaskService.capabilities().catch(() => [])
+    const activeTasks = await agentTaskService.list(false).catch(() => [])
+    const busyPlatforms = new Set(activeTasks.map((task) => task.platform))
+    const items = caps.map((c) => ({
+      id: c.id,
+      signedIn: c.signedIn,
+      deepResearch: c.deepResearch,
+      busySignal: c.busySignal,
+      hasActiveTasks: busyPlatforms.has(c.id)
+    }))
+    return {
+      preferred,
+      candidates: buildWebSearchCandidates(preferred, items, { research })
+    }
   }
 
-  // SERP 直连兜底：仅 auto + 普通问答模式启用（指定平台按用户意图报错；
-  // research 深度研究 SERP 无法替代，保持报错）。reason 说明触发原因，写进答案便于用户理解。
+  // SERP 直连兜底：普通问答在所有候选认证失败后启用；指定平台参数错误/平台不存在等非认证失败仍直接报错。
+  // research 深度研究 SERP 无法替代，保持报错。reason 说明触发原因，写进答案便于用户理解。
   async function serpFallbackResult(query: string, reason: string): Promise<AgentToolResult<Record<string, unknown>>> {
     const serp = await serpSearch(query).catch(() => null)
     if (!serp) {
-      const msg = `${reason}，且直连搜索引擎兜底（duckduckgo/bing）也不可用（网络受限或搜索引擎反爬），请检查网络或登录 AI 平台后重试`
+      const msg = `${reason}，且内置网页搜索（duckduckgo/bing）也不可用（网络受限或搜索引擎反爬），请检查网络后重试`
       return {
         content: [{ type: 'text', text: `web_search 不可用: ${msg}` }],
         details: { error: msg },
@@ -136,12 +141,13 @@ export async function createWebSearchTool() {
     name: 'web_search',
     label: 'Web Search',
     description:
-      '通过 MultiDeck 已登录的 AI 平台联网搜索，返回带来源的答案；research=true 走深度研究（分钟级长报告）。' +
-      '默认 platform=auto 按登录平台顺序尝试，全部失效时降级为直连搜索引擎结果（未经 AI 综合）。',
+      '联网搜索工具：默认通过 MultiDeck 已登录的 AI 平台返回带来源的综合答案；若用户配置 platform=builtin 则直接用内置网页搜索（DuckDuckGo/Bing）返回原始结果链接；research=true 走 AI 平台深度研究（分钟级长报告）。' +
+      '不传 platform 时使用用户在设置中指定的默认搜索平台（默认自动），AI 平台认证失败会自动级联到其他已登录平台，普通问答全部失效时降级为内置网页搜索结果（未经 AI 综合）。',
     promptSnippet: 'search the live web via logged-in AI platforms, returns answers with source links',
     promptGuidelines: [
       'Use web_search when the user asks for current/recent information, facts that may have changed, or explicit web lookup.',
       'When platform is serp:duckduckgo or serp:bing, the result is raw search-engine output without AI synthesis: judge freshness/credibility yourself, use web_fetch on the original links for details, and mention to the user that signing in to an AI platform in MultiDeck would give synthesized answers.',
+      'Only pass platform explicitly when the user asks for a specific platform or explicitly asks to search without AI platforms (platform="builtin"); otherwise omit it to respect the configured default search platform.',
       'The full reply is archived to the replyFile path; if the visible answer is truncated or later compressed away, re-read that file with shell/read tools.'
     ],
     parameters: Type.Object({
@@ -151,7 +157,7 @@ export async function createWebSearchTool() {
         // anyOf{type,const} 分支折叠为单个 enum 数组（约 -120 tokens/请求）；校验
         // 语义经 pi-schema constUnion→enumCheck 编译路径实测完全等价，且 Gemini 的
         // parametersJsonSchema 忽略 const、只认 enum，折叠后约束反而更强。
-        Type.Unsafe({ type: 'string', enum: [...PLATFORM_IDS], description: '目标平台；auto 自动挑选已登录平台' })
+        Type.Unsafe({ type: 'string', enum: [...PLATFORM_IDS], description: '目标平台；auto 自动挑选已登录平台；builtin 仅使用内置网页搜索返回结果链接（不经 AI 平台综合）' })
       ),
       research: Type.Optional(
         Type.Boolean({ description: 'true=深度研究模式（分钟级长报告）；false/缺省=普通联网问答（快）' })
@@ -170,8 +176,15 @@ export async function createWebSearchTool() {
     }),
     async execute(_toolCallId: string, params: WebSearchParams, signal: AbortSignal | undefined, onUpdate?: (update: AgentToolResult<Record<string, unknown>>) => void): Promise<AgentToolResult<Record<string, unknown>>> {
       const research = params.research === true
-      const isAuto = (params.platform ?? 'auto') === 'auto'
-      const candidates = await resolveCandidates(params.platform ?? 'auto', research)
+      const requested = params.platform ?? deps.getDefaultPlatform?.() ?? 'auto'
+      const effectiveRequested = requested === 'auto' ? (deps.getDefaultPlatform?.() ?? 'auto') : requested
+      if (normalizeWebSearchPlatform(effectiveRequested) === 'builtin') {
+        return serpFallbackResult(params.query, '当前使用内置网页搜索（未使用 AI 平台综合）')
+      }
+      const { preferred, candidates } = await resolveCandidates(
+        effectiveRequested,
+        research
+      )
       const timeoutMs = params.timeout_sec
         ? Math.round(params.timeout_sec * 1000)
         : research
@@ -179,7 +192,7 @@ export async function createWebSearchTool() {
           : AGENT_TASK_DEFAULT_TIMEOUT_MS
 
       // 事前触发点：一个候选都没有（所有平台确认游客态且连未知态都没有）。
-      // 仅 auto + 普通问答走 SERP 兜底；research/指定平台保持明确报错。
+      // 普通问答走 SERP 兜底；research 保持明确报错。
       if (!candidates.length) {
         if (research) {
           const msg = 'research=true 需要已登录的深度研究适配平台（如 chatgpt/gemini/claude），请在 MultiDeck 中登录后重试'
@@ -189,15 +202,14 @@ export async function createWebSearchTool() {
             isError: true
           }
         }
-        if (isAuto) {
-          return serpFallbackResult(params.query, '没有已登录的可用 AI 平台')
-        }
+        return serpFallbackResult(params.query, '没有已登录的可用 AI 平台')
       }
 
       // 候选级联：认证类失败换下一个平台重试（登录态缓存过期、游客态等只影响单个平台）；
-      // 非认证失败（超时/取消/页面异常）直接返回，换平台无意义。
+      // 指定/偏好平台不存在或不适配深度研究时同样换下一个候选，避免单个平台配置问题卡死搜索。
       const authErrors: string[] = []
       for (const platform of candidates) {
+        if (signal?.aborted) throw new Error('web_search 已被取消')
         const submit = await agentTaskService.submit({
           platform,
           query: SEARCH_PROMPT(params.query),
@@ -206,7 +218,7 @@ export async function createWebSearchTool() {
         })
         if (!submit.success || !submit.data) {
           const msg = submit.error ?? 'submit failed'
-          if (isAuthFailure(submit.code, msg)) {
+          if (isAuthFailure(submit.code, msg) || submit.code === 'PLATFORM_UNKNOWN' || submit.code === 'CAPABILITY_UNSUPPORTED') {
             authErrors.push(`${platform}: ${msg}`)
             continue
           }
@@ -225,6 +237,13 @@ export async function createWebSearchTool() {
         })
         if (view.phase !== 'done') {
           const msg = view.error ? `${view.error.code}: ${view.error.message}` : `任务终态=${view.phase}`
+          if (view.phase === 'cancelled') {
+            return {
+              content: [{ type: 'text', text: `web_search 已取消: ${msg}` }],
+              details: { error: msg, taskId: view.taskId, phase: view.phase },
+              isError: true
+            }
+          }
           if (isAuthFailure(view.error?.code, view.error?.message)) {
             authErrors.push(`${platform}: ${msg}`)
             continue
@@ -261,18 +280,14 @@ export async function createWebSearchTool() {
         }
       }
 
-      // 事后触发点：候选平台全部死于认证类失败，说明没有任何平台登录态实际可用。
-      // 同样仅 auto + 普通问答走 SERP 兜底。
-      const reason = !isAuto
-        ? authErrors[0] ?? '平台登录态不可用'
-        : `所有候选平台均因登录态问题不可用` +
+      // 事后触发点：候选平台全部死于认证/平台能力问题。普通问答走 SERP 兜底，research 保持报错。
+      const reason =
+        `所有候选平台均不可用（首选 ${preferred === 'auto' ? '自动' : preferred}）` +
           (authErrors.length ? `\n` + authErrors.map((e) => `- ${e}`).join('\n') : '')
-      if (!research && isAuto) {
+      if (!research) {
         return serpFallbackResult(params.query, reason)
       }
-      const msg = isAuto
-        ? `${reason}，请在 MultiDeck 中登录至少一个 AI 平台后重试`
-        : reason
+      const msg = `${reason}，请在 MultiDeck 中登录支持深度研究的平台后重试`
       return {
         content: [{ type: 'text', text: `web_search 不可用: ${msg}` }],
         details: { error: msg, code: 'AUTH_REQUIRED' },

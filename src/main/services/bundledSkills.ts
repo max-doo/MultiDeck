@@ -23,3 +23,14 @@ export function getBundledSkillsRoot(): string | null {
     : join(app.getAppPath(), 'build', 'skills', 'internal')
   return existsSync(candidate) ? candidate : null
 }
+
+/**
+ * 插件 Skill 模板根目录。模板位于侧边 Agent 的扫描根之外，安装时由
+ * PluginService 按 manifest 选择并复制到 agentDir/skills/plugin-<id>/。
+ */
+export function getPluginAssetsRoot(): string | null {
+  const candidate = app.isPackaged
+    ? join(process.resourcesPath, 'skill', 'plugin-assets')
+    : join(app.getAppPath(), 'build', 'skills', 'plugin-assets')
+  return existsSync(candidate) ? candidate : null
+}

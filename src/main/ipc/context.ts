@@ -16,6 +16,7 @@ import type { TerminalService } from '../services/TerminalService'
 import type { TaskSplitService } from '../services/TaskSplitService'
 import type { AnnotationChangedEvent } from '../../shared/types/annotations'
 import type { AppThemeService } from '../services/AppThemeService'
+import type { PluginService } from '../services/PluginService'
 
 /**
  * IPC 域注册上下文：编排器（ipcHandlers.ts）一次性构建，注入各域注册函数。
@@ -60,4 +61,5 @@ export interface IpcContext {
     agentSessionService: AgentSessionService
     terminalService: TerminalService
     taskSplitService: TaskSplitService
+    pluginService: PluginService
 }

@@ -21,7 +21,10 @@ export interface UseBrowserUseWebviewOptions {
 
 export interface UseBrowserUseWebviewResult {
   reportWebviewReady: (wcId: number) => void
+  /** 控制会话常亮发光 */
   overlayActive: boolean
+  /** 动作后的输入拦截窗口（键鼠拦截与接管控件） */
+  overlayBlocking: boolean
   overlayCursor: AgentControlCursorState | null
   handleOverlayRelease: () => void
   wcIdRef: MutableRefObject<number | null>
@@ -67,6 +70,7 @@ export function useBrowserUseWebview({
   const lastMetaSignatureRef = useRef('')
 
   const [overlayActive, setOverlayActive] = useState(false)
+  const [overlayBlocking, setOverlayBlocking] = useState(false)
   const [overlayCursor, setOverlayCursor] = useState<AgentControlCursorState | null>(null)
   const overlayReleasedRef = useRef(false)
   const overlayWasActiveRef = useRef(false)
@@ -133,6 +137,7 @@ export function useBrowserUseWebview({
       overlayReleasedRef.current = false
       isControllingRef.current = false
       setOverlayActive(false)
+      setOverlayBlocking(false)
       setOverlayCursor(null)
       return
     }
@@ -166,6 +171,7 @@ export function useBrowserUseWebview({
     overlayReleasedRef.current = true
     isControllingRef.current = false
     setOverlayActive(false)
+    setOverlayBlocking(false)
     setOverlayCursor(null)
     const wcId = wcIdRef.current
     if (wcId !== null) {
@@ -175,15 +181,16 @@ export function useBrowserUseWebview({
 
   useEffect(() => {
     if (!enabled) return
-    const unsubOverlayState = window.api.onBrowserUseOverlayState(({ wcId, active }) => {
+    const unsubOverlayState = window.api.onBrowserUseOverlayState(({ wcId, active, blocking }) => {
       if (wcIdRef.current === null || wcId !== wcIdRef.current) return
       if (active && !overlayWasActiveRef.current) {
         overlayReleasedRef.current = false
       }
-      if (active) onOverlayActiveRef.current?.()
+      if (active || blocking) onOverlayActiveRef.current?.()
       overlayWasActiveRef.current = active
-      isControllingRef.current = active && !overlayReleasedRef.current
+      isControllingRef.current = blocking && !overlayReleasedRef.current
       setOverlayActive(active)
+      setOverlayBlocking(blocking)
       if (!active) setOverlayCursor(null)
     })
 
@@ -219,6 +226,7 @@ export function useBrowserUseWebview({
   return {
     reportWebviewReady,
     overlayActive,
+    overlayBlocking,
     overlayCursor,
     handleOverlayRelease,
     wcIdRef,

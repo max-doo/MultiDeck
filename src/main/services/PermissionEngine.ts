@@ -82,6 +82,8 @@ export interface ApprovalRequest {
    *  仅解释调用。与 narration 不同——这是模型输出而非规则事实，渲染层需明确
    *  标注其来源，且不能把它当作审批裁决。 */
   modelExplanation?: string
+  /** 自动模式下审批模型未完成裁决（超时/报错/截断/熔断等）而回落人工的原因；仅用于提示，不参与裁决。 */
+  modelFallbackReason?: string
   /** Worker（子 Agent）归因：审批来自子会话时携带。sessionId 已是父会话 id（路由键），
    *  渲染层据此把审批归入父会话实例并按 workerMeta 渲染"来自 Worker xxx"归因头。 */
   workerId?: string
@@ -1044,10 +1046,22 @@ export class PermissionEngine {
     attribution?: ApprovalAttribution
     /** 模型已生成的影响解释（auto 的 ask 裁决或全放行解释调用）。 */
     modelExplanation?: string
+    /** 自动模式下审批模型未完成裁决而回落人工的原因（仅展示提示）。 */
+    modelFallbackReason?: string
     /** 仅解释不裁决的异步补充；卡片先出现，结果只回填仍挂起的请求。 */
     explain?: () => Promise<string | null | undefined>
   }): Promise<{ allowed: boolean; reason?: string; readOnlyCommand?: boolean }> {
-    const { sessionId, toolCallId, toolName, args, check, attribution, modelExplanation, explain } = params
+    const {
+      sessionId,
+      toolCallId,
+      toolName,
+      args,
+      check,
+      attribution,
+      modelExplanation,
+      modelFallbackReason,
+      explain
+    } = params
     const requestId = randomUUID()
     const request: ApprovalRequest = {
       requestId,
@@ -1059,6 +1073,7 @@ export class PermissionEngine {
       createdAt: Date.now(),
       narration: check.narration,
       ...(modelExplanation ? { modelExplanation } : {}),
+      ...(modelFallbackReason ? { modelFallbackReason } : {}),
       ...(attribution
         ? {
             workerId: attribution.workerId,

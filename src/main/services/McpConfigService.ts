@@ -34,6 +34,8 @@ export interface McpServerInput {
   toolExposure?: Record<string, string>
   enabled?: boolean
   description?: string
+  oauth?: Record<string, unknown> | null
+  timeout?: number | null
 }
 
 export interface McpServerView {
@@ -183,7 +185,8 @@ export class McpConfigService {
     // 表单字段以提交值为准，清空后不回抄；description 等未管理字段保留；
     // 跨类型字段不回抄，避免 HTTP/stdio 切换后仍按旧 url 连接；toolExposure 单独处理。
     const FORM_MANAGED_KEYS = new Set([
-      'type', 'command', 'args', 'env', 'cwd', 'url', 'headers', 'exposure', 'enabled'
+      'type', 'command', 'args', 'env', 'cwd', 'url', 'headers', 'exposure', 'enabled',
+      'oauth', 'timeout'
     ])
     if (existing?.config) {
       for (const key of Object.keys(existing.config) as Array<keyof KernelMcpServerConfig>) {
@@ -192,6 +195,12 @@ export class McpConfigService {
           Object.assign(config as Record<string, unknown>, { [key]: existing.config[key] })
         }
       }
+    }
+    if (input.oauth === undefined && existing?.config.oauth !== undefined) {
+      config.oauth = { ...existing.config.oauth }
+    }
+    if (input.timeout === undefined && existing?.config.timeout !== undefined) {
+      config.timeout = existing.config.timeout
     }
     const replaced = bridge.config.addMcpServerConfig(mcpConfigPath(this.agentDir), input.name, config)
     return { replaced }
@@ -203,13 +212,30 @@ export class McpConfigService {
     bridge.config.removeMcpServerConfig(mcpConfigPath(this.agentDir), name)
     this.notifications.delete(normalizeServerKey(name))
     const trusted = this.trustedServers()
-    if (trusted.delete(name)) this.persistTrusted(trusted)
+    const normalized = normalizeServerKey(name)
+    const removedNormalized = trusted.delete(normalized)
+    const removedRaw = trusted.delete(name)
+    if (removedNormalized || removedRaw) this.persistTrusted(trusted)
   }
 
   public setServerEnabled(name: string, enabled: boolean): void {
     if (!NAME_PATTERN.test(name)) throw new Error(`服务器名称不合法：${name}`)
     const bridge = this.requireBridge()
     bridge.config.updateMcpServerConfig(mcpConfigPath(this.agentDir), name, { enabled })
+  }
+
+  /** 实时读取当前配置：供已打开会话在工具执行前判断服务器是否仍启用。 */
+  public isServerEnabled(name: string): boolean {
+    const bridge = this.requireBridge()
+    const key = normalizeServerKey(name)
+    const loaded = bridge.config.loadMcpConfig({
+      agentDir: this.agentDir,
+      cwd: this.agentDir,
+      projectTrusted: false
+    })
+    const server = loaded.servers.find((entry) => normalizeServerKey(entry.name) === key)
+    if (!server) return false
+    return server.config.enabled !== false
   }
 
   public setServerTrusted(name: string, trusted: boolean): void {
@@ -290,6 +316,12 @@ export class McpConfigService {
     }
     if (input.toolExposure !== undefined && Object.keys(input.toolExposure).length > 0) {
       base.toolExposure = { ...input.toolExposure }
+    }
+    if (input.oauth !== undefined && input.oauth !== null) {
+      base.oauth = { ...input.oauth }
+    }
+    if (input.timeout !== undefined && input.timeout !== null) {
+      base.timeout = input.timeout
     }
     if (input.type === 'stdio') {
       return {

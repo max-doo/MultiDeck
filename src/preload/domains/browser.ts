@@ -3,6 +3,7 @@ import type { BrowserBookmarkAddLinkInput, BrowserBookmarkAddShortcutInput, Brow
 import type { BrowserDownloadsChangedEvent } from '../../shared/types/browserDownloads'
 import type { BrowserHistoryListInput, BrowserHistoryListResult, BrowserHistoryNavigationSource, BrowserHistoryRecordInput, BrowserHistoryRetentionDays, BrowserHistorySettings, BrowserHistorySuggestInput, BrowserHistorySuggestResult, BrowserHistoryUpdateMetaInput } from '../../shared/types/browserHistory'
 import type { BrowserPermissionRequest, BrowserSitePermission, BrowserSitePermissionDecision, BrowserSitePermissionEntry } from '../../shared/types/browserPermissions'
+import type { BrowserSelectTabReply, BrowserTabsListReply } from '../../shared/types/browserUse'
 import type { WebviewContextMenuActionRequest, WebviewContextMenuData } from '../../shared/types/contextMenu'
 import type { BrowserCommand } from '../../shared/utils/browserShortcuts'
 
@@ -164,6 +165,10 @@ export const browserApi = {
     error?: string
   }): Promise<{ success: boolean; error?: string }> =>
     ipcRenderer.invoke('browseruse:ai-pane-opened', payload),
+  browserUseTabsListed: (payload: BrowserTabsListReply): Promise<{ success: boolean; error?: string }> =>
+    ipcRenderer.invoke('browseruse:tabs-listed', payload),
+  browserUseTabSelected: (payload: BrowserSelectTabReply): Promise<{ success: boolean; error?: string }> =>
+    ipcRenderer.invoke('browseruse:tab-selected', payload),
   browserUseListPanes: (): Promise<{ success: boolean; data?: unknown; error?: string }> =>
     ipcRenderer.invoke('browseruse:list-panes'),
   /** 用户接管回报（Esc/接管按钮）：main 结束控制会话窗口，键盘封锁与遮罩同步解除 */
@@ -204,9 +209,34 @@ export const browserApi = {
     ipcRenderer.on('browseruse:open-ai-pane', handler)
     return () => { ipcRenderer.removeListener('browseruse:open-ai-pane', handler) }
   },
-  /** Agent 控制开始/结束（wcId 匹配的面板渲染/隐藏接管遮罩） */
-  onBrowserUseOverlayState: (cb: (data: { wcId: number; active: boolean }) => void): (() => void) => {
-    const handler = (_e: Electron.IpcRendererEvent, data: { wcId: number; active: boolean }): void => cb(data)
+  /** 主进程请求渲染层汇总当前活动工作面的全部浏览器标签（含后台/休眠/起始页） */
+  onBrowserUseListTabs: (cb: (data: { requestId: string }) => void): (() => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, data: { requestId: string }): void => cb(data)
+    ipcRenderer.on('browseruse:list-tabs', handler)
+    return () => { ipcRenderer.removeListener('browseruse:list-tabs', handler) }
+  },
+  /** 主进程请求渲染层切换并唤醒指定 paneId + tabId 的浏览器标签 */
+  onBrowserUseSelectTab: (
+    cb: (data: { requestId: string; paneId: string; tabId: string }) => void
+  ): (() => void) => {
+    const handler = (
+      _e: Electron.IpcRendererEvent,
+      data: { requestId: string; paneId: string; tabId: string }
+    ): void => cb(data)
+    ipcRenderer.on('browseruse:select-tab', handler)
+    return () => { ipcRenderer.removeListener('browseruse:select-tab', handler) }
+  },
+  /**
+   * Agent 控制状态：active 为常亮发光的控制会话（跨动作间隔保持点亮），
+   * blocking 为动作后的输入拦截窗口（键鼠拦截与接管控件）。
+   */
+  onBrowserUseOverlayState: (
+    cb: (data: { wcId: number; active: boolean; blocking: boolean }) => void
+  ): (() => void) => {
+    const handler = (
+      _e: Electron.IpcRendererEvent,
+      data: { wcId: number; active: boolean; blocking: boolean }
+    ): void => cb(data)
     ipcRenderer.on('browseruse:overlay-state', handler)
     return () => { ipcRenderer.removeListener('browseruse:overlay-state', handler) }
   },

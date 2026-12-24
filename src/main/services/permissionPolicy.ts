@@ -133,7 +133,7 @@ const BUILTIN_TOOL_EFFECTS: Readonly<Record<string, ToolEffect>> = {
   ,
   webai_ask: { kind: 'read', paths: 'none', reversible: true, description: '通过后台已登录 Web AI 平台发起问答或深度研究并采集完整回复，不修改本地工作区。' }
   ,
-  browser_tabs: { kind: 'read', paths: 'none', reversible: true, description: '列出已注册的浏览器面板，无页面副作用。' }
+  browser_tabs: { kind: 'read', paths: 'none', reversible: true, description: '列出当前工作台全部浏览器标签与网页 AI 面板，或切换到已有标签页，无页面写入副作用。' }
   ,
   browser_snapshot: { kind: 'read', paths: 'none', reversible: true, description: '读取浏览器面板页面结构，无写入副作用。' }
   ,
@@ -253,6 +253,7 @@ export type PathBoundary = 'workspace' | 'allowed-read-root' | 'outside' | 'prot
 const SENSITIVE_FILE_BASENAMES = new Set([
   'id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519', 'known_hosts', 'authorized_keys',
   'credentials', 'config.json.credentials', 'netrc', '.netrc', 'htpasswd', '.htpasswd',
+  'mcp-auth.json',
   'shadow', 'passwd', 'pgpass', '.pgpass', 'my.cnf', 'kubeconfig',
   'git-credentials', 'npmrc', 'yarnrc', 'pypirc'
 ])
@@ -1038,10 +1039,17 @@ function hardDenyReason(
   paths: readonly PathInspection[],
   _command?: CommandInspection
 ): string | undefined {
-  if (paths.some((path) => path.boundary === 'protected')) {
+  if (paths.some((path) => path.boundary === 'protected' && !isProtectedCredentialRead(path))) {
     return '目标路径属于受保护目录，任何 Mode 都不能放行。'
   }
   return undefined
+}
+
+const PROTECTED_CREDENTIAL_BASENAMES = new Set(['mcp.json', 'mcp-auth.json'])
+
+function isProtectedCredentialRead(path: PathInspection): boolean {
+  if (path.boundary !== 'protected' || path.isWrite || !path.normalized) return false
+  return PROTECTED_CREDENTIAL_BASENAMES.has(basename(path.normalized).toLowerCase())
 }
 
 function defaultDecision(
@@ -1386,6 +1394,14 @@ export function decidePermission(
       !realFullyProtected.some((root) => isWithin(root, next.normalized!))
     ) {
       next = { ...next, boundary: 'outside' as const }
+    }
+    if (
+      !isWriteCandidate(p) &&
+      next.boundary === 'protected' &&
+      next.normalized &&
+      PROTECTED_CREDENTIAL_BASENAMES.has(basename(next.normalized).toLowerCase())
+    ) {
+      next = { ...next, sensitive: true }
     }
     return { ...next, isWrite: isWriteCandidate(p) || undefined }
   })

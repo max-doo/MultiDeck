@@ -1611,7 +1611,7 @@ export function registerWebviewHandlers(webContents: Electron.WebContents): void
                         wcId: webContents.id,
                         url,
                         newTab: isBlankTarget,
-                        source: getBrowserUseService()?.isOverlayActive(webContents.id) ? 'agent' : 'user'
+                        source: getBrowserUseService()?.isInputGuarded(webContents.id) ? 'agent' : 'user'
                     })
                 }
             } else {
@@ -1639,7 +1639,7 @@ export function registerWebviewHandlers(webContents: Electron.WebContents): void
                 url,
                 newTab: true,
                 background,
-                source: getBrowserUseService()?.isOverlayActive(webContents.id) ? 'agent' : 'user'
+                source: getBrowserUseService()?.isInputGuarded(webContents.id) ? 'agent' : 'user'
             })
         }
     })
@@ -1848,7 +1848,7 @@ export function registerWebviewHandlers(webContents: Electron.WebContents): void
                     url: details.url,
                     newTab: true,
                     background: details.disposition === 'background-tab',
-                    source: getBrowserUseService()?.isOverlayActive(webContents.id) ? 'agent' : 'user'
+                    source: getBrowserUseService()?.isInputGuarded(webContents.id) ? 'agent' : 'user'
                 })
             }
             return { action: 'deny' }

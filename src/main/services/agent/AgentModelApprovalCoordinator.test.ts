@@ -77,7 +77,19 @@ describe('AgentModelApprovalCoordinator', () => {
     await rm(cwd, { recursive: true, force: true })
   })
 
-  it('fails closed (returns null) on error, timeout, or malformed JSON', async () => {
+  it('returns null when unconfigured and fallback reason on error, timeout, or malformed JSON', async () => {
+    const unconfigured = createHarness({
+      config: { modelOverride: null },
+      registry: { find: () => FAKE_MODEL, streamSimple: () => textResult('{"verdict":"approve","reason":"ok"}') }
+    })
+    expect(
+      await unconfigured.coordinator.tryModelApproval('s1', {
+        toolName: 'bash',
+        args: { command: 'echo hi' },
+        cwd
+      })
+    ).toBeNull()
+
     const throwing = createHarness({
       config: { modelOverride: 'openai/guard' },
       registry: {
@@ -93,7 +105,7 @@ describe('AgentModelApprovalCoordinator', () => {
         args: { command: 'echo hi' },
         cwd
       })
-    ).toBeNull()
+    ).toEqual({ kind: 'fallback', reason: 'network down' })
     expect(throwing.coordinator.getModelApprovalConfig().lastFailure?.reason).toContain('network down')
 
     const timedOut = createHarness({
@@ -107,7 +119,7 @@ describe('AgentModelApprovalCoordinator', () => {
         args: { command: 'echo hi' },
         cwd
       })
-    ).toBeNull()
+    ).toEqual({ kind: 'fallback', reason: '审批模型调用超时' })
 
     const badJson = createHarness({
       config: { modelOverride: 'openai/guard' },
@@ -119,7 +131,7 @@ describe('AgentModelApprovalCoordinator', () => {
         args: { command: 'echo hi' },
         cwd
       })
-    ).toBeNull()
+    ).toEqual({ kind: 'fallback', reason: '审批模型输出无法解析为裁决结果' })
   })
 
   it('filters verdict leaks and truncates explanation in explainApproval without outer try/catch swallowing bugs', async () => {
@@ -203,12 +215,16 @@ describe('AgentModelApprovalCoordinator', () => {
     expect((await coordinator.tryModelApproval('s1', { toolName: 'bash', args: { command: 'c5' }, cwd }))?.kind).toBe('approve')
     expect(active.consecutiveModelDenials).toBe(0)
 
-    // 3 consecutive denials trigger breaker -> 4th call returns null without hitting model
+    // 3 consecutive denials trigger breaker -> 4th call returns fallback without hitting model or overwriting lastFailure
     expect((await coordinator.tryModelApproval('s1', { toolName: 'bash', args: { command: 'x1' }, cwd }))?.kind).toBe('deny')
     expect((await coordinator.tryModelApproval('s1', { toolName: 'bash', args: { command: 'x2' }, cwd }))?.kind).toBe('deny')
     expect((await coordinator.tryModelApproval('s1', { toolName: 'bash', args: { command: 'x3' }, cwd }))?.kind).toBe('deny')
     const callsBeforeBreaker = streamSimple.mock.calls.length
-    expect(await coordinator.tryModelApproval('s1', { toolName: 'bash', args: { command: 'x4' }, cwd })).toBeNull()
+    expect(await coordinator.tryModelApproval('s1', { toolName: 'bash', args: { command: 'x4' }, cwd })).toEqual({
+      kind: 'fallback',
+      reason: expect.stringContaining('连续被审批模型拒绝')
+    })
+    expect(coordinator.getModelApprovalConfig().lastFailure).toBeNull()
     expect(streamSimple).toHaveBeenCalledTimes(callsBeforeBreaker)
   })
 
@@ -344,13 +360,17 @@ describe('AgentModelApprovalCoordinator', () => {
     expect(capturedPrompt).toContain(`name="tool_${APPROVAL_RECENT_TOOL_CALL_COUNT + 3}"`)
   })
 
-  it('clears lastModelApprovalFailure when config changes and reports testModelApproval verdict', async () => {
+  it('clears lastModelApprovalFailure on config change or subsequent valid verdict and reports testModelApproval verdict', async () => {
     const streamSimple = vi
       .fn()
       .mockImplementationOnce(() => {
         throw new Error('bad key')
       })
       .mockImplementationOnce(() => textResult('{"verdict":"approve","reason":"clean"}'))
+      .mockImplementationOnce(() => {
+        throw new Error('temp timeout')
+      })
+      .mockImplementationOnce(() => textResult('{"verdict":"ask","reason":"needs review"}'))
     const { coordinator } = createHarness({
       config: { modelOverride: 'openai/guard' },
       registry: { find: () => FAKE_MODEL, streamSimple }
@@ -364,5 +384,52 @@ describe('AgentModelApprovalCoordinator', () => {
 
     const tested = await coordinator.testModelApproval()
     expect(tested).toMatchObject({ ok: true, verdict: 'approve', reason: 'clean' })
+
+    await coordinator.tryModelApproval('s1', { toolName: 'bash', args: { command: 'ls' }, cwd })
+    expect(coordinator.getModelApprovalConfig().lastFailure?.reason).toContain('temp timeout')
+
+    const recovered = await coordinator.tryModelApproval('s1', {
+      toolName: 'bash',
+      args: { command: 'pwd' },
+      cwd
+    })
+    expect(recovered).toEqual({ kind: 'ask', explanation: 'needs review' })
+    expect(coordinator.getModelApprovalConfig().lastFailure).toBeNull()
+  })
+
+  it('scales maxTokens by reasoning level and clamps to model.maxTokens', async () => {
+    const recordedMaxTokens: number[] = []
+    const makeCoordinator = (model: Model<Api>, thinkingLevel: 'off' | 'low' | 'medium' | 'high') =>
+      new AgentModelApprovalCoordinator({
+        store: createFakeStore({
+          agent_model_approval: { modelOverride: 'openai/guard', thinkingLevel }
+        }),
+        getModelRegistry: () => ({
+          find: () => model,
+          streamSimple: (_m, _ctx, opts) => {
+            recordedMaxTokens.push(opts.maxTokens)
+            return textResult('{"verdict":"approve","reason":"ok"}')
+          }
+        }),
+        findConfiguredModel: () => model,
+        levelsForModel: () => ['off', 'low', 'medium', 'high'],
+        resolveThinkingLevelForModel: (_m, cfg, preferred) =>
+          (cfg as 'off' | 'low' | 'medium' | 'high' | null) ?? preferred,
+        withTimeout: (p) => p,
+        getActiveSession: () => undefined,
+        extractUserText: () => ''
+      })
+
+    const largeModel = { provider: 'openai', id: 'guard', maxTokens: 32_768 } as unknown as Model<Api>
+    await makeCoordinator(largeModel, 'off').tryModelApproval('s1', { toolName: 'bash', args: { command: 'ls' }, cwd })
+    await makeCoordinator(largeModel, 'low').tryModelApproval('s1', { toolName: 'bash', args: { command: 'ls' }, cwd })
+    await makeCoordinator(largeModel, 'off').explainApproval('s1', { toolName: 'bash', args: { command: 'ls' }, cwd })
+    await makeCoordinator(largeModel, 'medium').tryModelApproval('s1', { toolName: 'bash', args: { command: 'ls' }, cwd })
+    await makeCoordinator(largeModel, 'high').tryModelApproval('s1', { toolName: 'bash', args: { command: 'ls' }, cwd })
+
+    const smallModel = { provider: 'openai', id: 'guard', maxTokens: 2_048 } as unknown as Model<Api>
+    await makeCoordinator(smallModel, 'high').tryModelApproval('s1', { toolName: 'bash', args: { command: 'ls' }, cwd })
+
+    expect(recordedMaxTokens).toEqual([4096, 4096, 4096, 10240, 16384, 2048])
   })
 })

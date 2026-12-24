@@ -3,6 +3,42 @@ import { existsSync } from 'fs'
 import { delimiter, dirname, join } from 'path'
 import type Store from 'electron-store'
 
+function pathEnvKey(): string {
+  return Object.keys(process.env).find((key) => key.toLowerCase() === 'path') ?? 'PATH'
+}
+
+function prependPath(dir: string): void {
+  if (!existsSync(dir)) return
+  const key = pathEnvKey()
+  const current = process.env[key] ?? ''
+  const entries = current.split(delimiter).filter(Boolean)
+  if (entries.some((entry) => entry.toLowerCase() === dir.toLowerCase())) return
+  process.env[key] = [dir, current].filter(Boolean).join(delimiter)
+}
+
+function getAgentRuntimeDir(): string {
+  return app.isPackaged
+    ? join(process.resourcesPath, 'runtime')
+    : join(app.getAppPath(), 'build', 'runtime')
+}
+
+/** 随包 Computer Use CLI 的绝对路径；开发机尚未准备运行时或平台未打包时返回 null。 */
+export function getBundledCuaDriverPath(): string | null {
+  const executable = process.platform === 'win32' ? 'cua-driver.exe' : 'cua-driver'
+  const candidate = join(
+    getAgentRuntimeDir(),
+    'cua-driver',
+    `${process.platform}-${process.arch}`,
+    executable
+  )
+  return existsSync(candidate) ? candidate : null
+}
+
+/** 托管 CLI 首次落盘后调用，使当前进程后续创建的 Agent shell 立即看到该目录。 */
+export function ensureAgentBinPath(agentDir: string): void {
+  prependPath(join(agentDir, 'bin'))
+}
+
 /**
  * Agent 运行时环境注入（启动早期调用一次，幂等）。
  *
@@ -23,6 +59,9 @@ import type Store from 'electron-store'
  *   写进去会互相污染），只把随包目录前置进 PATH；find/grep 的 spawn 不传 env，
  *   继承主进程环境，commandExists 同样读 process.env.PATH，因此 PATH 命中即可。
  *   目录按平台+架构分（mac 同时产出 x64 与 arm64），这里只取当前 process.arch 那一份。
+ * - PATH 前置随包 cua-driver（resources/runtime/cua-driver/<platform>-<arch>）：
+ *   computer-use skill 只通过 shell 调用它，不注册常驻 MCP 工具。前置后开发态与
+ *   安装态都命中同一校验版本，不依赖用户机器另行安装、也不会被系统 PATH 的旧版抢占。
  *
  * ELECTRON_RUN_AS_NODE 绝不在这里设置——写进 process.env 会被 Chromium 子进程
  * 继承导致整个应用退化，它只能存在于 spawnHook/shim 的子进程作用域。
@@ -30,24 +69,20 @@ import type Store from 'electron-store'
 export function initAgentRuntimeEnv(store: Store<Record<string, unknown>>): void {
   const agentDir = join(dirname(store.path), 'agent')
   process.env.MULTIDECK_AGENT_DIR = agentDir
+  // CUA Driver 0.85 默认发送 content-free telemetry；DO_NOT_TRACK 是它支持的
+  // 标准退出开关，不需要改写用户全局 ~/.cua-driver/config.json。
+  if (process.env.DO_NOT_TRACK === undefined) process.env.DO_NOT_TRACK = '1'
 
-  const runtimeDir = app.isPackaged
-    ? join(process.resourcesPath, 'runtime')
-    : join(app.getAppPath(), 'build', 'runtime')
+  const runtimeDir = getAgentRuntimeDir()
   process.env.MULTIDECK_RUNTIME_DIR = runtimeDir
 
   const searchToolsDir = join(runtimeDir, 'search-tools', `${process.platform}-${process.arch}`)
-  const pathKey = Object.keys(process.env).find((key) => key.toLowerCase() === 'path') ?? 'PATH'
-  const prependPath = (dir: string): void => {
-    if (!existsSync(dir)) return
-    const current = process.env[pathKey] ?? ''
-    const entries = current.split(delimiter).filter(Boolean)
-    if (entries.some((entry) => entry.toLowerCase() === dir.toLowerCase())) return
-    process.env[pathKey] = [dir, current].filter(Boolean).join(delimiter)
-  }
   // 随包二进制优先于系统同名命令：版本与校验值由 prepare-runtime 钉死，
   // 用户 PATH 里的旧版 fd/rg 不应改变 find/grep 的行为。
   prependPath(searchToolsDir)
+  prependPath(join(agentDir, 'bin'))
+  const cuaDriverPath = getBundledCuaDriverPath()
+  if (cuaDriverPath) prependPath(dirname(cuaDriverPath))
 
   if (app.isPackaged) {
     const shimDir = join(runtimeDir, 'bin')

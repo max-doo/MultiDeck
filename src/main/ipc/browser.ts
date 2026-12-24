@@ -310,6 +310,44 @@ ipcMain.handle(
     }
 )
 
+ipcMain.handle(
+    'browseruse:tabs-listed',
+    (_event, payload: { requestId?: string; tabs?: unknown; error?: string }) => {
+        if (typeof payload?.requestId !== 'string') return { success: false, error: 'requestId 参数缺失' }
+        browserUseService.handleTabsListed(
+            payload as {
+                requestId: string
+                tabs?: import('../../shared/types/browserUse').BrowserTabCatalogItem[]
+                error?: string
+            }
+        )
+        return { success: true }
+    }
+)
+
+ipcMain.handle(
+    'browseruse:tab-selected',
+    (
+        _event,
+        payload: {
+            requestId?: string
+            paneId?: string
+            tabId?: string
+            wcId?: number
+            url?: string
+            title?: string
+            startPage?: boolean
+            error?: string
+        }
+    ) => {
+        if (typeof payload?.requestId !== 'string') return { success: false, error: 'requestId 参数缺失' }
+        browserUseService.handleTabSelected(
+            payload as import('../../shared/types/browserUse').BrowserSelectTabReply
+        )
+        return { success: true }
+    }
+)
+
 ipcMain.handle('browseruse:list-panes', () => {
     // 调试通道返回全量注册表（跨工作面）；Agent 工具侧 listPanes 默认按活动面过滤
     return { success: true, data: browserUseService.listPanes(false) }

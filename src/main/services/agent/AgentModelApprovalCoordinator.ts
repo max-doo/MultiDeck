@@ -2,7 +2,12 @@ import { randomUUID } from 'crypto'
 import { readFile } from 'fs/promises'
 import { isAbsolute, relative, resolve } from 'path'
 import type { Api, Model } from '@earendil-works/pi-ai'
-import { isAgentThinkingLevel, type AgentThinkingLevel } from '../../../shared/types/agentRuntime'
+import {
+  isAgentThinkingLevel,
+  resolveBackgroundMaxTokens,
+  type AgentThinkingLevel
+} from '../../../shared/types/agentRuntime'
+import { safeError } from '../redact'
 import {
   DEFAULT_MODEL_APPROVAL_CONFIG,
   normalizeModelApprovalConfig,
@@ -81,6 +86,7 @@ export type ModelApprovalVerdictResult =
   | { kind: 'approve' }
   | { kind: 'deny'; reason: string }
   | { kind: 'ask'; explanation: string }
+  | { kind: 'fallback'; reason: string }
   | null
 
 export interface AgentModelApprovalCoordinatorDeps {
@@ -183,8 +189,7 @@ export class AgentModelApprovalCoordinator {
       buildApprovalPrompt(promptInput, 'explanation'),
       reasoning,
       {
-        systemPrompt: APPROVAL_EXPLANATION_SYSTEM_PROMPT,
-        maxTokens: 512
+        systemPrompt: APPROVAL_EXPLANATION_SYSTEM_PROMPT
       }
     )
     if (result.text === null) {
@@ -208,8 +213,8 @@ export class AgentModelApprovalCoordinator {
 
   /**
    * 尝试用审批模型裁决一次灰色地带工具调用。
-   * 返回 null 表示"模型不可用/未启用/调用失败/输出不合格/该会话已触发连续拒绝上限"，
-   * 调用方回落人工审批（无模型解释）。
+   * 返回 null 表示未启用自动审批；返回 `{ kind: 'fallback', reason }` 表示已启用但
+   * 模型不可用/调用失败/输出不合格/已触发连续拒绝上限，调用方回落人工审批并透出原因。
    */
   public async tryModelApproval(
     sessionId: string,
@@ -219,20 +224,21 @@ export class AgentModelApprovalCoordinator {
       this.deps.store.get(MODEL_APPROVAL_STORE_KEY) ?? DEFAULT_MODEL_APPROVAL_CONFIG
     )
     if (!config.modelOverride) return null
+    const parsed = parseModelRef(config.modelOverride)
+    if (!parsed) return null
     const registry = this.deps.getModelRegistry()
-    if (!registry) return null
+    if (!registry) return { kind: 'fallback', reason: '模型目录尚未就绪' }
 
     const active = this.deps.getActiveSession(sessionId)
     if ((active?.consecutiveModelDenials ?? 0) >= MODEL_APPROVAL_MAX_CONSECUTIVE_DENIALS) {
-      return null
+      return { kind: 'fallback', reason: '连续被审批模型拒绝达到上限' }
     }
 
-    const parsed = parseModelRef(config.modelOverride)
-    if (!parsed) return null
     const model = registry.find(parsed.providerId, parsed.modelId) as Model<Api> | undefined
     if (!model) {
-      this.recordModelApprovalFailure(`配置的审批模型 ${config.modelOverride} 在目录中不存在或不可用`)
-      return null
+      const reason = `配置的审批模型 ${config.modelOverride} 在目录中不存在或不可用`
+      this.recordModelApprovalFailure(reason)
+      return { kind: 'fallback', reason }
     }
 
     const promptInput = await this.buildApprovalPromptInput(sessionId, params)
@@ -251,15 +257,18 @@ export class AgentModelApprovalCoordinator {
     const result = await this.callApprovalModel(model, buildApprovalPrompt(promptInput), reasoning)
 
     if (result.text === null) {
-      this.recordModelApprovalFailure(result.error ?? '审批模型调用失败')
-      return null
+      const reason = result.error ?? '审批模型调用失败'
+      this.recordModelApprovalFailure(reason)
+      return { kind: 'fallback', reason }
     }
     const verdict = extractVerdictFromOutput(result.text)
     if (!verdict) {
-      this.recordModelApprovalFailure('审批模型输出无法解析为裁决结果')
-      return null
+      const reason = '审批模型输出无法解析为裁决结果'
+      this.recordModelApprovalFailure(reason)
+      return { kind: 'fallback', reason }
     }
 
+    this.lastModelApprovalFailure = null
     if (verdict.verdict === 'approve') {
       if (active) {
         active.modelApprovalCache ??= new Map()
@@ -459,7 +468,7 @@ export class AgentModelApprovalCoordinator {
             },
             {
               reasoning: reasoning === 'off' ? undefined : reasoning,
-              maxTokens: options?.maxTokens ?? 512,
+              maxTokens: options?.maxTokens ?? resolveBackgroundMaxTokens(reasoning, model.maxTokens),
               cacheRetention: 'none',
               sessionId: randomUUID()
             }
@@ -470,10 +479,12 @@ export class AgentModelApprovalCoordinator {
           errorMessage?: string
         }>,
         MODEL_APPROVAL_TIMEOUT_MS,
-        '审批模型调用超时，已回落人工确认'
+        '审批模型调用超时'
       )
       if (!response || typeof response !== 'object') return { text: null, error: '模型返回了空响应' }
-      if (response.errorMessage) return { text: null, error: `模型错误: ${response.errorMessage}` }
+      if (response.errorMessage) {
+        return { text: null, error: `模型错误: ${safeError(response.errorMessage).slice(0, 180)}` }
+      }
       if (response.stopReason === 'length') return { text: null, error: '输出超出长度限制被截断' }
       if (response.stopReason && response.stopReason !== 'stop' && response.stopReason !== 'toolUse') {
         return { text: null, error: `响应异常终止 (${response.stopReason})` }
@@ -485,8 +496,7 @@ export class AgentModelApprovalCoordinator {
         .trim()
       return { text: text || null, error: text ? undefined : '模型没有产出正文（可能全部被推理消耗）' }
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err)
-      return { text: null, error: message.slice(0, 200) }
+      return { text: null, error: safeError(err).slice(0, 200) }
     }
   }
 
@@ -519,6 +529,7 @@ export class AgentModelApprovalCoordinator {
     if (!verdict) {
       return { ok: false, error: '输出无法解析为裁决结果（应输出 JSON verdict）', elapsedMs }
     }
+    this.lastModelApprovalFailure = null
     return { ok: true, verdict: verdict.verdict, reason: verdict.reason, elapsedMs }
   }
 }

@@ -171,6 +171,8 @@ export interface AgentApprovalRequest {
   narration?: import('../../../shared/types/agentRuntime').AgentApprovalNarration
   /** 审批模型"不确定转人工"时撰写的影响解释（用户-facing，渲染层需标注来源）。 */
   modelExplanation?: string
+  /** 自动模式下审批模型未完成裁决而回落人工的原因（仅用于展示提示）。 */
+  modelFallbackReason?: string
   /** Worker 发起的审批：归因字段（方案 7.4）。主会话审批缺省，UI 无归因头。 */
   workerId?: string
   workerMeta?: import('../../../shared/types/subagent').WorkerMeta
@@ -477,6 +479,18 @@ export interface AgentIpcApi {
   ) => Promise<{
     success: boolean
     data?: { enabled: boolean }
+    error?: string
+  }>
+  agentGetWebSearchPlatform: () => Promise<{
+    success: boolean
+    data?: { platform: string }
+    error?: string
+  }>
+  agentSetWebSearchPlatform: (
+    platform: string
+  ) => Promise<{
+    success: boolean
+    data?: { platform: string }
     error?: string
   }>
   agentLoginProvider: (

@@ -26,6 +26,8 @@ export interface AgentApprovalRequestWire {
   narration?: AgentApprovalNarration
   /** 审批模型"不确定转人工"时撰写的影响解释（用户-facing）。 */
   modelExplanation?: string
+  /** 自动模式下审批模型未完成裁决而回落人工的原因（仅用于展示提示）。 */
+  modelFallbackReason?: string
   workerId?: string
   workerSessionId?: string
   workerMeta?: WorkerMeta

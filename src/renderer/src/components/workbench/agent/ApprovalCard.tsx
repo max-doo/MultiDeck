@@ -107,6 +107,17 @@ export function ApprovalCard({ request }: ApprovalCardProps): JSX.Element {
             </div>
           )}
 
+          {/* 自动审批降级提示：仅在自动模式下模型审批尝试过但未完成裁决时出现，
+              让用户区分"未启用自动审批"与"调用失败/超时/熔断后回落人工"。 */}
+          {!request.modelExplanation && request.modelFallbackReason && (
+            <div className="mt-2 flex items-start gap-1.5 rounded-lg border border-warning/25 bg-surface-panel px-2.5 py-1.5 text-caption text-fg-muted">
+              <AppIcon name="info" size={12} className="mt-0.5 shrink-0 text-accent-amber" />
+              <span className="min-w-0 leading-relaxed select-text">
+                自动审批未完成（{request.modelFallbackReason}），已转为人工确认
+              </span>
+            </div>
+          )}
+
           {commandOrDetail && (
             <div className="mt-2">
               <button

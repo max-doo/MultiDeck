@@ -10,7 +10,10 @@ import {
   type SessionNamingConfigView,
   type SessionNamingTestResult
 } from '../../../shared/types/sessionNaming'
-import { isAgentThinkingLevel } from '../../../shared/types/agentRuntime'
+import {
+  isAgentThinkingLevel,
+  resolveBackgroundMaxTokens
+} from '../../../shared/types/agentRuntime'
 import { safeError } from '../redact'
 import {
   TITLE_SYSTEM_PROMPT as TITLE_SYSTEM_PROMPT_FOR_NAMING,
@@ -470,7 +473,7 @@ export class AgentSessionNamingService {
             },
             {
               reasoning: reasoning === 'off' ? undefined : reasoning,
-              maxTokens: 1024,
+              maxTokens: resolveBackgroundMaxTokens(reasoning, model.maxTokens),
               cacheRetention: 'none',
               sessionId: randomUUID()
             }
@@ -484,7 +487,9 @@ export class AgentSessionNamingService {
         'session title generation timed out'
       )
       if (!response || typeof response !== 'object') return { text: null, error: '模型返回了空响应' }
-      if (response.errorMessage) return { text: null, error: `模型错误: ${response.errorMessage}` }
+      if (response.errorMessage) {
+        return { text: null, error: `模型错误: ${safeError(response.errorMessage).slice(0, 180)}` }
+      }
       if (response.stopReason === 'length') return { text: null, error: '输出超出长度限制被截断' }
       if (response.stopReason && response.stopReason !== 'stop' && response.stopReason !== 'toolUse') {
         return { text: null, error: `响应异常终止 (${response.stopReason})` }
@@ -496,8 +501,7 @@ export class AgentSessionNamingService {
         .trim()
       return { text: text || null, error: text ? undefined : '模型没有产出正文（可能全部被推理消耗）' }
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err)
-      return { text: null, error: message.slice(0, 200) }
+      return { text: null, error: safeError(err).slice(0, 200) }
     }
   }
 }

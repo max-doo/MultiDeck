@@ -59,6 +59,7 @@ export const BACKUP_CONFIG_WHITELIST = [
   'agent_permission_mode',
   'agent_thinking_level',
   'agent_extra_skill_dirs',
+  'agent_web_search_platform',
   // 系统
   'selectors',
   'selectionToolbarEnabled'

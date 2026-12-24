@@ -1,4 +1,4 @@
-export { BrowserUseService, initBrowserUseService, getBrowserUseService } from './BrowserUseService'
+export { BrowserUseService, initBrowserUseService, getBrowserUseService, surfaceOfPane } from './BrowserUseService'
 export type {
   BrowserPaneKind,
   BrowserSurface,
@@ -13,5 +13,14 @@ export type {
   TargetResolution,
   BrowserUseServiceDeps
 } from './BrowserUseService'
+export type {
+  BrowserTabStatus,
+  BrowserTabHostKind,
+  BrowserTabCatalogItem,
+  BrowserTabsListReply,
+  BrowserSelectTabReply,
+  BrowserListedTab,
+  BrowserSelectTabOutcome
+} from '../../../shared/types/browserUse'
 export { archiveNormalizedBrowserScreenshots, createBrowserUseTools } from './browserUseTools'
 export { DomainGrantRegistry, extractEtldPlusOne, domainKeyOfUrl, sensitiveCategoryOfHost } from './domainGrants'

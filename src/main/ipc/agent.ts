@@ -860,6 +860,26 @@ ipcMain.handle('agent:set-notify-enabled', async (_event, payload: { enabled: bo
     }
 })
 
+ipcMain.handle('agent:get-web-search-platform', async () => {
+    try {
+        const data = { platform: agentSessionService.getWebSearchPlatform() }
+        return { success: true, data }
+    } catch (err: unknown) {
+        const error = err instanceof Error ? err.message : String(err)
+        return { success: false, error }
+    }
+})
+
+ipcMain.handle('agent:set-web-search-platform', async (_event, payload: { platform: string }) => {
+    try {
+        const data = agentSessionService.setWebSearchPlatform(payload?.platform)
+        return { success: true, data }
+    } catch (err: unknown) {
+        const error = err instanceof Error ? err.message : String(err)
+        return { success: false, error }
+    }
+})
+
 ipcMain.handle('agent:list-unread-sessions', async () => {
     try {
         const data = agentSessionService.listUnreadSessionIds()

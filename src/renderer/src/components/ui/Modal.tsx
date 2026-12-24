@@ -118,6 +118,7 @@ export interface ModalHeaderProps {
   title: ReactNode
   subtitle?: ReactNode
   icon?: string
+  iconNode?: ReactNode
   iconClassName?: string
   onClose?: () => void
   closeLabel?: string
@@ -129,6 +130,7 @@ export function ModalHeader({
   title,
   subtitle,
   icon,
+  iconNode,
   iconClassName = 'text-primary',
   onClose,
   closeLabel = '关闭',
@@ -137,7 +139,7 @@ export function ModalHeader({
   return (
     <div className="flex shrink-0 items-center justify-between border-b border-border-subtle p-4">
       <div className="flex min-w-0 items-center gap-2.5">
-        {icon && <AppIcon name={icon as never} size={20} className={`shrink-0 ${iconClassName}`} />}
+        {iconNode ?? (icon && <AppIcon name={icon as never} size={20} className={`shrink-0 ${iconClassName}`} />)}
         <div className="min-w-0">
           <h3 className="truncate text-title font-semibold text-fg-primary">{title}</h3>
           {subtitle && <p className="mt-0.5 truncate text-caption text-fg-muted">{subtitle}</p>}

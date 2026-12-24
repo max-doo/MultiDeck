@@ -28,12 +28,17 @@ import {
 import { AgentSessionNamingSettings } from '../components/workbench/agent/AgentSessionNamingSettings'
 import { AgentModelApprovalSettings } from '../components/workbench/agent/AgentModelApprovalSettings'
 import { AgentSkillsSettings } from '../components/workbench/agent/AgentSkillsSettings'
-import { AgentMcpSettings } from '../components/workbench/agent/AgentMcpSettings'
+import {
+  AgentPluginsSettings,
+  type PluginViewRequest
+} from '../components/workbench/agent/AgentPluginsSettings'
+import type { PluginViewMode } from '../components/workbench/agent/AgentPluginsSettings'
 import { AgentGlobalRulesSettings } from '../components/workbench/agent/AgentGlobalRulesSettings'
 import { AgentGlobalMemorySettings } from '../components/workbench/agent/AgentGlobalMemorySettings'
 import { AgentCommandAllowlistSettings } from '../components/workbench/agent/AgentCommandAllowlistSettings'
 import { AgentDiffReviewSettings } from '../components/workbench/agent/AgentDiffReviewSettings'
 import { AgentNotifySettings } from '../components/workbench/agent/AgentNotifySettings'
+import { AgentWebSearchSettings } from '../components/workbench/agent/AgentWebSearchSettings'
 import AppearanceSettingsSection from '../components/AppearanceSettingsSection'
 import { BrowserHistorySettings } from '../components/pane-surfaces/web/history/BrowserHistorySettings'
 import { AppIcon, type AppIconName } from '../components/icons/AppIcon'
@@ -118,19 +123,6 @@ function SectionHeader({ icon, title, description, action }: SectionHeaderProps)
 
 interface SectionActionProps {
   onClick: () => void
-}
-
-function SectionAddButton({ onClick }: SectionActionProps): JSX.Element {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className="flex shrink-0 items-center gap-1 rounded-lg border border-border-subtle bg-surface-subtle px-2.5 py-1 text-label font-medium text-fg-primary transition-colors hover:border-primary/40 hover:text-primary"
-    >
-      <AppIcon name="add" size={13} />
-      <span>添加</span>
-    </button>
-  )
 }
 
 function SectionResetButton({ onClick }: SectionActionProps): JSX.Element {
@@ -493,11 +485,12 @@ function ModelOrderCard({ onHeaderAction }: ModelOrderCardProps): JSX.Element {
   )
 }
 
-type AgentSettingsSection = 'models' | 'capabilities' | 'sessions' | 'context'
+type AgentSettingsSection = 'models' | 'plugins' | 'skills' | 'sessions' | 'context'
 
 const AGENT_SECTIONS: Array<{ id: AgentSettingsSection; label: string }> = [
   { id: 'models', label: '模型与供应商' },
-  { id: 'capabilities', label: 'Skill 和 MCP' },
+  { id: 'plugins', label: '插件' },
+  { id: 'skills', label: 'Skills' },
   { id: 'sessions', label: '会话' },
   { id: 'context', label: '规则与记忆' }
 ]
@@ -505,10 +498,30 @@ const AGENT_SECTIONS: Array<{ id: AgentSettingsSection; label: string }> = [
 /** 深链锚点 -> Agent 二级分页：跳转前先切到对应分组，锚点元素才是可见的。 */
 const AGENT_ANCHOR_SECTIONS: Record<string, AgentSettingsSection> = {
   'settings-section-agent-models': 'models',
-  'settings-section-agent-capabilities': 'capabilities',
+  'settings-section-agent-capabilities': 'skills',
+  'settings-section-agent-skills': 'skills',
+  'settings-section-agent-plugins': 'plugins',
+  'settings-section-agent-mcp': 'plugins',
   'settings-section-agent-sessions': 'sessions',
   'settings-section-agent-notify': 'sessions',
+  'settings-section-agent-web-search': 'sessions',
   'settings-section-agent-context': 'context'
+}
+
+const AGENT_ANCHOR_TARGETS: Record<string, string> = {
+  'settings-section-agent-models': 'settings-section-agent-models',
+  'settings-section-agent-capabilities': 'settings-section-agent-skills',
+  'settings-section-agent-skills': 'settings-section-agent-skills',
+  'settings-section-agent-plugins': 'settings-section-agent-plugins',
+  'settings-section-agent-mcp': 'settings-section-agent-plugins',
+  'settings-section-agent-sessions': 'settings-section-agent-sessions',
+  'settings-section-agent-notify': 'settings-section-agent-notify',
+  'settings-section-agent-web-search': 'settings-section-agent-web-search',
+  'settings-section-agent-context': 'settings-section-agent-context'
+}
+
+const AGENT_ANCHOR_PLUGIN_VIEWS: Partial<Record<string, PluginViewMode>> = {
+  'settings-section-agent-mcp': 'custom-mcp'
 }
 
 interface AgentSettingsPageSectionProps {
@@ -516,16 +529,26 @@ interface AgentSettingsPageSectionProps {
   section: AgentSettingsSection
   onSectionChange: (section: AgentSettingsSection) => void
   scrollRef: RefObject<HTMLDivElement>
+  pluginViewRequest: PluginViewRequest | null
 }
 
-/** Agent 分页：二级导航切换模型、扩展能力、会话与上下文，各分组常驻 DOM 以保留编辑草稿。 */
+/** Agent 分页：二级导航切换模型、插件、Skills、会话与上下文，各分组常驻 DOM 以保留编辑草稿。 */
 function AgentSettingsPageSection({
   active,
   section,
   onSectionChange,
-  scrollRef
+  scrollRef,
+  pluginViewRequest
 }: AgentSettingsPageSectionProps): JSX.Element {
   const agentState = useAgentProviderSettingsState({ inlineAuth: true })
+  const [skillsRefreshNonce, setSkillsRefreshNonce] = useState(0)
+  const handleSkillsMutated = useCallback(() => {
+    setSkillsRefreshNonce((previous) => previous + 1)
+  }, [])
+  const handleNavigateSkills = useCallback(() => {
+    setSkillsRefreshNonce((previous) => previous + 1)
+    onSectionChange('skills')
+  }, [onSectionChange])
   return (
     <div
       className={`min-h-0 flex-1 flex-col ${active ? 'flex' : 'hidden'}`}
@@ -575,23 +598,31 @@ function AgentSettingsPageSection({
           </div>
 
           <div
-            id="settings-section-agent-capabilities"
-            className={`space-y-6 ${section === 'capabilities' ? '' : 'hidden'}`}
-            aria-hidden={section !== 'capabilities'}
+            id="settings-section-agent-plugins"
+            className={`space-y-6 ${section === 'plugins' ? '' : 'hidden'}`}
+            aria-hidden={section !== 'plugins'}
+          >
+            <section>
+              <SectionHeader icon="extension" title="插件" />
+              <AgentPluginsSettings
+                active={section === 'plugins'}
+                viewRequest={pluginViewRequest}
+                onSkillsMutated={handleSkillsMutated}
+                onNavigateSkills={handleNavigateSkills}
+              />
+            </section>
+          </div>
+
+          <div
+            id="settings-section-agent-skills"
+            className={`space-y-6 ${section === 'skills' ? '' : 'hidden'}`}
+            aria-hidden={section !== 'skills'}
           >
             <section>
               <SectionHeader icon="bolt" title="Skills" />
-              <AgentSkillsSettings />
-            </section>
-            <section>
-              <AgentMcpSettings
-                renderHeader={({ canAdd, openAddForm }) => (
-                  <SectionHeader
-                    icon="mcp"
-                    title="MCP 服务器"
-                    action={canAdd ? <SectionAddButton onClick={openAddForm} /> : undefined}
-                  />
-                )}
+              <AgentSkillsSettings
+                active={section === 'skills'}
+                refreshNonce={skillsRefreshNonce}
               />
             </section>
           </div>
@@ -611,6 +642,12 @@ function AgentSettingsPageSection({
               <SectionHeader icon="notifications" title="Agent 任务通知" />
               <div className="rounded-xl glass-panel p-4">
                 <AgentNotifySettings />
+              </div>
+            </section>
+            <section id="settings-section-agent-web-search">
+              <SectionHeader icon="search" title="联网搜索" />
+              <div className="rounded-xl glass-panel p-4">
+                <AgentWebSearchSettings />
               </div>
             </section>
           </div>
@@ -680,7 +717,7 @@ function SecuritySettingsPageSection({
 
 /**
  * 二级设置页面
- * 所有配置项均在当前页内完成，无二级弹窗；左侧导航切换右侧分页，各分区块常驻 DOM，切换不丢失编辑状态
+ * 左侧导航切换右侧分页，各分区块常驻 DOM，切换不丢失编辑状态；插件配置按需使用标准模态向导
  */
 export default function SettingsPage(): JSX.Element {
   const updateState = useUpdateState()
@@ -692,6 +729,8 @@ export default function SettingsPage(): JSX.Element {
   const clearPendingSettingsPage = useAppStore((s) => s.clearPendingSettingsPage)
   const [activePage, setActivePage] = useState<SettingsPageId>(pendingSettingsPage ?? 'general')
   const [agentSection, setAgentSection] = useState<AgentSettingsSection>('models')
+  const [pluginViewRequest, setPluginViewRequest] = useState<PluginViewRequest | null>(null)
+  const pluginViewRequestNonce = useRef(0)
   const agentScrollRef = useRef<HTMLDivElement>(null)
   const securityScrollRef = useRef<HTMLDivElement>(null)
   const scrollContainerRef = useRef<HTMLDivElement>(null)
@@ -702,12 +741,18 @@ export default function SettingsPage(): JSX.Element {
     setActivePage(pendingSettingsPage)
     const agentTarget = pendingSettingsAnchor ? AGENT_ANCHOR_SECTIONS[pendingSettingsAnchor] : undefined
     if (agentTarget) setAgentSection(agentTarget)
+    const pluginView = pendingSettingsAnchor ? AGENT_ANCHOR_PLUGIN_VIEWS[pendingSettingsAnchor] : undefined
+    if (pluginView) {
+      pluginViewRequestNonce.current += 1
+      setPluginViewRequest({ view: pluginView, nonce: pluginViewRequestNonce.current })
+    }
     if (pendingSettingsAnchor) {
       // 深链目标分区（如模型审批）：等待渲染完成后滚动到位；无锚点的普通
       // 分页深链不滚动，避免劫持到其他分区的视线。
+      const scrollTarget = AGENT_ANCHOR_TARGETS[pendingSettingsAnchor] ?? pendingSettingsAnchor
       const timer = window.setTimeout(() => {
         document
-          .getElementById(pendingSettingsAnchor)
+          .getElementById(scrollTarget)
           ?.scrollIntoView({ block: 'start', behavior: 'smooth' })
       }, 60)
       return () => window.clearTimeout(timer)
@@ -1080,6 +1125,7 @@ export default function SettingsPage(): JSX.Element {
           section={agentSection}
           onSectionChange={handleAgentSectionChange}
           scrollRef={agentScrollRef}
+          pluginViewRequest={pluginViewRequest}
         />
         <SecuritySettingsPageSection active={activePage === 'security'} scrollRef={securityScrollRef} />
         <div

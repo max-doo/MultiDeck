@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useAgentSessionStore } from '../../../store/agentSessionStore'
 import type { AgentIpcApi, AgentSkill } from '../../../types/agent'
 import { AppIcon } from '../../icons/AppIcon'
 import { Button, WORKBENCH_INPUT_CLASS } from '../../ui/FormControls'
+import { ToggleSwitch } from '../../ui/ToggleSwitch'
 
 function getAgentApi(): AgentIpcApi {
   return window.api as unknown as AgentIpcApi
@@ -20,9 +21,15 @@ const SOURCE_GROUP_ORDER: Array<{ source: AgentSkill['source']; label: string }>
 
 interface AgentSkillsSettingsProps {
   compact?: boolean
+  active?: boolean
+  refreshNonce?: number
 }
 
-export function AgentSkillsSettings({ compact = false }: AgentSkillsSettingsProps): JSX.Element {
+export function AgentSkillsSettings({
+  compact = false,
+  active = true,
+  refreshNonce = 0
+}: AgentSkillsSettingsProps): JSX.Element {
   const agentConfig = useAgentSessionStore((s) => s.agentConfig)
   const fetchConfig = useAgentSessionStore((s) => s.fetchConfig)
   const setSkillDirs = useAgentSessionStore((s) => s.setSkillDirs)
@@ -45,14 +52,14 @@ export function AgentSkillsSettings({ compact = false }: AgentSkillsSettingsProp
 
   // 全局管理视图：以 agentDir 为扫描上下文，只聚合用户/附加/随包三类来源，
   // 避免把宿主进程 cwd 的项目内 skill 混进全局管理列表。
-  const refetchGlobalSkills = async (agentDir: string): Promise<void> => {
+  const refetchGlobalSkills = useCallback(async (agentDir: string): Promise<void> => {
     try {
       const res = await getAgentApi().agentListSkills(agentDir)
       if (res.success && res.data) setGlobalSkills(res.data)
     } catch {
       // 列表加载失败时保持空态，目录与权限管理不受影响
     }
-  }
+  }, [])
 
   const agentDir = agentConfig?.agentDir
   useEffect(() => {
@@ -72,7 +79,14 @@ export function AgentSkillsSettings({ compact = false }: AgentSkillsSettingsProp
     return () => {
       cancelled = true
     }
-  }, [agentDir])
+  }, [agentDir, refreshNonce])
+
+  const wasActive = useRef(active)
+  useEffect(() => {
+    const becameActive = active && !wasActive.current
+    wasActive.current = active
+    if (becameActive && agentDir) void refetchGlobalSkills(agentDir)
+  }, [active, agentDir, refetchGlobalSkills])
 
   const handleToggleSkill = async (skill: AgentSkill, enabled: boolean): Promise<void> => {
     setSkillToggleBusy(skill.name)
@@ -255,17 +269,12 @@ export function AgentSkillsSettings({ compact = false }: AgentSkillsSettingsProp
                           {skill.filePath}
                         </div>
                       </div>
-                      <label className="relative inline-flex shrink-0 cursor-pointer items-center">
-                        <input
-                          type="checkbox"
-                          aria-label={`启用 ${skill.name}`}
-                          checked={skill.enabled}
-                          disabled={skillToggleBusy === skill.name}
-                          onChange={(e) => void handleToggleSkill(skill, e.target.checked)}
-                          className="peer sr-only"
-                        />
-                        <div className="h-5 w-9 rounded-full bg-surface-active transition-all after:absolute after:left-[2px] after:top-[2px] after:h-4 after:w-4 after:rounded-full after:border after:border-border-strong after:bg-on-fill after:transition-all after:content-[''] peer-checked:bg-primary-fill peer-checked:after:translate-x-full peer-checked:after:border-on-fill peer-disabled:opacity-50" />
-                      </label>
+                      <ToggleSwitch
+                        checked={skill.enabled}
+                        onChange={(enabled) => void handleToggleSkill(skill, enabled)}
+                        ariaLabel={`启用 ${skill.name}`}
+                        disabled={skillToggleBusy === skill.name}
+                      />
                     </div>
                   ))}
                 </div>

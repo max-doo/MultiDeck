@@ -98,12 +98,14 @@ interface WebTabViewProps {
   onFaviconChange: (tabId: string, favicon: string | null) => void
   /** 发声状态回流（标签条喇叭图标）；仅在状态翻转时触发 */
   onAudibleChange?: (tabId: string, audible: boolean) => void
+  /** 归属工作面显式指定（未传时按 paneId 前缀兜底推断） */
+  surface?: 'workbench' | 'free'
   /** webContentsId 就绪上报：面板层据此登记 browser 类型并建立链接路由映射 */
   onWebviewReady?: (tabId: string, webContentsId: number) => void
 }
 
 const WebTabView = forwardRef<WebTabViewHandle, WebTabViewProps>(
-  ({ paneId, tab, visible, onNavStateChange, onFaviconChange, onAudibleChange, onWebviewReady }, ref) => {
+  ({ paneId, tab, visible, surface, onNavStateChange, onFaviconChange, onAudibleChange, onWebviewReady }, ref) => {
     const binding = useWebTabStoreBinding(paneId)
     const webviewRef = useRef<Electron.WebviewTag>(null)
     const findBarApiRef = useRef<{ open: () => void; close: () => void } | null>(null)
@@ -148,6 +150,7 @@ const WebTabView = forwardRef<WebTabViewHandle, WebTabViewProps>(
     const {
       reportWebviewReady: reportBrowserUseReady,
       overlayActive,
+      overlayBlocking,
       overlayCursor,
       handleOverlayRelease,
       isControllingRef: overlayControllingRef
@@ -159,7 +162,9 @@ const WebTabView = forwardRef<WebTabViewHandle, WebTabViewProps>(
       isHibernated: false,
       unregisterWhenHibernated: false,
       kind: 'browser',
-      surface: paneId.startsWith('kb-browser-') ? 'workbench' : 'free',
+      surface:
+        surface ??
+        (paneId.startsWith('kb-browser-') || paneId.startsWith('kb-panel-') ? 'workbench' : 'free'),
       getUrl: getBrowserUseUrl,
       onNavigationIntent: handleBrowserUseNavigationIntent,
       onOverlayActive: handleBrowserUseOverlayActive
@@ -927,6 +932,7 @@ const WebTabView = forwardRef<WebTabViewHandle, WebTabViewProps>(
         {!htmlFullscreen && (
           <AgentControlOverlay
             active={overlayActive}
+            blocking={overlayBlocking}
             cursor={overlayCursor}
             onRelease={handleOverlayRelease}
           />
