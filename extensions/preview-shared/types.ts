@@ -12,10 +12,14 @@ export interface WorkerMeshPart {
 }
 
 export interface WorkerLayer {
+  /** 唯一图层键（同名子图层场景必填，避免渲染侧按 name 互相覆盖）。 */
+  id?: string
   name: string
   color: Vec3
   /** ACI 7 等随明暗背景自适应的图层。 */
   adaptive?: boolean
+  /** 文件内默认隐藏态（初始化时隐藏且不纳入默认取景包围盒）。 */
+  defaultHidden?: boolean
   segments?: Float32Array
   triangles?: Float32Array
   parts?: WorkerMeshPart[]
@@ -51,6 +55,8 @@ export interface WorkerLoadedMessage {
   bounds: [number, number, number, number, number, number] | null
   /** 可选拾取盒：每 6 个 float 为中心对象 AABB [minX,minY,minZ,maxX,maxY,maxZ]。 */
   picks?: Float32Array
+  /** 每个拾取盒对应的 layers[] 索引；0xFFFF 表示未归属或跨多图层。 */
+  pickLayers?: Uint16Array
   stats: WorkerStats
   warnings: string[]
   capabilities: WorkerCapabilities

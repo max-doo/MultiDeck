@@ -96,6 +96,10 @@ export class PreviewExtensionService {
   private catalogError: string | undefined
   private catalogUpdatedAt: number | null = null
   private lastCatalogAttemptAt = 0
+  private catalogRefreshPromise: Promise<void> | null = null
+  private catalogAbortController: AbortController | null = null
+  private catalogFetchSeq = 0
+  private disposed = false
   private initialized = false
 
   constructor(private readonly deps: PreviewExtensionServiceDeps) {
@@ -214,31 +218,52 @@ export class PreviewExtensionService {
   }
 
   private async ensureCatalogLoaded(force: boolean): Promise<void> {
+    if (this.disposed) return
     if (!force) {
       if (this.installer.getIndexCache()) return
-      if (this.now() - this.lastCatalogAttemptAt < 30_000) return
+      if (this.catalogRefreshPromise) return this.catalogRefreshPromise
+      if (this.lastCatalogAttemptAt > 0 && this.now() - this.lastCatalogAttemptAt < 30_000) return
+    } else {
+      this.catalogAbortController?.abort()
     }
+    const seq = ++this.catalogFetchSeq
+    const controller = new AbortController()
+    this.catalogAbortController = controller
     this.lastCatalogAttemptAt = this.now()
-    try {
-      await this.installer.fetchIndex()
-      this.catalogError = undefined
-      this.catalogUpdatedAt = this.now()
-      this.emit({
-        type: 'catalog-updated',
-        catalog: { updatedAt: this.catalogUpdatedAt, error: undefined }
-      })
-    } catch (error) {
-      this.catalogError = error instanceof Error ? error.message : String(error)
-      this.emit({
-        type: 'catalog-updated',
-        catalog: { updatedAt: this.catalogUpdatedAt, error: this.catalogError }
-      })
-    }
+    const task = (async (): Promise<void> => {
+      try {
+        await this.installer.fetchIndex(controller.signal)
+        if (this.disposed || seq !== this.catalogFetchSeq) return
+        this.catalogError = undefined
+        this.catalogUpdatedAt = this.now()
+        const { items, catalog } = await this.buildListResult()
+        this.emit({ type: 'catalog-updated', catalog, items })
+      } catch (error) {
+        if (this.disposed || seq !== this.catalogFetchSeq || controller.signal.aborted) return
+        this.catalogError = error instanceof Error ? error.message : String(error)
+        this.emit({
+          type: 'catalog-updated',
+          catalog: { updatedAt: this.catalogUpdatedAt, error: this.catalogError }
+        })
+      } finally {
+        if (seq === this.catalogFetchSeq) {
+          this.catalogRefreshPromise = null
+          this.catalogAbortController = null
+        }
+      }
+    })()
+    this.catalogRefreshPromise = task
+    return task
+  }
+
+  private scheduleBackgroundCatalogRefresh(): void {
+    void this.ensureCatalogLoaded(false).catch(() => undefined)
   }
 
   async list(): Promise<PreviewExtensionListResult> {
-    await this.ensureCatalogLoaded(false)
-    return this.buildListResult()
+    const result = await this.buildListResult()
+    this.scheduleBackgroundCatalogRefresh()
+    return result
   }
 
   async refreshCatalog(): Promise<PreviewExtensionListResult> {
@@ -539,6 +564,10 @@ export class PreviewExtensionService {
   }
 
   async dispose(): Promise<void> {
+    this.disposed = true
+    this.catalogAbortController?.abort()
+    this.catalogAbortController = null
+    this.catalogRefreshPromise = null
     for (const controller of this.installControllers.values()) controller.abort()
     this.installControllers.clear()
     await this.dwgConvert.killAll().catch(() => undefined)

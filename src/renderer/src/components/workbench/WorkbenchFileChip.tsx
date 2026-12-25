@@ -4,7 +4,7 @@ import { AppIcon } from '../icons/AppIcon'
 import FileTypeIcon from './FileTypeIcon'
 
 const BITMAP_EXTENSIONS = new Set([
-  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.avif', '.tiff', '.tif', '.ico'
+  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.avif', '.ico'
 ])
 
 export function FileChipIcon({

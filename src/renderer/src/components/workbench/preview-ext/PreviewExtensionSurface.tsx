@@ -109,6 +109,8 @@ export function PreviewExtensionSurface({
   const [wireframe, setWireframe] = useState(false)
   const [zoom, setZoom] = useState(1)
   const [checkerboard, setCheckerboard] = useState(true)
+  const [pageIndex, setPageIndex] = useState(0)
+  const [pageDimensions, setPageDimensions] = useState<{ width: number; height: number } | null>(null)
   const [thumbnailUrl, setThumbnailUrl] = useState<string | null>(null)
   const [thumbnailOnly, setThumbnailOnly] = useState(false)
   const [converter, setConverter] = useState<PreviewExtensionDwgConverterInfo | null>(null)
@@ -216,6 +218,8 @@ export function PreviewExtensionSurface({
       setDefaultHiddenLayers([])
       setZoom(1)
       setCheckerboard(true)
+      setPageIndex(0)
+      setPageDimensions(null)
       setThumbnailOnly(false)
       revokeThumbnail()
       if (timerRef.current) window.clearTimeout(timerRef.current)
@@ -313,6 +317,10 @@ export function PreviewExtensionSurface({
         if (event.zoom !== undefined) setZoom(event.zoom)
         if (event.checkerboard !== undefined) setCheckerboard(event.checkerboard)
         if (event.runtimeWarning !== undefined) setRuntimeWarning(event.runtimeWarning)
+        if (event.pageIndex !== undefined) setPageIndex(event.pageIndex)
+        if (event.width !== undefined && event.height !== undefined) {
+          setPageDimensions({ width: event.width, height: event.height })
+        }
         break
       case 'error': {
         if (timerRef.current) window.clearTimeout(timerRef.current)
@@ -560,13 +568,17 @@ export function PreviewExtensionSurface({
     new Set([...warnings, ...(runtimeWarning ? [runtimeWarning] : [])])
   )
   const layersModified = !isSameStringSet(hiddenLayers, defaultHiddenLayers)
+  const activeWidth = pageDimensions?.width ?? stats?.width
+  const activeHeight = pageDimensions?.height ?? stats?.height
+  const pageCount = stats?.pageCount ?? 0
   const canvasStatsLabel =
-    isCanvas2d && stats?.width && stats?.height
+    isCanvas2d && activeWidth && activeHeight
       ? [
-          `${stats.width} × ${stats.height}`,
-          stats.colorMode
+          `${activeWidth} × ${activeHeight}`,
+          stats?.colorMode
             ? `${stats.colorMode}${stats.bitsPerChannel ? ` ${stats.bitsPerChannel}位` : ''}`
-            : null
+            : null,
+          pageCount > 1 ? `${pageCount} 页` : null
         ]
           .filter(Boolean)
           .join(' · ')
@@ -619,6 +631,32 @@ export function PreviewExtensionSurface({
           <>
             {isCanvas2d && phase === 'ready' && !thumbnailOnly && (
               <>
+                {pageCount > 1 && (
+                  <>
+                    <button
+                      type="button"
+                      className={toolbarButtonClass}
+                      title="上一页"
+                      disabled={pageIndex <= 0}
+                      onClick={() => sendCommand('page-prev')}
+                    >
+                      <AppIcon name="chevron_left" size={15} />
+                    </button>
+                    <span className="min-w-[44px] text-center text-caption tabular-nums text-fg-muted">
+                      {`${pageIndex + 1} / ${pageCount}`}
+                    </span>
+                    <button
+                      type="button"
+                      className={toolbarButtonClass}
+                      title="下一页"
+                      disabled={pageIndex >= pageCount - 1}
+                      onClick={() => sendCommand('page-next')}
+                    >
+                      <AppIcon name="chevron_right" size={15} />
+                    </button>
+                    <div className="mx-1 h-4 w-px bg-border-subtle" />
+                  </>
+                )}
                 <PreviewZoomControls
                   zoom={zoom}
                   minZoom={CANVAS_ZOOM_MIN}
@@ -711,7 +749,7 @@ export function PreviewExtensionSurface({
                       className="fixed z-popover max-h-72 w-60 overflow-auto rounded-lg border border-border-subtle bg-surface-elevated p-1 shadow-lg"
                       style={{ top: layerMenuPosition.top, right: layerMenuPosition.right }}
                     >
-                      {isCanvas2d && layersModified && (
+                      {layersModified && (
                         <button
                           type="button"
                           onClick={() => applyHiddenLayers(defaultHiddenLayers)}

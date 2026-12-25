@@ -37,7 +37,8 @@ const INITIAL_STATE: PreviewExtensionStoreState = {
 let state: PreviewExtensionStoreState = INITIAL_STATE
 const listeners = new Set<() => void>()
 let subscribed = false
-let pendingLoad: Promise<void> | null = null
+let pendingLoad: { refresh: boolean; promise: Promise<void> } | null = null
+let loadSeq = 0
 
 function setState(patch: Partial<PreviewExtensionStoreState>): void {
   state = { ...state, ...patch }
@@ -89,7 +90,10 @@ function handleEvent(event: PreviewExtensionEvent): void {
       break
     }
     case 'catalog-updated':
-      setState({ catalog: event.catalog })
+      setState({
+        catalog: event.catalog,
+        ...(event.items ? { items: event.items, loaded: true } : {})
+      })
       break
     case 'close-preview':
       break
@@ -104,29 +108,33 @@ function ensureSubscribed(): void {
 
 export async function loadPreviewExtensions(refresh: boolean): Promise<void> {
   ensureSubscribed()
-  if (pendingLoad) return pendingLoad
+  if (pendingLoad && (!refresh || pendingLoad.refresh)) return pendingLoad.promise
+  const seq = ++loadSeq
   setState({ loading: true })
-  pendingLoad = (async () => {
+  const promise = (async () => {
     try {
       const response = refresh
         ? await window.api.previewExt.refreshCatalog()
         : await window.api.previewExt.list()
+      if (seq !== loadSeq) return
       if (response.success && response.data) {
         applyListResult(response.data, false)
       } else {
         setState({ loaded: true, loading: false, catalog: { ...state.catalog, error: response.error ?? '读取扩展列表失败' } })
       }
     } catch (error) {
+      if (seq !== loadSeq) return
       setState({
         loaded: true,
         loading: false,
         catalog: { ...state.catalog, error: error instanceof Error ? error.message : String(error) }
       })
     } finally {
-      pendingLoad = null
+      if (seq === loadSeq) pendingLoad = null
     }
   })()
-  return pendingLoad
+  pendingLoad = { refresh, promise }
+  return promise
 }
 
 export async function installPreviewExtension(id: PreviewExtensionId): Promise<void> {

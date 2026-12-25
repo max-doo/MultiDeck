@@ -20,10 +20,12 @@ import {
 } from './previewExtensionInstaller'
 import { PreviewExtensionService } from './previewExtensionService'
 import { authorizeWorkspaceRoot } from '../workbenchService'
-import type {
-  PreviewExtensionEvent,
-  PreviewExtensionIndex,
-  PreviewExtensionInstallState
+import {
+  PREVIEW_EXTENSION_INDEX_FILE,
+  PREVIEW_EXTENSION_SIGNATURE_FILE,
+  type PreviewExtensionEvent,
+  type PreviewExtensionIndex,
+  type PreviewExtensionInstallState
 } from '../../../shared/types/previewExtension'
 
 vi.mock('electron', () => ({
@@ -99,7 +101,12 @@ async function makePackageZip(options: PackageOptions = {}): Promise<Buffer> {
     version: options.manifestVersion ?? version,
     minAppVersion: '1.0.0',
     bridgeVersion: 1,
-    displayName: id === 'preview-psd' ? 'Photoshop PSD 预览' : 'DXF 预览',
+    displayName:
+      id === 'preview-psd'
+        ? 'Photoshop PSD 预览'
+        : id === 'preview-tiff'
+          ? 'TIFF 图像预览'
+          : 'DXF 预览',
     extensions: options.extensions ?? ['.dxf'],
     downloadSizeBytes: 1024,
     fileSizeLimitBytes: 8 * 1024 * 1024,
@@ -396,10 +403,13 @@ describe('PreviewExtensionService', () => {
     const { service, installRoot, events, getState } = await createService(fixture)
 
     const before = await service.list()
-    expect(before.items).toHaveLength(5)
+    expect(before.items).toHaveLength(6)
     expect(before.items.every((item) => item.status === 'not_installed')).toBe(true)
     expect(before.catalog.error).toBeUndefined()
-    expect(before.items.find((item) => item.id === 'preview-dxf')?.downloadSizeBytes).toBe(fixture.zipBytes.byteLength)
+
+    const refreshed = await service.refreshCatalog()
+    expect(refreshed.catalog.error).toBeUndefined()
+    expect(refreshed.items.find((item) => item.id === 'preview-dxf')?.downloadSizeBytes).toBe(fixture.zipBytes.byteLength)
 
     const installed = await service.install('preview-dxf')
     expect(installed.version).toBe('1.0.0')
@@ -480,5 +490,244 @@ describe('PreviewExtensionService', () => {
     await service.uninstall('preview-psd')
     expect(getState()['preview-psd']).toBeUndefined()
     expect(await readdir(join(installRoot, 'preview-psd')).catch(() => [])).toEqual([])
+  })
+
+  it('preview-tiff 支持安装、读取 .tif/.tiff 字节、拒绝不匹配后缀并可卸载', async () => {
+    const fixture = await makeIndexFixture({
+      id: 'preview-tiff',
+      version: '1.0.0',
+      extensions: ['.tif', '.tiff'],
+      twoD: true,
+      threeD: false
+    })
+    const { service, installRoot, getState } = await createService(fixture)
+    const workspaceRoot = await makeTempDir()
+    authorizeWorkspaceRoot(workspaceRoot)
+    const tifBytes = Buffer.from([0x49, 0x49, 0x2a, 0x00, 0x08, 0x00, 0x00, 0x00])
+    const tiffBytes = Buffer.from([0x4d, 0x4d, 0x00, 0x2a, 0x00, 0x00, 0x00, 0x08])
+    await writeFile(join(workspaceRoot, 'scan.tif'), tifBytes)
+    await writeFile(join(workspaceRoot, 'photo.tiff'), tiffBytes)
+    await writeFile(join(workspaceRoot, 'wrong.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+
+    await service.install('preview-tiff')
+    expect(getState()['preview-tiff']).toMatchObject({ installedVersion: '1.0.0', enabled: true, bridgeVersion: 1 })
+
+    const preparedTif = await service.prepareFile({
+      workspaceRoot,
+      relativePath: 'scan.tif',
+      extensionId: 'preview-tiff'
+    })
+    expect(preparedTif.needsConverter).toBeFalsy()
+    if (!preparedTif.needsConverter) {
+      expect(Buffer.from(preparedTif.bytes)).toEqual(tifBytes)
+    }
+
+    const preparedTiff = await service.prepareFile({
+      workspaceRoot,
+      relativePath: 'photo.tiff',
+      extensionId: 'preview-tiff'
+    })
+    expect(preparedTiff.needsConverter).toBeFalsy()
+    if (!preparedTiff.needsConverter) {
+      expect(Buffer.from(preparedTiff.bytes)).toEqual(tiffBytes)
+    }
+
+    await expect(
+      service.prepareFile({
+        workspaceRoot,
+        relativePath: 'wrong.png',
+        extensionId: 'preview-tiff'
+      })
+    ).rejects.toThrow('不匹配')
+
+    await service.uninstall('preview-tiff')
+    expect(getState()['preview-tiff']).toBeUndefined()
+    expect(await readdir(join(installRoot, 'preview-tiff')).catch(() => [])).toEqual([])
+  })
+
+  it('慢网/挂起网络不阻塞 list() 且 dispose() 可中止挂起请求', async () => {
+    const installRoot = await makeTempDir()
+    const cacheRoot = await makeTempDir()
+    let aborted = false
+    let fetchCalls = 0
+    const service = new PreviewExtensionService({
+      installRoot,
+      cacheRoot,
+      getBuildConfig: () => makeBuildConfig(),
+      readState: () => ({}),
+      writeState: () => undefined,
+      appVersion: '1.0.0',
+      platform: 'win32-x64',
+      fetchImpl: (async (_input, init) => {
+        fetchCalls += 1
+        return await new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            aborted = true
+            reject(new Error('aborted'))
+          })
+        })
+      }) as typeof fetch,
+      emit: () => undefined
+    })
+    await service.init()
+
+    const startedAt = Date.now()
+    const result = await service.list()
+    expect(Date.now() - startedAt).toBeLessThan(1000)
+    expect(result.items).toHaveLength(6)
+    expect(fetchCalls).toBe(1)
+
+    await service.dispose()
+    expect(aborted).toBe(true)
+  })
+
+  it('后台刷新完成后经 catalog-updated 推送最新 items 与更新状态', async () => {
+    const v1 = await makeIndexFixture({ version: '1.0.0' })
+    const v2 = await makeIndexFixture({ version: '1.0.1' })
+    const installRoot = await makeTempDir()
+    const cacheRoot = await makeTempDir()
+    let state: PreviewExtensionInstallState = {}
+    let releaseCatalogFetch!: () => void
+    let indexFetchCount = 0
+
+    const service = new PreviewExtensionService({
+      installRoot,
+      cacheRoot,
+      getBuildConfig: () => makeBuildConfig(),
+      readState: () => state,
+      writeState: (next) => {
+        state = next
+      },
+      appVersion: '1.0.0',
+      platform: 'win32-x64',
+      fetchImpl: createFetch(v1),
+      emit: () => undefined
+    })
+    await service.init()
+    await service.install('preview-dxf')
+
+    // 模拟冷启动新服务：本地已安装 1.0.0，内存无索引缓存
+    const coldEvents: PreviewExtensionEvent[] = []
+    const coldService = new PreviewExtensionService({
+      installRoot,
+      cacheRoot,
+      getBuildConfig: () => makeBuildConfig(),
+      readState: () => state,
+      writeState: (next) => {
+        state = next
+      },
+      appVersion: '1.0.0',
+      platform: 'win32-x64',
+      fetchImpl: (async (input, init) => {
+        const url = String(input)
+        if (url.includes(PREVIEW_EXTENSION_SIGNATURE_FILE)) {
+          return new Response(v2.signature, { status: 200 })
+        }
+        if (url.includes(PREVIEW_EXTENSION_INDEX_FILE)) {
+          indexFetchCount += 1
+          await new Promise<void>((resolve, reject) => {
+            releaseCatalogFetch = resolve
+            init?.signal?.addEventListener('abort', () => reject(new Error('aborted')))
+          })
+          return new Response(new Uint8Array(v2.raw), { status: 200 })
+        }
+        return new Response('Not Found', { status: 404 })
+      }) as typeof fetch,
+      emit: (event) => coldEvents.push(event)
+    })
+    await coldService.init()
+
+    const immediate = await coldService.list()
+    expect(immediate.items.find((item) => item.id === 'preview-dxf')).toMatchObject({
+      status: 'installed',
+      enabled: true,
+      installedVersion: '1.0.0',
+      availableVersion: null
+    })
+    expect(indexFetchCount).toBe(1)
+
+    // 重复调用 list() 走单飞，不重复发请求
+    await coldService.list()
+    expect(indexFetchCount).toBe(1)
+
+    releaseCatalogFetch()
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    const catalogEvent = coldEvents.find((event) => event.type === 'catalog-updated')
+    expect(catalogEvent?.type).toBe('catalog-updated')
+    if (catalogEvent?.type === 'catalog-updated') {
+      expect(catalogEvent.catalog.updatedAt).not.toBeNull()
+      expect(catalogEvent.catalog.error).toBeUndefined()
+      expect(catalogEvent.items?.find((item) => item.id === 'preview-dxf')).toMatchObject({
+        status: 'needs_update',
+        installedVersion: '1.0.0',
+        availableVersion: '1.0.1'
+      })
+      expect(catalogEvent.items?.find((item) => item.id === 'preview-3dm')?.downloadSizeBytes).toBe(
+        v2.index.packages['win32-x64']?.find((entry) => entry.id === 'preview-3dm')?.sizeBytes ?? null
+      )
+    }
+
+    // 缓存命中后不再重复拉取
+    await coldService.list()
+    expect(indexFetchCount).toBe(1)
+    await coldService.dispose()
+    await service.dispose()
+  })
+
+  it('离线失败不阻塞 list()、30s 内退避不重发，显式 refreshCatalog() 可立即重试并覆盖', async () => {
+    const fixture = await makeIndexFixture()
+    const installRoot = await makeTempDir()
+    const cacheRoot = await makeTempDir()
+    const events: PreviewExtensionEvent[] = []
+    let now = 1_000_000
+    let online = false
+    let fetchCalls = 0
+    const service = new PreviewExtensionService({
+      installRoot,
+      cacheRoot,
+      getBuildConfig: () => makeBuildConfig(),
+      readState: () => ({}),
+      writeState: () => undefined,
+      appVersion: '1.0.0',
+      platform: 'win32-x64',
+      now: () => now,
+      fetchImpl: (async (input) => {
+        const url = String(input)
+        if (!url.includes(PREVIEW_EXTENSION_SIGNATURE_FILE) && url.includes(PREVIEW_EXTENSION_INDEX_FILE)) {
+          fetchCalls += 1
+          if (!online) return new Response('Offline', { status: 404 })
+        }
+        if (!online) return new Response('Offline', { status: 404 })
+        return createFetch(fixture)(input)
+      }) as typeof fetch,
+      emit: (event) => events.push(event)
+    })
+    await service.init()
+
+    const first = await service.list()
+    expect(first.items).toHaveLength(6)
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    const errEvent = events.find((event) => event.type === 'catalog-updated')
+    expect(errEvent?.type).toBe('catalog-updated')
+    if (errEvent?.type === 'catalog-updated') {
+      expect(errEvent.catalog.error).toBeTruthy()
+    }
+    const callsAfterFirstFailure = fetchCalls
+    expect(callsAfterFirstFailure).toBeGreaterThanOrEqual(1)
+
+    // 30s 内再次 list() 遵守退避，不重发请求
+    now += 10_000
+    await service.list()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(fetchCalls).toBe(callsAfterFirstFailure)
+
+    // 显式 refreshCatalog() 绕过退避并立即刷新成功
+    online = true
+    const refreshed = await service.refreshCatalog()
+    expect(fetchCalls).toBe(callsAfterFirstFailure + 1)
+    expect(refreshed.catalog.error).toBeUndefined()
+    expect(refreshed.catalog.updatedAt).toBe(now)
+    expect(refreshed.items.find((item) => item.id === 'preview-dxf')?.downloadSizeBytes).toBe(fixture.zipBytes.byteLength)
+    await service.dispose()
   })
 })

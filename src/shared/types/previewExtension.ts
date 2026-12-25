@@ -10,7 +10,8 @@ export const PREVIEW_EXTENSION_IDS = [
   'preview-dwg',
   'preview-3dm',
   'preview-skp',
-  'preview-psd'
+  'preview-psd',
+  'preview-tiff'
 ] as const
 
 export type PreviewExtensionId = (typeof PREVIEW_EXTENSION_IDS)[number]
@@ -162,6 +163,15 @@ export const PREVIEW_EXTENSION_BUILTINS: readonly PreviewExtensionBuiltinMeta[] 
     fileSizeLimitBytes: 128 * 1024 * 1024,
     twoD: true,
     threeD: false
+  },
+  {
+    id: 'preview-tiff',
+    displayName: 'TIFF 图像预览',
+    description: '高清浏览 TIFF 位图与多页扫描件，支持缩放平移与透明背景',
+    extensions: ['.tif', '.tiff'],
+    fileSizeLimitBytes: 128 * 1024 * 1024,
+    twoD: true,
+    threeD: false
   }
 ]
 
@@ -171,7 +181,9 @@ export const PREVIEW_EXTENSION_BY_FILE_EXT: Readonly<Record<string, PreviewExten
   '.3dm': 'preview-3dm',
   '.skp': 'preview-skp',
   '.psd': 'preview-psd',
-  '.psb': 'preview-psd'
+  '.psb': 'preview-psd',
+  '.tif': 'preview-tiff',
+  '.tiff': 'preview-tiff'
 }
 
 export function isPreviewExtensionId(value: unknown): value is PreviewExtensionId {
@@ -279,7 +291,11 @@ export type PreviewExtensionEvent =
       item?: PreviewExtensionView
     }
   | { type: 'close-preview'; id: PreviewExtensionId }
-  | { type: 'catalog-updated'; catalog: PreviewExtensionCatalogState }
+  | {
+      type: 'catalog-updated'
+      catalog: PreviewExtensionCatalogState
+      items?: PreviewExtensionView[]
+    }
 
 export interface PreviewExtensionDwgConverterInfo {
   downloadSizeBytes: number
@@ -339,6 +355,8 @@ export type PreviewViewCommand =
   | 'zoom-out'
   | 'zoom-100'
   | 'toggle-checkerboard'
+  | 'page-prev'
+  | 'page-next'
 
 export type PreviewHostMessage =
   | PreviewLoadMessage
@@ -369,6 +387,7 @@ export interface PreviewGuestStats {
   colorMode?: string
   bitsPerChannel?: number
   layerCount?: number
+  pageCount?: number
 }
 
 export interface PreviewGuestCapabilities {
@@ -402,6 +421,9 @@ export type PreviewExtensionGuestEvent =
       checkerboard?: boolean
       composited?: boolean
       runtimeWarning?: string | null
+      pageIndex?: number
+      width?: number
+      height?: number
     }
 
 const GUEST_EVENT_TYPES = new Set([
@@ -473,6 +495,18 @@ export function parsePreviewGuestEvent(
         : typeof value.runtimeWarning === 'string'
           ? value.runtimeWarning.slice(0, 300)
           : undefined
+    const pageIndex =
+      typeof value.pageIndex === 'number' && Number.isFinite(value.pageIndex) && value.pageIndex >= 0
+        ? Math.min(9_999, Math.floor(value.pageIndex))
+        : undefined
+    const width =
+      typeof value.width === 'number' && Number.isFinite(value.width) && value.width > 0
+        ? Math.min(1_000_000, Math.floor(value.width))
+        : undefined
+    const height =
+      typeof value.height === 'number' && Number.isFinite(value.height) && value.height > 0
+        ? Math.min(1_000_000, Math.floor(value.height))
+        : undefined
     return {
       type: 'view-state',
       loadToken: expectedToken,
@@ -481,7 +515,10 @@ export function parsePreviewGuestEvent(
       ...(zoom === undefined ? {} : { zoom }),
       ...(checkerboard === undefined ? {} : { checkerboard }),
       ...(composited === undefined ? {} : { composited }),
-      ...(runtimeWarning === undefined ? {} : { runtimeWarning })
+      ...(runtimeWarning === undefined ? {} : { runtimeWarning }),
+      ...(pageIndex === undefined ? {} : { pageIndex }),
+      ...(width === undefined ? {} : { width }),
+      ...(height === undefined ? {} : { height })
     }
   }
   if (type === 'loaded') {
@@ -539,6 +576,12 @@ export function parsePreviewGuestEvent(
       rawStats.layerCount >= 0
         ? Math.floor(rawStats.layerCount)
         : undefined
+    const pageCount =
+      typeof rawStats.pageCount === 'number' &&
+      Number.isFinite(rawStats.pageCount) &&
+      rawStats.pageCount > 0
+        ? Math.min(10_000, Math.floor(rawStats.pageCount))
+        : undefined
     const stats: PreviewGuestStats = {
       entities: numberOrZero(rawStats.entities),
       triangles: numberOrZero(rawStats.triangles),
@@ -549,7 +592,8 @@ export function parsePreviewGuestEvent(
       ...(height === undefined ? {} : { height }),
       ...(colorMode === undefined ? {} : { colorMode }),
       ...(bitsPerChannel === undefined ? {} : { bitsPerChannel }),
-      ...(layerCount === undefined ? {} : { layerCount })
+      ...(layerCount === undefined ? {} : { layerCount }),
+      ...(pageCount === undefined ? {} : { pageCount })
     }
     const caps = (value.capabilities ?? {}) as Record<string, unknown>
     return {

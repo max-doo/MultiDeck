@@ -63,6 +63,7 @@ import rhinoIcon from '../../assets/file-icons/3dm.svg'
 import skpIcon from '../../assets/file-icons/skp.svg'
 import aiIcon from '../../assets/file-icons/ai.svg'
 import psdIcon from '../../assets/file-icons/psd.svg'
+import tiffIcon from '../../assets/file-icons/tiff.svg'
 
 const EXT_TO_ICON: Record<string, string> = {
   '.ts': tsIcon,
@@ -182,7 +183,9 @@ const EXT_TO_ICON: Record<string, string> = {
   '.skp': skpIcon,
   '.ai': aiIcon,
   '.psd': psdIcon,
-  '.psb': psdIcon
+  '.psb': psdIcon,
+  '.tif': tiffIcon,
+  '.tiff': tiffIcon
 }
 
 function resolveIcon(node: WorkbenchFileNode): string | undefined {

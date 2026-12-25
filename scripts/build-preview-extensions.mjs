@@ -1,5 +1,5 @@
 /**
- * 构建内置文件预览扩展（preview-dxf / preview-dwg / preview-3dm / preview-skp）：
+ * 构建内置文件预览扩展（preview-dxf / preview-dwg / preview-3dm / preview-skp / preview-psd / preview-tiff）：
  * - esbuild 打包单文件 IIFE renderer.js 与 classic parser.worker.js；
  * - 生成 extension.json（资源白名单按实际文件大小计算）；
  * - 输出可直接发布的分发目录与 zip（dist/preview-extensions/），以及 build-report.json。
@@ -19,13 +19,14 @@ const appVersion = packageJson.version
 const outRoot = join(repoRoot, 'dist', 'preview-extensions')
 const zipDir = join(outRoot, 'zips')
 
-const EXTENSION_VERSION = '1.0.9'
+const EXTENSION_VERSION = '1.0.0'
 // 固定 zip 条目时间戳：相同源码/依赖重复构建得到一致的 zip 字节与 SHA-256，便于签名索引稳定复用。
 const FIXED_ZIP_DATE = new Date(Date.UTC(2026, 0, 1, 0, 0, 0))
 
 const EXTENSIONS = [
   {
     id: 'preview-dxf',
+    version: '1.0.0',
     displayName: 'DXF 图纸预览',
     extensions: ['.dxf'],
     fileSizeLimitBytes: 8 * 1024 * 1024,
@@ -34,6 +35,7 @@ const EXTENSIONS = [
   },
   {
     id: 'preview-dwg',
+    version: '1.0.0',
     displayName: 'DWG 图纸预览',
     extensions: ['.dwg'],
     fileSizeLimitBytes: 20 * 1024 * 1024,
@@ -42,6 +44,7 @@ const EXTENSIONS = [
   },
   {
     id: 'preview-3dm',
+    version: '1.0.0',
     displayName: 'Rhino 3DM 预览',
     extensions: ['.3dm'],
     // NURBS 曲面/曲线的 3DM 体积远大于等价网格模型（65MB 级仅约 5 万三角面）；
@@ -58,6 +61,7 @@ const EXTENSIONS = [
   },
   {
     id: 'preview-skp',
+    version: '1.0.0',
     displayName: 'SketchUp SKP 预览',
     extensions: ['.skp'],
     fileSizeLimitBytes: 25 * 1024 * 1024,
@@ -69,6 +73,15 @@ const EXTENSIONS = [
     version: '1.0.0',
     displayName: 'Photoshop PSD 预览',
     extensions: ['.psd', '.psb'],
+    fileSizeLimitBytes: 128 * 1024 * 1024,
+    twoD: true,
+    threeD: false
+  },
+  {
+    id: 'preview-tiff',
+    version: '1.0.0',
+    displayName: 'TIFF 图像预览',
+    extensions: ['.tif', '.tiff'],
     fileSizeLimitBytes: 128 * 1024 * 1024,
     twoD: true,
     threeD: false

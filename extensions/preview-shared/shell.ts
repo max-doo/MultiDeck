@@ -1,12 +1,19 @@
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
+import {
+  easeOutCubic,
+  orbitCameraAroundPivot,
+  selectBestPickBox,
+  zoomCameraAroundPivot,
+  type CameraVec3
+} from '../../src/shared/utils/previewExtCamera'
 import type {
-  WorkerCapabilities,
   WorkerLayer,
   WorkerLoadedMessage,
   WorkerOutboundMessage,
   WorkerStats,
-  WorkerText
+  WorkerText,
+  WorkerCapabilities
 } from './types'
 
 interface LoadMessage {
@@ -57,6 +64,19 @@ const TEXT_CANVAS_FONT = '48px sans-serif'
 // 一团黑或直接隐身，并让受光后的明暗层次可见。
 const ADAPTIVE_LINE_COLOR: Record<'light' | 'dark', number> = { light: 0x111111, dark: 0xffffff }
 const ADAPTIVE_MESH_COLOR: Record<'light' | 'dark', number> = { light: 0xb8c2cf, dark: 0xcfd6e0 }
+const DAMPING_FACTOR = 0.08
+const CLICK_DRAG_THRESHOLD_PX = 4
+const MAX_CLIP_RATIO = 100_000
+const MAX_RAYCAST_TRIANGLES = 400_000
+
+interface CameraAnimation {
+  startMs: number
+  durationMs: number
+  fromPos: THREE.Vector3
+  toPos: THREE.Vector3
+  fromTarget: THREE.Vector3
+  toTarget: THREE.Vector3
+}
 
 export function startPreviewShell(options: PreviewShellOptions): void {
   const bridge = window.__previewBridge
@@ -67,6 +87,7 @@ export function startPreviewShell(options: PreviewShellOptions): void {
   canvas.style.width = '100%'
   canvas.style.height = '100%'
   canvas.style.display = 'block'
+  canvas.dataset.selected = '0'
   container.appendChild(canvas)
 
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false })
@@ -86,6 +107,8 @@ export function startPreviewShell(options: PreviewShellOptions): void {
   let perspectiveCamera = new THREE.PerspectiveCamera(45, 1, 0.01, 1000)
   let orthoCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, -100000, 100000)
   const hiddenLayers = new Set<string>()
+  let layerKeys: string[] = []
+
   interface LayerRenderEntry {
     group: THREE.Group
     meshMaterials: THREE.MeshStandardMaterial[]
@@ -94,10 +117,16 @@ export function startPreviewShell(options: PreviewShellOptions): void {
     adaptiveLine?: boolean
   }
   const layerGroups = new Map<string, LayerRenderEntry>()
+  const pickableMeshes: Array<{ mesh: THREE.Mesh; layerKey: string }> = []
   const textGroup = new THREE.Group()
   const textMaterials: THREE.SpriteMaterial[] = []
   let textLayerNames = new Set<string>()
   let rafId = 0
+  let isUpdatingControls = false
+  let activeAnim: CameraAnimation | null = null
+  let pivotOrbitVelYaw = 0
+  let pivotOrbitVelPitch = 0
+  let pivotOrbitingActive = false
 
   scene.add(textGroup)
   // 光源只创建一次；每次加载模型只更新相对模型中心/半径的位置，避免多次打开后灯光叠加。
@@ -106,9 +135,10 @@ export function startPreviewShell(options: PreviewShellOptions): void {
   const fillLight = new THREE.DirectionalLight(0xdbe6ff, 0.7)
   scene.add(hemisphereLight, keyLight, keyLight.target, fillLight, fillLight.target)
 
-  // 拾取与选择：单击对象把旋转/缩放中心切到该对象包围盒中心，双击聚焦；
-  // 未选中时滚轮朝光标位置缩放（Blender Zoom to Mouse / Rhino 滚轮手感）。
+  // 拾取与选择：单击只高亮对象（零画面跳动）；拖拽/滚轮时围绕选中对象做 Z-up 刚体轨道旋转与等比缩放；
+  // 双击或 F 键平滑聚焦选中对象；Esc 或单击空白取消选中（零画面跳动）。
   let pickBoxes: Float32Array | null = null
+  let pickLayers: Uint16Array | null = null
   let selectedBox: THREE.Box3 | null = null
   const selectionOutline = new THREE.LineSegments(
     new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1)),
@@ -119,7 +149,6 @@ export function startPreviewShell(options: PreviewShellOptions): void {
   scene.add(selectionOutline)
   const pickRaycaster = new THREE.Raycaster()
   const pickNdc = new THREE.Vector2()
-  const pickHit = new THREE.Vector3()
 
   function sendEvent(payload: Record<string, unknown>): void {
     bridge?.sendToHost({ ...payload, loadToken: currentToken })
@@ -129,16 +158,131 @@ export function startPreviewShell(options: PreviewShellOptions): void {
     return mode === '2d' ? orthoCamera : perspectiveCamera
   }
 
+  function isoDirection(): THREE.Vector3 {
+    return new THREE.Vector3(1, -1, 0.8).normalize()
+  }
+
+  function fitDistance(): number {
+    const fov = THREE.MathUtils.degToRad(perspectiveCamera.fov)
+    return (radius / Math.sin(fov / 2)) * 1.1
+  }
+
+  function syncCameraClipPlanes(): void {
+    if (mode !== '3d') return
+    const pivot = selectedBox ? selectedBox.getCenter(new THREE.Vector3()) : center
+    const dist = Math.max(perspectiveCamera.position.distanceTo(pivot), radius * 0.001, 1e-4)
+    const nextNear = Math.max(Math.min(radius / 500, dist / 200), 1e-4)
+    const nextFar = Math.min(nextNear * MAX_CLIP_RATIO, Math.max(radius * 50, dist + radius * 10))
+    const nearChanged = Math.abs(nextNear - perspectiveCamera.near) / Math.max(perspectiveCamera.near, 1e-6) > 0.01
+    const farChanged = Math.abs(nextFar - perspectiveCamera.far) / Math.max(perspectiveCamera.far, 1e-6) > 0.01
+    if (nearChanged || farChanged) {
+      perspectiveCamera.near = nextNear
+      perspectiveCamera.far = nextFar
+      perspectiveCamera.updateProjectionMatrix()
+    }
+  }
+
+  function cancelCameraMotion(): void {
+    activeAnim = null
+    pivotOrbitVelYaw = 0
+    pivotOrbitVelPitch = 0
+  }
+
+  function applyCameraPose3d(pos: CameraVec3, target: CameraVec3): void {
+    if (!controls) return
+    perspectiveCamera.up.set(0, 0, 1)
+    perspectiveCamera.position.set(pos[0], pos[1], pos[2])
+    controls.target.set(target[0], target[1], target[2])
+    perspectiveCamera.lookAt(controls.target)
+    syncCameraClipPlanes()
+    isUpdatingControls = true
+    try {
+      controls.update()
+    } finally {
+      isUpdatingControls = false
+    }
+  }
+
+  function startCameraAnimation(toPos: THREE.Vector3, toTarget: THREE.Vector3, durationMs: number): void {
+    if (mode !== '3d' || !controls) return
+    cancelCameraMotion()
+    activeAnim = {
+      startMs: performance.now(),
+      durationMs,
+      fromPos: perspectiveCamera.position.clone(),
+      toPos: toPos.clone(),
+      fromTarget: controls.target.clone(),
+      toTarget: toTarget.clone()
+    }
+    requestRender()
+  }
+
+  function renderTick(now: number): void {
+    rafId = 0
+    let keepRunning = false
+
+    if (mode === '3d' && controls) {
+      if (activeAnim) {
+        const elapsed = now - activeAnim.startMs
+        const t = activeAnim.durationMs > 0 ? Math.min(1, elapsed / activeAnim.durationMs) : 1
+        const k = easeOutCubic(t)
+        const nextPos = activeAnim.fromPos.clone().lerp(activeAnim.toPos, k)
+        const nextTarget = activeAnim.fromTarget.clone().lerp(activeAnim.toTarget, k)
+        applyCameraPose3d(
+          [nextPos.x, nextPos.y, nextPos.z],
+          [nextTarget.x, nextTarget.y, nextTarget.z]
+        )
+        if (t >= 1) {
+          activeAnim = null
+        } else {
+          keepRunning = true
+        }
+      } else if (
+        !pivotOrbitingActive &&
+        selectedBox &&
+        (Math.abs(pivotOrbitVelYaw) > 1e-5 || Math.abs(pivotOrbitVelPitch) > 1e-5)
+      ) {
+        const stepYaw = pivotOrbitVelYaw * DAMPING_FACTOR
+        const stepPitch = pivotOrbitVelPitch * DAMPING_FACTOR
+        pivotOrbitVelYaw *= 1 - DAMPING_FACTOR
+        pivotOrbitVelPitch *= 1 - DAMPING_FACTOR
+        const pivotVec = selectedBox.getCenter(new THREE.Vector3())
+        const next = orbitCameraAroundPivot({
+          position: [perspectiveCamera.position.x, perspectiveCamera.position.y, perspectiveCamera.position.z],
+          target: [controls.target.x, controls.target.y, controls.target.z],
+          pivot: [pivotVec.x, pivotVec.y, pivotVec.z],
+          deltaYaw: stepYaw,
+          deltaPitch: stepPitch
+        })
+        applyCameraPose3d(next.position, next.target)
+        keepRunning = Math.abs(pivotOrbitVelYaw) > 1e-5 || Math.abs(pivotOrbitVelPitch) > 1e-5
+      } else if (controls.enableDamping && !pivotOrbitingActive) {
+        isUpdatingControls = true
+        let changed = false
+        try {
+          changed = controls.update()
+        } finally {
+          isUpdatingControls = false
+        }
+        if (changed) {
+          syncCameraClipPlanes()
+          keepRunning = true
+        }
+      }
+    }
+
+    try {
+      renderer.render(scene, activeCamera())
+    } catch {
+      // 上下文丢失时忽略
+    }
+
+    if (keepRunning) requestRender()
+  }
+
   function requestRender(): void {
     if (rafId) return
-    rafId = requestAnimationFrame(() => {
-      rafId = 0
-      try {
-        renderer.render(scene, activeCamera())
-      } catch {
-        // 上下文丢失时忽略
-      }
-    })
+    rafId = requestAnimationFrame(renderTick)
   }
 
   function updateSelectionOutline(): void {
@@ -158,27 +302,23 @@ export function startPreviewShell(options: PreviewShellOptions): void {
     selectionOutline.visible = true
   }
 
-  function clearSelection(restoreCenter = true): void {
+  function clearSelection(): void {
     if (!selectedBox) return
     selectedBox = null
+    pivotOrbitVelYaw = 0
+    pivotOrbitVelPitch = 0
+    pivotOrbitingActive = false
     selectionOutline.visible = false
-    if (restoreCenter && controls) {
-      controls.target.copy(center)
-      controls.zoomToCursor = true
-      controls.update()
-    }
+    canvas.dataset.selected = '0'
     requestRender()
   }
 
   function selectBox(box: THREE.Box3): void {
     selectedBox = box.clone()
+    pivotOrbitVelYaw = 0
+    pivotOrbitVelPitch = 0
     updateSelectionOutline()
-    if (controls) {
-      // 选中对象后围绕该对象中心旋转与缩放（不再把 target 拉向鼠标）
-      controls.target.copy(selectedBox.getCenter(new THREE.Vector3()))
-      controls.zoomToCursor = false
-      controls.update()
-    }
+    canvas.dataset.selected = '1'
     requestRender()
   }
 
@@ -191,21 +331,71 @@ export function startPreviewShell(options: PreviewShellOptions): void {
       -((clientY - rect.top) / rect.height) * 2 + 1
     )
     pickRaycaster.setFromCamera(pickNdc, activeCamera())
-    let bestDistance = Infinity
-    let bestBox: THREE.Box3 | null = null
-    const box = new THREE.Box3()
-    for (let index = 0; index + 5 < pickBoxes.length; index += 6) {
-      box.min.set(pickBoxes[index], pickBoxes[index + 1], pickBoxes[index + 2])
-      box.max.set(pickBoxes[index + 3], pickBoxes[index + 4], pickBoxes[index + 5])
-      const hit = pickRaycaster.ray.intersectBox(box, pickHit)
-      if (!hit) continue
-      const distance = hit.distanceTo(pickRaycaster.ray.origin)
-      if (distance < bestDistance) {
-        bestDistance = distance
-        bestBox = box.clone()
-      }
+    const hiddenLayerIndices = new Set<number>()
+    for (let i = 0; i < layerKeys.length; i += 1) {
+      if (hiddenLayers.has(layerKeys[i])) hiddenLayerIndices.add(i)
     }
-    return bestBox
+    const rayOrigin: CameraVec3 = [
+      pickRaycaster.ray.origin.x,
+      pickRaycaster.ray.origin.y,
+      pickRaycaster.ray.origin.z
+    ]
+    const rayDir: CameraVec3 = [
+      pickRaycaster.ray.direction.x,
+      pickRaycaster.ray.direction.y,
+      pickRaycaster.ray.direction.z
+    ]
+
+    // 快速可见 AABB 预检：完全没命中任何可见包围盒时跳过网格射线求交
+    const preIndex = selectBestPickBox({
+      boxes: pickBoxes,
+      pickLayers,
+      hiddenLayerIndices,
+      rayOrigin,
+      rayDir
+    })
+    if (preIndex < 0) return null
+
+    const candidates: Array<{ mesh: THREE.Mesh; tris: number }> = []
+    for (const entry of pickableMeshes) {
+      if (hiddenLayers.has(entry.layerKey)) continue
+      const geom = entry.mesh.geometry
+      const hitsBounds = geom.boundingBox
+        ? pickRaycaster.ray.intersectsBox(geom.boundingBox)
+        : geom.boundingSphere
+          ? pickRaycaster.ray.intersectsSphere(geom.boundingSphere)
+          : true
+      if (!hitsBounds) continue
+      const posAttr = geom.attributes.position
+      const tris = posAttr ? posAttr.count / 3 : 0
+      candidates.push({ mesh: entry.mesh, tris })
+    }
+    candidates.sort((a, b) => a.tris - b.tris)
+    const raycastMeshes: THREE.Mesh[] = []
+    let budgetUsed = 0
+    for (const candidate of candidates) {
+      if (budgetUsed + candidate.tris > MAX_RAYCAST_TRIANGLES) continue
+      raycastMeshes.push(candidate.mesh)
+      budgetUsed += candidate.tris
+    }
+    const hits = raycastMeshes.length > 0 ? pickRaycaster.intersectObjects(raycastMeshes, false) : []
+    const surfaceHit: CameraVec3 | null =
+      hits.length > 0 ? [hits[0].point.x, hits[0].point.y, hits[0].point.z] : null
+
+    const bestIndex = selectBestPickBox({
+      boxes: pickBoxes,
+      pickLayers,
+      hiddenLayerIndices,
+      rayOrigin,
+      rayDir,
+      surfaceHit
+    })
+    if (bestIndex < 0) return null
+    const base = bestIndex * 6
+    return new THREE.Box3(
+      new THREE.Vector3(pickBoxes[base], pickBoxes[base + 1], pickBoxes[base + 2]),
+      new THREE.Vector3(pickBoxes[base + 3], pickBoxes[base + 4], pickBoxes[base + 5])
+    )
   }
 
   function focusBox(box: THREE.Box3): void {
@@ -219,7 +409,12 @@ export function startPreviewShell(options: PreviewShellOptions): void {
       controls.target.copy(boxCenter)
       orthoCamera.position.add(offset)
       orthoCamera.updateProjectionMatrix()
-      controls.update()
+      isUpdatingControls = true
+      try {
+        controls.update()
+      } finally {
+        isUpdatingControls = false
+      }
       requestRender()
       return
     }
@@ -227,11 +422,8 @@ export function startPreviewShell(options: PreviewShellOptions): void {
     const distance = (boxRadius / Math.sin(fov / 2)) * 1.35
     const direction = perspectiveCamera.position.clone().sub(controls.target).normalize()
     if (direction.lengthSq() < 1e-9) direction.copy(isoDirection())
-    controls.target.copy(boxCenter)
-    perspectiveCamera.position.copy(boxCenter).addScaledVector(direction, distance)
-    perspectiveCamera.updateProjectionMatrix()
-    controls.update()
-    requestRender()
+    const toPos = boxCenter.clone().addScaledVector(direction, distance)
+    startCameraAnimation(toPos, boxCenter, 260)
   }
 
   function setBackground(): void {
@@ -258,8 +450,8 @@ export function startPreviewShell(options: PreviewShellOptions): void {
   }
 
   function applyLayerVisibility(): void {
-    for (const [name, entry] of layerGroups) {
-      entry.group.visible = !hiddenLayers.has(name)
+    for (const [key, entry] of layerGroups) {
+      entry.group.visible = !hiddenLayers.has(key)
     }
     if (mode === '2d' && textVisible) {
       for (const child of textGroup.children) child.visible = !hiddenLayers.has(child.userData.layer as string)
@@ -273,6 +465,8 @@ export function startPreviewShell(options: PreviewShellOptions): void {
   }
 
   function disposeControls(): void {
+    cancelCameraMotion()
+    pivotOrbitingActive = false
     if (controls) {
       controls.dispose()
       controls = null
@@ -281,7 +475,6 @@ export function startPreviewShell(options: PreviewShellOptions): void {
 
   function attachControls(): void {
     disposeControls()
-    const camera = activeCamera()
     if (mode === '2d') {
       orthoCamera.left = -radius * 1.15
       orthoCamera.right = radius * 1.15
@@ -302,35 +495,35 @@ export function startPreviewShell(options: PreviewShellOptions): void {
       controls.screenSpacePanning = true
       controls.mouseButtons = { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN }
       controls.target.copy(center)
-      controls.zoomToCursor = selectedBox === null
+      controls.zoomToCursor = true
       controls.update()
     } else {
       perspectiveCamera.aspect = Math.max(1e-3, canvas.clientWidth / Math.max(1, canvas.clientHeight))
-      perspectiveCamera.near = Math.max(radius / 1000, 0.0001)
-      perspectiveCamera.far = radius * 1000
       perspectiveCamera.up.set(0, 0, 1)
       perspectiveCamera.position.copy(center).add(isoDirection().multiplyScalar(fitDistance()))
       perspectiveCamera.lookAt(center)
+      perspectiveCamera.near = Math.max(radius / 500, 1e-4)
+      perspectiveCamera.far = Math.min(perspectiveCamera.near * MAX_CLIP_RATIO, radius * 50)
       perspectiveCamera.updateProjectionMatrix()
       controls = new OrbitControls(perspectiveCamera, canvas)
       controls.enableRotate = true
-      controls.enableDamping = false
+      controls.enableDamping = true
+      controls.dampingFactor = DAMPING_FACTOR
+      controls.screenSpacePanning = true
       controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN }
       controls.target.copy(center)
-      controls.zoomToCursor = selectedBox === null
+      controls.zoomToCursor = true
       controls.update()
+      syncCameraClipPlanes()
     }
-    controls.addEventListener('change', requestRender)
-    void camera
-  }
-
-  function isoDirection(): THREE.Vector3 {
-    return new THREE.Vector3(1, -1, 0.8).normalize()
-  }
-
-  function fitDistance(): number {
-    const fov = THREE.MathUtils.degToRad(perspectiveCamera.fov)
-    return (radius / Math.sin(fov / 2)) * 1.1
+    controls.addEventListener('start', () => {
+      cancelCameraMotion()
+    })
+    controls.addEventListener('change', () => {
+      if (isUpdatingControls) return
+      syncCameraClipPlanes()
+      requestRender()
+    })
   }
 
   function setMode(nextMode: '2d' | '3d'): void {
@@ -345,7 +538,7 @@ export function startPreviewShell(options: PreviewShellOptions): void {
 
   function preset(command: 'preset-top' | 'preset-front' | 'preset-right' | 'preset-iso'): void {
     if (mode !== '3d' || !controls) return
-    const pivot = controls.target.clone()
+    const pivot = selectedBox ? selectedBox.getCenter(new THREE.Vector3()) : center.clone()
     const selectedRadius = selectedBox
       ? Math.max(selectedBox.getSize(new THREE.Vector3()).length() / 2, radius * 0.002)
       : null
@@ -353,35 +546,36 @@ export function startPreviewShell(options: PreviewShellOptions): void {
       selectedRadius !== null
         ? (selectedRadius / Math.sin(THREE.MathUtils.degToRad(perspectiveCamera.fov) / 2)) * 1.35
         : fitDistance()
-    const up = new THREE.Vector3(0, 0, 1)
+    // 始终保持 Z-up (0, 0, 1)，避免修改 camera.up 破坏 OrbitControls 缓存的 _quat。
+    // 俯视偏移极小 -Y 分量使 +Y 稳定朝向屏幕上方且无奇异点。
+    perspectiveCamera.up.set(0, 0, 1)
+    let toPos: THREE.Vector3
     if (command === 'preset-top') {
-      perspectiveCamera.up.set(0, 1, 0)
-      perspectiveCamera.position.set(pivot.x, pivot.y, pivot.z + distance)
+      toPos = new THREE.Vector3(pivot.x, pivot.y - distance * 0.001, pivot.z + distance)
     } else if (command === 'preset-front') {
-      perspectiveCamera.up.copy(up)
-      perspectiveCamera.position.set(pivot.x, pivot.y - distance, pivot.z)
+      toPos = new THREE.Vector3(pivot.x, pivot.y - distance, pivot.z)
     } else if (command === 'preset-right') {
-      perspectiveCamera.up.copy(up)
-      perspectiveCamera.position.set(pivot.x + distance, pivot.y, pivot.z)
+      toPos = new THREE.Vector3(pivot.x + distance, pivot.y, pivot.z)
     } else {
-      perspectiveCamera.up.copy(up)
-      perspectiveCamera.position.copy(pivot).add(isoDirection().multiplyScalar(distance))
+      toPos = pivot.clone().add(isoDirection().multiplyScalar(distance))
     }
-    controls.target.copy(pivot)
-    perspectiveCamera.lookAt(pivot)
-    controls.update()
-    requestRender()
+    startCameraAnimation(toPos, pivot, 240)
   }
 
   function resetView(): void {
-    selectedBox = null
-    selectionOutline.visible = false
-    attachControls()
-    applyLayerVisibility()
-    requestRender()
+    clearSelection()
+    if (mode === '2d' || !controls) {
+      attachControls()
+      applyLayerVisibility()
+      requestRender()
+      return
+    }
+    const toPos = center.clone().add(isoDirection().multiplyScalar(fitDistance()))
+    startCameraAnimation(toPos, center.clone(), 240)
   }
 
   function clearScene(): void {
+    cancelCameraMotion()
     for (const entry of layerGroups.values()) {
       scene.remove(entry.group)
       entry.group.traverse((object) => {
@@ -393,6 +587,8 @@ export function startPreviewShell(options: PreviewShellOptions): void {
       })
     }
     layerGroups.clear()
+    layerKeys = []
+    pickableMeshes.length = 0
     for (const child of [...textGroup.children]) {
       textGroup.remove(child)
       const sprite = child as THREE.Sprite
@@ -445,9 +641,12 @@ export function startPreviewShell(options: PreviewShellOptions): void {
 
   function buildScene(payload: WorkerLoadedMessage): void {
     clearScene()
+    hiddenLayers.clear()
     pickBoxes = payload.picks && payload.picks.length >= 6 ? payload.picks : null
+    pickLayers = payload.pickLayers && payload.pickLayers.length > 0 ? payload.pickLayers : null
     selectedBox = null
     selectionOutline.visible = false
+    canvas.dataset.selected = '0'
     if (payload.bounds) {
       bounds = new THREE.Box3(
         new THREE.Vector3(payload.bounds[0], payload.bounds[1], payload.bounds[2]),
@@ -461,12 +660,18 @@ export function startPreviewShell(options: PreviewShellOptions): void {
     radius = Math.max(size.length() / 2, 1e-6)
     if (size.length() < 1e-9) {
       radius = 1
-      bounds = new THREE.Box3(new THREE.Vector3(center.x - 1, center.y - 1, center.z - 1), new THREE.Vector3(center.x + 1, center.y + 1, center.z + 1))
+      bounds = new THREE.Box3(
+        new THREE.Vector3(center.x - 1, center.y - 1, center.z - 1),
+        new THREE.Vector3(center.x + 1, center.y + 1, center.z + 1)
+      )
     }
     const diagonal = radius * 2
     capabilities = payload.capabilities
 
     for (const layer of payload.layers) {
+      const layerKey = layer.id ?? layer.name
+      layerKeys.push(layerKey)
+      if (layer.defaultHidden === true) hiddenLayers.add(layerKey)
       const group = new THREE.Group()
       group.name = layer.name
       const entry: LayerRenderEntry = {
@@ -500,6 +705,8 @@ export function startPreviewShell(options: PreviewShellOptions): void {
         const geometry = new THREE.BufferGeometry()
         geometry.setAttribute('position', new THREE.BufferAttribute(triangles, 3))
         geometry.computeVertexNormals()
+        geometry.computeBoundingBox()
+        geometry.computeBoundingSphere()
         const material = new THREE.MeshStandardMaterial({
           color,
           roughness: Math.min(1, Math.max(0.05, roughness)),
@@ -514,7 +721,9 @@ export function startPreviewShell(options: PreviewShellOptions): void {
         })
         entry.meshMaterials.push(material)
         if (adaptive) entry.adaptiveMeshes.push(material)
-        group.add(new THREE.Mesh(geometry, material))
+        const mesh = new THREE.Mesh(geometry, material)
+        group.add(mesh)
+        pickableMeshes.push({ mesh, layerKey })
       }
       if (layer.parts && layer.parts.length > 0) {
         for (const part of layer.parts) {
@@ -534,7 +743,7 @@ export function startPreviewShell(options: PreviewShellOptions): void {
       } else if (layer.triangles && layer.triangles.length > 0) {
         addMeshPart(layer.triangles, meshColor, layer.adaptive === true)
       }
-      layerGroups.set(layer.name, entry)
+      layerGroups.set(layerKey, entry)
       scene.add(group)
     }
 
@@ -577,20 +786,153 @@ export function startPreviewShell(options: PreviewShellOptions): void {
   new ResizeObserver(() => resize()).observe(container)
   resize()
 
-  let pointerDown: { x: number; y: number } | null = null
-  canvas.addEventListener('pointerdown', (event) => {
-    if (event.button === 0 && event.isPrimary) pointerDown = { x: event.clientX, y: event.clientY }
-  })
+  let normalPointerDown: { x: number; y: number } | null = null
+  let pivotDrag: {
+    pointerId: number
+    startX: number
+    startY: number
+    lastX: number
+    lastY: number
+    moved: boolean
+  } | null = null
+
+  function finishPivotDrag(clientX: number, clientY: number, cancelled: boolean): void {
+    if (!pivotDrag) return
+    const wasMoved = pivotDrag.moved
+    pivotDrag = null
+    pivotOrbitingActive = false
+    window.removeEventListener('pointermove', onPivotPointerMove)
+    window.removeEventListener('pointerup', onPivotPointerUp)
+    window.removeEventListener('pointercancel', onPivotPointerCancel)
+    if (!cancelled && !wasMoved && mode === '3d' && pickBoxes) {
+      const picked = pickAtPointer(clientX, clientY)
+      if (picked) selectBox(picked)
+      else clearSelection()
+    } else if (wasMoved) {
+      requestRender()
+    }
+  }
+
+  function onPivotPointerMove(event: PointerEvent): void {
+    if (!pivotDrag || event.pointerId !== pivotDrag.pointerId || !selectedBox || !controls) return
+    const dx = event.clientX - pivotDrag.lastX
+    const dy = event.clientY - pivotDrag.lastY
+    pivotDrag.lastX = event.clientX
+    pivotDrag.lastY = event.clientY
+    if (!pivotDrag.moved) {
+      if (Math.hypot(event.clientX - pivotDrag.startX, event.clientY - pivotDrag.startY) <= CLICK_DRAG_THRESHOLD_PX) {
+        return
+      }
+      pivotDrag.moved = true
+    }
+    const height = Math.max(1, canvas.clientHeight)
+    const twoPi = Math.PI * 2
+    const deltaYaw = -(twoPi * dx * controls.rotateSpeed) / height
+    const deltaPitch = -(twoPi * dy * controls.rotateSpeed) / height
+    pivotOrbitVelYaw += deltaYaw
+    pivotOrbitVelPitch += deltaPitch
+    const stepYaw = pivotOrbitVelYaw * DAMPING_FACTOR
+    const stepPitch = pivotOrbitVelPitch * DAMPING_FACTOR
+    pivotOrbitVelYaw *= 1 - DAMPING_FACTOR
+    pivotOrbitVelPitch *= 1 - DAMPING_FACTOR
+    const pivotVec = selectedBox.getCenter(new THREE.Vector3())
+    const next = orbitCameraAroundPivot({
+      position: [perspectiveCamera.position.x, perspectiveCamera.position.y, perspectiveCamera.position.z],
+      target: [controls.target.x, controls.target.y, controls.target.z],
+      pivot: [pivotVec.x, pivotVec.y, pivotVec.z],
+      deltaYaw: stepYaw,
+      deltaPitch: stepPitch
+    })
+    applyCameraPose3d(next.position, next.target)
+    requestRender()
+  }
+
+  function onPivotPointerUp(event: PointerEvent): void {
+    if (!pivotDrag || event.pointerId !== pivotDrag.pointerId) return
+    finishPivotDrag(event.clientX, event.clientY, false)
+  }
+
+  function onPivotPointerCancel(event: PointerEvent): void {
+    if (!pivotDrag || event.pointerId !== pivotDrag.pointerId) return
+    finishPivotDrag(event.clientX, event.clientY, true)
+  }
+
+  canvas.addEventListener(
+    'pointerdown',
+    (event) => {
+      cancelCameraMotion()
+      if (
+        mode === '3d' &&
+        event.button === 0 &&
+        event.isPrimary &&
+        selectedBox &&
+        !event.shiftKey &&
+        !event.ctrlKey &&
+        !event.metaKey
+      ) {
+        event.stopImmediatePropagation()
+        pivotOrbitingActive = true
+        pivotDrag = {
+          pointerId: event.pointerId,
+          startX: event.clientX,
+          startY: event.clientY,
+          lastX: event.clientX,
+          lastY: event.clientY,
+          moved: false
+        }
+        window.addEventListener('pointermove', onPivotPointerMove)
+        window.addEventListener('pointerup', onPivotPointerUp)
+        window.addEventListener('pointercancel', onPivotPointerCancel)
+        return
+      }
+      if (event.button === 0 && event.isPrimary && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
+        normalPointerDown = { x: event.clientX, y: event.clientY }
+      }
+    },
+    { capture: true }
+  )
+
   canvas.addEventListener('pointerup', (event) => {
-    if (!pointerDown || event.button !== 0) return
-    const start = pointerDown
-    pointerDown = null
-    if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 4) return
+    if (!normalPointerDown || event.button !== 0) return
+    const start = normalPointerDown
+    normalPointerDown = null
+    if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > CLICK_DRAG_THRESHOLD_PX) return
     if (mode !== '3d' || !pickBoxes) return
     const picked = pickAtPointer(event.clientX, event.clientY)
     if (picked) selectBox(picked)
-    else clearSelection(true)
+    else clearSelection()
   })
+
+  canvas.addEventListener(
+    'wheel',
+    (event) => {
+      cancelCameraMotion()
+      if (mode !== '3d' || !selectedBox || !controls) return
+      let deltaY = event.deltaY
+      if (event.deltaMode === 1) deltaY *= 16
+      else if (event.deltaMode === 2) deltaY *= 100
+      if (Math.abs(deltaY) < 1e-6) return
+      const normalizedDelta = Math.abs(deltaY * 0.01)
+      const zoomScale = Math.pow(0.95, controls.zoomSpeed * normalizedDelta)
+      const scale = deltaY < 0 ? zoomScale : 1 / zoomScale
+      const pivotVec = selectedBox.getCenter(new THREE.Vector3())
+      const next = zoomCameraAroundPivot({
+        position: [perspectiveCamera.position.x, perspectiveCamera.position.y, perspectiveCamera.position.z],
+        target: [controls.target.x, controls.target.y, controls.target.z],
+        pivot: [pivotVec.x, pivotVec.y, pivotVec.z],
+        scale,
+        minDistance: Math.max(radius * 0.0005, 1e-4),
+        maxDistance: Math.max(radius * 100, 10)
+      })
+      if (!next) return
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      applyCameraPose3d(next.position, next.target)
+      requestRender()
+    },
+    { passive: false, capture: true }
+  )
+
   canvas.addEventListener('dblclick', (event) => {
     if (mode !== '3d' || !pickBoxes) return
     const picked = pickAtPointer(event.clientX, event.clientY)
@@ -598,8 +940,23 @@ export function startPreviewShell(options: PreviewShellOptions): void {
     selectBox(picked)
     focusBox(picked)
   })
+
   window.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && selectedBox) clearSelection(true)
+    const target = event.target as HTMLElement | null
+    if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+      return
+    }
+    if (event.key === 'Escape' && selectedBox) {
+      clearSelection()
+    } else if (
+      (event.key === 'f' || event.key === 'F') &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey
+    ) {
+      if (selectedBox) focusBox(selectedBox)
+      else resetView()
+    }
   })
 
   function handleWorkerMessage(event: MessageEvent): void {
@@ -616,7 +973,12 @@ export function startPreviewShell(options: PreviewShellOptions): void {
         buildScene(payload)
         sendEvent({
           type: 'loaded',
-          layers: payload.layers.map((layer: WorkerLayer) => ({ name: layer.name, color: layer.color })),
+          layers: payload.layers.map((layer: WorkerLayer) => ({
+            ...(layer.id !== undefined ? { id: layer.id } : {}),
+            name: layer.name,
+            color: layer.color,
+            ...(layer.defaultHidden === true ? { defaultHidden: true } : {})
+          })),
           stats: payload.stats as WorkerStats,
           warnings: payload.warnings,
           capabilities: payload.capabilities,
@@ -690,7 +1052,7 @@ export function startPreviewShell(options: PreviewShellOptions): void {
       } else if (message.type === 'set-layers') {
         if (message.loadToken !== currentToken) return
         hiddenLayers.clear()
-        for (const name of message.hiddenLayers) hiddenLayers.add(name)
+        for (const key of message.hiddenLayers) hiddenLayers.add(key)
         applyLayerVisibility()
       } else if (message.type === 'set-theme') {
         if (message.loadToken !== currentToken) return

@@ -53,9 +53,7 @@ const IMAGE_MIME_TYPES: Record<string, string> = {
   '.svg': 'image/svg+xml',
   '.ico': 'image/x-icon',
   '.bmp': 'image/bmp',
-  '.avif': 'image/avif',
-  '.tif': 'image/tiff',
-  '.tiff': 'image/tiff'
+  '.avif': 'image/avif'
 }
 
 function buildArchiveTree(entries: WorkbenchArchiveEntry[]): ArchiveTreeNode[] {

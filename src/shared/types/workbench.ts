@@ -364,7 +364,7 @@ export interface WorkbenchArchiveExtractResult {
 }
 
 export const IMAGE_EXTENSIONS = new Set([
-  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.ico', '.bmp', '.avif', '.tiff', '.tif'
+  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.ico', '.bmp', '.avif'
 ])
 
 export const PDF_EXTENSIONS = new Set(['.pdf'])

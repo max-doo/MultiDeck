@@ -45,6 +45,7 @@ async function parse(payload: { bytes: ArrayBuffer }): Promise<void> {
     }
   }
   if (result.picks && result.picks.byteLength > 0) transfer.push(result.picks.buffer)
+  if (result.pickLayers && result.pickLayers.byteLength > 0) transfer.push(result.pickLayers.buffer)
   ;(self as unknown as { postMessage: (message: unknown, transfer?: Transferable[]) => void }).postMessage(result, transfer)
 }
 

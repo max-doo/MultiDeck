@@ -165,7 +165,9 @@ async function parse(payload: { bytes: ArrayBuffer }): Promise<void> {
 
     let totalNodes = 0
     const pickData: number[] = []
+    const pickBucketKeys: Array<string | null> = []
     const MAX_PICK_BOXES = 30_000
+    const UNASSIGNED_PICK_LAYER = 0xffff
     const countNodes = (node: any): void => {
       if (!node || node.hidden === true) return
       totalNodes += 1
@@ -219,6 +221,7 @@ async function parse(payload: { bytes: ArrayBuffer }): Promise<void> {
             const m6 = world[6]
             const m10 = world[10]
             const m14 = world[14]
+            const nodeBucketKeys = new Set<string>()
             for (const primitive of resource.primitives ?? []) {
               const positions: Float32Array = primitive.positions
               const indices: Uint32Array = primitive.indices
@@ -241,6 +244,7 @@ async function parse(payload: { bytes: ArrayBuffer }): Promise<void> {
               }
               const color = materialColor(materials[primitive.materialIndex]) ?? layerColors[layerName] ?? [190, 190, 190]
               const rgb: Rgb = [Math.round(color[0]), Math.round(color[1]), Math.round(color[2])]
+              nodeBucketKeys.add(`${layerName}#${hexColor(rgb)}`)
               const bucket = bucketForKey(layerName, rgb)
               const vertexAt = (index: number): [number, number, number] => [
                 positions[index * 3],
@@ -255,6 +259,7 @@ async function parse(payload: { bytes: ArrayBuffer }): Promise<void> {
             }
             if (hasBox && pickData.length / 6 < MAX_PICK_BOXES) {
               pickData.push(boxMinX, boxMinY, boxMinZ, boxMaxX, boxMaxY, boxMaxZ)
+              pickBucketKeys.push(nodeBucketKeys.size === 1 ? [...nodeBucketKeys][0] : null)
             }
           }
         }
@@ -286,12 +291,23 @@ async function parse(payload: { bytes: ArrayBuffer }): Promise<void> {
     }
     if (truncated) warnings.push('模型三角面数超过 800 万，超出部分已截断')
 
-    const layers: WorkerLayer[] = [...colorBuckets.values()].map((bucket) => ({
-      name: bucket.name,
-      color: bucket.color,
-      segments: new Float32Array(bucket.segments),
-      triangles: bucket.triangles.finish()
-    }))
+    const bucketKeyToLayerIndex = new Map<string, number>()
+    const layers: WorkerLayer[] = []
+    for (const [key, bucket] of colorBuckets.entries()) {
+      bucketKeyToLayerIndex.set(key, layers.length)
+      layers.push({
+        name: bucket.name,
+        color: bucket.color,
+        segments: new Float32Array(bucket.segments),
+        triangles: bucket.triangles.finish()
+      })
+    }
+    const pickLayers = new Uint16Array(pickBucketKeys.length)
+    for (let i = 0; i < pickBucketKeys.length; i += 1) {
+      const key = pickBucketKeys[i]
+      const mapped = key !== null ? bucketKeyToLayerIndex.get(key) : undefined
+      pickLayers[i] = mapped !== undefined && mapped < UNASSIGNED_PICK_LAYER ? mapped : UNASSIGNED_PICK_LAYER
+    }
     const box = bounds.result()
     const result: WorkerLoadedMessage = {
       type: 'loaded',
@@ -299,6 +315,7 @@ async function parse(payload: { bytes: ArrayBuffer }): Promise<void> {
       texts: [],
       bounds: box ? [box.min[0], box.min[1], box.min[2], box.max[0], box.max[1], box.max[2]] : null,
       picks: new Float32Array(pickData),
+      pickLayers,
       stats,
       warnings: clampWarnings(warnings),
       capabilities: { twoD: false, threeD: true, texts: false }
@@ -309,6 +326,7 @@ async function parse(payload: { bytes: ArrayBuffer }): Promise<void> {
       if (layer.triangles && layer.triangles.byteLength > 0) transfer.push(layer.triangles.buffer)
     }
     if (result.picks && result.picks.byteLength > 0) transfer.push(result.picks.buffer)
+    if (result.pickLayers && result.pickLayers.byteLength > 0) transfer.push(result.pickLayers.buffer)
     post(result, transfer)
   } catch (error) {
     if (thumbnailSent) {

@@ -48,13 +48,15 @@ describe('workbenchService.readFile unsupported formats', () => {
     expect(info.content).toBe('')
   })
 
-  it('keeps .ai / .psd / .psb in category other with empty text content', async () => {
+  it('keeps .ai / .psd / .psb / .tif / .tiff in category other with empty text content', async () => {
     const root = await makeWorkspace()
     await writeFile(path.join(root, 'art.ai'), '%PDF-1.6\n%%EOF\n', 'utf8')
     await writeFile(path.join(root, 'design.psd'), Buffer.from('8BPS\x00\x01\x00\x00\x00\x00'))
     await writeFile(path.join(root, 'huge.psb'), Buffer.from('8BPS\x00\x02\x00\x00\x00\x00'))
+    await writeFile(path.join(root, 'scan.tif'), Buffer.from([0x49, 0x49, 0x2a, 0x00, 0x08, 0x00, 0x00, 0x00]))
+    await writeFile(path.join(root, 'scan.tiff'), Buffer.from([0x4d, 0x4d, 0x00, 0x2a, 0x00, 0x00, 0x00, 0x08]))
 
-    for (const name of ['art.ai', 'design.psd', 'huge.psb']) {
+    for (const name of ['art.ai', 'design.psd', 'huge.psb', 'scan.tif', 'scan.tiff']) {
       const info = await readFile(root, name)
       expect(info.category).toBe('other')
       expect(info.isBinary).toBe(true)

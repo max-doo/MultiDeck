@@ -68,7 +68,8 @@ const EXPECTED_EXTENSION_IDS = [
   'preview-dwg',
   'preview-3dm',
   'preview-skp',
-  'preview-psd'
+  'preview-psd',
+  'preview-tiff'
 ]
 const reportIds = new Set((report.extensions || []).map((entry) => entry.id))
 const missingIds = EXPECTED_EXTENSION_IDS.filter((id) => !reportIds.has(id))

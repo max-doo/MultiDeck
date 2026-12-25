@@ -54,7 +54,7 @@ export function wikiLinkPaneStateOf(editor: unknown): WorkbenchStore | null {
 // ———————————————————————————— 图标静态 HTML 缓存 ————————————————————————————
 
 const BITMAP_EXTENSIONS = new Set([
-  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.avif', '.tiff', '.tif', '.ico'
+  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.avif', '.ico'
 ])
 
 function iconCacheKey(name: string): string {

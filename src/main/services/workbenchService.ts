@@ -134,9 +134,7 @@ const IMAGE_MIME_TYPES: Record<string, string> = {
   '.svg': 'image/svg+xml',
   '.ico': 'image/x-icon',
   '.bmp': 'image/bmp',
-  '.avif': 'image/avif',
-  '.tiff': 'image/tiff',
-  '.tif': 'image/tiff'
+  '.avif': 'image/avif'
 }
 
 export const MEDIA_MIME_TYPES: Record<string, string> = {
