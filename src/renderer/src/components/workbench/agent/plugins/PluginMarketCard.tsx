@@ -30,15 +30,12 @@ export function PluginMarketCard({
           <PluginBrandIcon icon={plugin.manifest.icon} />
         </div>
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             <h3 className="truncate text-body font-semibold text-fg-primary">{plugin.manifest.name}</h3>
             <PluginCarrierBadge carrier={plugin.manifest.carrier} />
-          </div>
-          <div className="mt-1 flex items-center gap-1.5">
-            <span className="truncate text-caption text-fg-muted">{plugin.manifest.vendor}</span>
             <PluginStatusBadge status={plugin.status} />
           </div>
-          <p className="mt-2 line-clamp-2 text-label text-fg-muted">{plugin.manifest.description}</p>
+          <p className="mt-1 line-clamp-2 text-label text-fg-muted">{plugin.manifest.description}</p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
           {plugin.installed ? (

@@ -39,7 +39,10 @@ export interface PluginOwnership {
   pluginName: string
 }
 
-export function PluginStatusBadge({ status }: { status: PluginStatus }): JSX.Element {
+const HIDDEN_STATUS_BADGES = new Set<PluginStatus>(['not_installed', 'enabled', 'disabled'])
+
+export function PluginStatusBadge({ status }: { status: PluginStatus }): JSX.Element | null {
+  if (HIDDEN_STATUS_BADGES.has(status)) return null
   const meta = PLUGIN_STATUS_META[status]
   return (
     <span className={`shrink-0 rounded-full px-2 py-0.5 text-tiny font-semibold ${meta.className}`}>
