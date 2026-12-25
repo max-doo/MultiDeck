@@ -40,6 +40,7 @@ import { AgentDiffReviewSettings } from '../components/workbench/agent/AgentDiff
 import { AgentNotifySettings } from '../components/workbench/agent/AgentNotifySettings'
 import { AgentWebSearchSettings } from '../components/workbench/agent/AgentWebSearchSettings'
 import AppearanceSettingsSection from '../components/AppearanceSettingsSection'
+import { PreviewExtensionsSettings } from '../components/PreviewExtensionsSettings'
 import { BrowserHistorySettings } from '../components/pane-surfaces/web/history/BrowserHistorySettings'
 import { AppIcon, type AppIconName } from '../components/icons/AppIcon'
 import type { BackupAssetGroup, BackupPreview, BackupRestoreResult } from '../../../shared/types/backup'
@@ -1248,6 +1249,10 @@ export default function SettingsPage(): JSX.Element {
                   )}
                 </div>
               </section>
+              <section>
+                <SectionHeader icon="extension" title="文件预览扩展" />
+                <PreviewExtensionsSettings />
+              </section>
 
             </div>
 
@@ -1686,12 +1691,12 @@ export default function SettingsPage(): JSX.Element {
               {/* 关于与更新 */}
               <section>
                 <SectionHeader icon="info" title="关于与更新" />
-                <div className="rounded-xl glass-panel p-4">
+                <div className="overflow-hidden rounded-xl glass-panel divide-y divide-border-subtle">
                   <a
-                    href="https://github.com/max-doo/MultiChat-desk"
+                    href="https://github.com/max-doo/MultiDeck"
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="group flex items-center justify-between rounded-lg border border-border-subtle bg-surface-hover p-3 transition-all hover:bg-surface-active"
+                    className="group flex items-center justify-between px-4 py-3.5 transition-colors hover:bg-surface-hover"
                   >
                     <div className="flex items-center gap-3">
                       <AppIcon name="help" size={20} className="text-primary" />

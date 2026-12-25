@@ -1,6 +1,269 @@
 
 
+## 2026-12-25
+
+### 10:16 | Codex
+
+- done: 分组提交工作区既有修改：预览扩展体系（含 http.ts maxAttempts 依赖收拢）、仓库更名 OTA 冻结、agent skill 扫描顺序修复、插件徽章收敛、设置页与记忆文档；发现并修正首次提交 12384c5f 因 http.ts 未同批导致的提交粒度不完整问题
+- context: 用户仅要求提交修改，不改代码；PowerShell 无 heredoc 改用 -F 临时消息文件；提交前 git diff --cached --check 发现 dwgConvertService.ts 尾部空行（未修改，保持原样）
+- decision: 采用 git reset --soft 6d004c6c 重排三个提交，把 http.ts 的 maxAttempts 与 previewExtensionCatalog 调用合入同一提交，保证每个提交可独立通过类型检查
+- added:
+  - `.memory/sessions/2026-12-18.md`
+- modified:
+  - `SESSION_LOG.md`
+  - `.memory/INDEX.md`
+  - `.memory/KNOWLEDGE.md`
+  - `TODO.md`
+  - `src/renderer/src/pages/SettingsPage.tsx`
+- lesson: 多主题分组提交时，被新代码依赖的公共基础设施改动必须与该功能同批提交；仅按文件主题分组容易漏掉跨文件依赖，导致中间提交无法通过类型检查
+- unresolved: dwgConvertService.ts 第 363 行存在文件末尾多余空行（new blank line at EOF），未修改代码，建议后续单独修复
+
+### 10:15 | Antigravity
+
+- done: 更新落地页仓库 max-doo/MultiChat-LP 内 GitHub 链接为 max-doo/MultiDeck 并推送部署，同步主仓 TODO
+- modified:
+  - `TODO.md`
+
+### 10:09 | Codex
+
+- done: 按用户提供的 Windows SketchUp 文件图标截图修正 SKP SVG，调整文件页比例、折角、蓝色标志的位置和大小，恢复左侧伸出文件页的部分及白色斜纹；浏览器渲染 290px 与 20px 检查
+- modified:
+  - `src/renderer/src/assets/file-icons/skp.svg`
+
+### 10:09 | Antigravity
+
+- done: 沉淀仓库更名后 OTA 发布红线至 KNOWLEDGE.md/INDEX.md 并精炼 TODO 下一版发版项
+- modified:
+  - `.memory/KNOWLEDGE.md`
+  - `.memory/INDEX.md`
+  - `TODO.md`
+
+### 10:06 | Codex
+
+- done: 按系统文件图标风格重绘 DXF/DWG/3DM/SKP 四个 SVG 图标：DWG 深蓝、DXF 浅蓝（同一造型换字母与配色，含十字光标且中心偏左），3DM 深色渐变整页 + 白色犀牛头 + 红眼，SKP 白页 + 蓝色 3D SU 标；删除被取代的 3dm.png/skp.png
+- context: 图标造型参照 Windows 资源管理器中 ZWCAD/Rhino/SketchUp 的实际图标截图；Rhino 轮廓沿用已核对的官方路径数据，所有大标识加 clipPath 裁切防止溢出文件页
+- added:
+  - `scratch/build-cad-file-icons.mjs`
+- modified:
+  - `src/renderer/src/assets/file-icons/dxf.svg`
+  - `src/renderer/src/assets/file-icons/dwg.svg`
+  - `src/renderer/src/assets/file-icons/3dm.svg`
+  - `src/renderer/src/assets/file-icons/skp.svg`
+  - `src/renderer/src/components/workbench/FileTypeIcon.tsx`
+  - `src/renderer/src/components/PreviewExtensionsSettings.tsx`
+- removed:
+  - `src/renderer/src/assets/file-icons/3dm.png`
+  - `src/renderer/src/assets/file-icons/skp.png`
+
+### 10:04 | Codex
+
+- done: 3D 预览导航交互升级与 .blend 可行性调研：新增 3DM/SKP 对象 AABB 拾取数据；未选中时滚轮朝光标缩放，单击对象将旋转/缩放中心设为对象中心并显示蓝色包围盒，双击聚焦选中对象，空白/Esc 恢复模型中心；视角预设围绕当前目标点；调研 Blender/Rhino/SketchUp 导航惯例并评估 .blend（无成熟浏览器解析器，建议 Blender headless→GLB）
+- context: 用户反馈 3D 旋转中心不对，希望像 Rhino 一样围绕选中物件缩放，并询问 Blender .blend 支持可行性；本机未安装 Blender
+- decision: 3D 导航沿用 OrbitControls 鼠标映射，仅新增对象拾取与 zoomToCursor 行为；.blend 暂不实现，推荐先做 .glb/.gltf 或检测本机 Blender 后台导出 GLB 的转换器方案
+- modified:
+  - `extensions/preview-shared/types.ts`
+  - `extensions/preview-shared/shell.ts`
+  - `extensions/preview-3dm/src/extract.ts`
+  - `extensions/preview-3dm/src/worker.ts`
+  - `extensions/preview-skp/src/worker.ts`
+  - `scripts/build-preview-extensions.mjs`
+  - `docs/workbench/workbench-preview-extension-design.md`
+- lesson(promoted): 3D 对象为中心的 Orbit/Zoom 需要 Worker 下发对象 AABB 拾取盒并在 shell 中维护 target：选中时关闭 zoomToCursor、双击按选中半径重算相机距离，未选中再开启 zoomToCursor；Blender .blend 直读需 depsgraph，优先 headless 导出 GLB
+
+### 10:02 | Antigravity
+
+- done: 执行 GitHub 仓库原位更名（MultiChat-desk -> MultiDeck）阶段 A 与阶段 B，完成重定向与双端实网冒烟、代码/脚本/测试/文档切换及全仓风险审查
+- decision: 原位改名为 max-doo/MultiDeck，永久冻结签名清单 repository 为 max-doo/MultiChat-desk，UpdateModal 白名单改为大小写不敏感同时放行新旧路径；publish-preview-extensions.mjs 切新仓，线上 preview-ext-index.json 暂不重发（经 301 兼容）
+- modified:
+  - `electron.vite.config.ts`
+  - `src/main/updater/buildConfig.ts`
+  - `src/main/updater/manifest.ts`
+  - `src/renderer/src/components/AboutSection.tsx`
+  - `src/renderer/src/components/UpdateModal.tsx`
+  - `src/renderer/src/pages/SettingsPage.tsx`
+  - `scripts/publish-preview-extensions.mjs`
+  - `tests/ota/updater-core.test.ts`
+  - `tests/ota/checker-runtime.test.ts`
+  - `tests/ota/download-enospc.test.ts`
+  - `README.md`
+  - `docs/GITHUB_GUIDE.md`
+  - `docs/design/rebrand-multideck-implementation.md`
+  - `docs/design/in-app-update.md`
+  - `docs/design/in-app-update-acceptance.md`
+  - `docs/design/repo-rename-implementation.md`
+  - `TODO.md`
+- lesson(promoted): 仓库原位改名后 API 301 指向 /repositories/<numeric_id>/releases/latest（1 跳），网页/资产 301 指向新名再 302 到 release-assets.githubusercontent.com（2 跳）；改名后务必保留未重发资源（如 preview-ext-index.json 内 zip URL）经 301 的兼容核验
+
+### 10:00 | Antigravity
+
+- done: 新增 .ai 内置预览（复用 PDF.js 且暗色不反色）与 preview-psd 按需预览扩展（支持 .psd/.psb，含 2D 画布宿主泛化、图层显隐与无合成图降级合成），通过单测/类型检查/lint/构建与隔离实例 CDP 验收
+- added:
+  - `src/renderer/src/assets/file-icons/ai.svg`
+  - `src/renderer/src/assets/file-icons/psd.svg`
+  - `src/renderer/src/components/workbench/WorkbenchAiPreview.tsx`
+  - `src/shared/utils/previewExtPsd.ts`
+  - `extensions/preview-psd/index.html`
+  - `extensions/preview-psd/src/worker.ts`
+  - `extensions/preview-psd/src/renderer.ts`
+  - `src/main/services/previewExt/previewExtPsd.test.ts`
+- modified:
+  - `package.json`
+  - `pnpm-lock.yaml`
+  - `src/main/services/workbenchService.ts`
+  - `src/main/services/workbenchService.readFile.test.ts`
+  - `src/main/services/previewExt/previewExtensionInstaller.test.ts`
+  - `src/renderer/src/components/workbench/FileTypeIcon.tsx`
+  - `src/renderer/src/components/workbench/WorkbenchFileSurface.tsx`
+  - `src/renderer/src/components/workbench/preview-ext/PreviewExtensionGate.tsx`
+  - `src/renderer/src/components/workbench/preview-ext/PreviewExtensionSurface.tsx`
+  - `src/shared/types/previewExtension.ts`
+  - `scripts/build-preview-extensions.mjs`
+  - `scripts/publish-preview-extensions.mjs`
+- lesson(promoted): ag-psd 即使传 useImageData: true 内部仍会调用 createImageData（缺省触发 createCanvas）；Worker 与 Node 测试需显式传 initializeCanvas(createCanvas, createImageData)，且不可从 ag-psd/dist/initializeCanvas 导入（会拉进 node-canvas）。
+- lesson(promoted): CDP 验收隔离 dev:instance 时应过滤 !url.includes('#') 避免误连 #toolbar 窗口，且文件树导航按钮文本为「文档工作台」。
+
+### 09:52 | Codex
+
+- done: 将 DXF/DWG/3DM/SKP 文件图标替换为 cad-3d-file-icons-svg 图标集的四个 SVG，并在设置页「文件预览扩展」卡片标题前加对应文件图标
+- context: 图标来源 D:\下载\cad-3d-file-icons-svg.zip；沿用现有 FileTypeIcon 的 EXT_TO_ICON 映射与 FileExtensionIcon 组件，viewBox 48x48 直接作为 img 使用
+- added:
+  - `src/renderer/src/assets/file-icons/dxf.svg`
+  - `src/renderer/src/assets/file-icons/dwg.svg`
+  - `src/renderer/src/assets/file-icons/3dm.svg`
+  - `src/renderer/src/assets/file-icons/skp.svg`
+- modified:
+  - `src/renderer/src/components/workbench/FileTypeIcon.tsx`
+  - `src/renderer/src/components/PreviewExtensionsSettings.tsx`
+
+### 01:10 | Codex
+
+- done: 3DM 预览修复与增强：Brep 逐面缓存网格渲染、边线兜底、Rhino 材质颜色/粗糙度/透明度恢复（WorkerMeshPart 同图层多材质）、默认黑白图层自适应、光源去重与 MeshStandardMaterial 着色、稳健取景包围盒排除远处孤立对象；3DM 上限升至 256MB/800 万面、SKP 面数上限升至 800 万并改用 Float32Builder 流式累加；解析/转换全链路显示阶段进度、百分比与耗时（DXF、3DM、SKP、DWG 转换阶段）；目录索引/签名请求加时间戳绕过 CDN 缓存；官方品牌文件图标（DXF/DWG Autodesk A，3DM Rhino，SKP SketchUp）；发布 1.0.8，生产验收 44/44 通过；实测 160.69MB/235 万面 3DM 与 19.81MB/424 万面 SKP 正常渲染
+- context: 用户反馈 3DM 发黑/缺面/无材质、文件大小与面数阈值过小、解析无进度；使用用户提供的真实样本 小学改造渲染.3dm 160.69MB、场地.skp 19.81MB 与 Hurva 网格/NURBS 两个版本实测
+- decision: 3DM 以 256MB 文件硬保护 + 800 万三角面预算为准，不再用 50/128MB 限制 NURBS 模型；进度必须真实：DXF/3DM/SKP 用 Worker 百分比，DWG 转换子进程无进度输出时用阶段文案+不确定动画+已用秒数，转换后的 DXF 解析继续显示百分比
+- added:
+  - `src/renderer/src/assets/file-icons/dxf.svg`
+  - `src/renderer/src/assets/file-icons/dwg.svg`
+  - `src/renderer/src/assets/file-icons/3dm.png`
+  - `src/renderer/src/assets/file-icons/skp.png`
+- modified:
+  - `src/renderer/src/components/workbench/FileTypeIcon.tsx`
+  - `src/renderer/src/components/workbench/preview-ext/PreviewExtensionGate.tsx`
+  - `src/renderer/src/components/workbench/preview-ext/PreviewExtensionSurface.tsx`
+  - `src/shared/utils/previewExtGeometry.ts`
+  - `src/shared/types/previewExtension.ts`
+  - `src/main/services/previewExt/previewExtensionCatalog.ts`
+  - `src/main/services/previewExt/previewExtGeometry.test.ts`
+  - `src/main/services/previewExt/previewExtensionInstaller.test.ts`
+  - `extensions/preview-shared/types.ts`
+  - `extensions/preview-shared/shell.ts`
+  - `extensions/preview-3dm/src/extract.ts`
+  - `extensions/preview-3dm/src/worker.ts`
+  - `extensions/preview-dxf/src/worker.ts`
+  - `extensions/preview-skp/src/worker.ts`
+  - `scripts/build-preview-extensions.mjs`
+  - `docs/workbench/workbench-preview-extension-design.md`
+- lesson(promoted): 3DM 文件体积不能按网格模型衡量：NURBS 65MB 仅 4.8 万三角面，上限应结合文件硬保护（256MB）与三角面预算（800 万）并流式累加；Rhino Brep 必须用 BrepFace.getMesh 且先于 Mesh 分支识别；孤立远坐标对象要用稳健包围盒排除出取景
+
+### 00:02 | Codex
+
+- done: 预览扩展线上发布与桌面验收收尾：发布 1.0.2 资产并校验签名/4 包在线可下载；发布脚本改为 zip→索引→签名并自动复核；目录元数据请求复用有限重试；DXF 暗色 CAD 画布与 2D 裁剪面修复、图层菜单 portal 不透明浮层、移除终止预览与解析耗时；生产实例验收 44/44 通过并完成截图核对
+- context: 按 docs/workbench/workbench-preview-extension-design.md 实施；用户反馈安装 404、设置页排序与网格、DXF 暗色 CAD 风格、图层菜单被遮挡、2D 看不见线与冗余按钮/耗时信息
+- decision: 扩展运行在独立 preview-ext Session；终止预览与解析耗时按用户反馈删除并同步设计文档；仅对索引/签名小 GET 重试，包下载保持手动重试
+- added:
+  - `scripts/publish-preview-extensions.mjs`
+- modified:
+  - `src/main/services/previewExt/previewExtensionCatalog.ts`
+  - `src/main/updater/http.ts`
+  - `src/renderer/src/components/workbench/preview-ext/PreviewExtensionSurface.tsx`
+  - `docs/workbench/workbench-preview-extension-design.md`
+- lesson(promoted): GitHub Release 分发资产需按 zip→索引→签名 顺序上传，并用带时间戳查询串复核线上索引签名与各包 content-length，避免 CDN 缓存造成旧索引/新签名错配
+
 ## 2026-12-24
+
+### 23:34 | Antigravity
+
+- done: 统一「关于与更新」卡片内「查看使用说明」与「检查新版本」的行样式，移除嵌套边框与重复 glass-panel
+- modified:
+  - `src/renderer/src/pages/SettingsPage.tsx`
+  - `src/renderer/src/components/AboutSection.tsx`
+
+### 23:33 | Antigravity
+
+- done: 将 Skills 设置页中的「目录」与「Skill 列表」拆分为两个独立的 glass-panel 卡片，与其他 Agent 设置页统一
+- modified:
+  - `src/renderer/src/components/workbench/agent/AgentSkillsSettings.tsx`
+
+### 23:10 | Codex
+
+- done: 实现文件预览扩展（内置插件按需安装）整套方案：独立 preview-ext 非持久 Session webview 与专用 workbench-file handler/CSP/严格守卫、guest 最小桥、Ed25519 签名索引分发与原子安装、DWG 官方 LibreDWG 转换器下载与缓存转换、设置页四卡片与 Gate/Surface 宿主工具栏、dxf/dwg/3dm/skp 四个扩展包与构建脚本；真实样本 CDP 验收 50/50 通过
+- context: 按 docs/workbench/workbench-preview-extension-design.md 实施；新增 devDependencies three、dxf-parser@1.1.2、rhino3dm@9.2.0、openskp@1.11.0；验收实验台在 scratch/preview-ext-lab（gitignored）
+- decision: 扩展运行在 partition=preview-ext 独立非持久 Session，协议只服务 workbench-file://preview-ext；上传主程序包不带解析依赖，扩展 zip 由 build:preview-extensions 产物发布；DWG 不自带 GPL 二进制，用户确认后下载官方原包校验固定 SHA-256 再本地提取 5 文件
+- added:
+  - `src/shared/types/previewExtension.ts`
+  - `src/shared/utils/previewExtGeometry.ts`
+  - `src/main/services/previewExt`
+  - `src/main/ipc/previewExtension.ts`
+  - `src/preload/domains/previewExtension.ts`
+  - `src/renderer/src/components/PreviewExtensionsSettings.tsx`
+  - `src/renderer/src/components/workbench/preview-ext`
+  - `src/renderer/src/store/previewExtensionStore.ts`
+  - `extensions`
+  - `scripts/build-preview-extensions.mjs`
+- modified:
+  - `package.json`
+  - `pnpm-lock.yaml`
+  - `src/main/index.ts`
+  - `src/main/ipc/context.ts`
+  - `src/main/ipcHandlers.ts`
+  - `src/main/webviewManager.ts`
+  - `src/preload/guest.ts`
+  - `src/preload/index.ts`
+  - `src/renderer/src/components/workbench/WorkbenchFileSurface.tsx`
+  - `src/renderer/src/components/workbench/WorkbenchPreviewChrome.tsx`
+  - `src/renderer/src/pages/SettingsPage.tsx`
+- lesson(promoted): esbuild iife 打包 emscripten WASM 模块（rhino3dm）时 import.meta.url 不可用，emscripten 默认 new URL('x.wasm', import.meta.url) 会抛 Invalid URL；工厂需显式传 locateFile，同时仍可用 wasmBinary 直接实例化
+- lesson(promoted): webview 在条件渲染中被卸载后重新挂载时，事件订阅 useEffect 的依赖必须包含真实挂载条件（如 webviewMounted），仅依赖 never-terminated 布尔不会重新挂监听；dom-ready 还可能在监听挂载前触发，需在 effect 内立即用 getURL() 补判并监听 did-stop-loading
+- lesson(promoted): keep-alive 多文件视图下 offsetParent 不能判断活跃预览（隐藏容器仍返回非空），CDP 验收用 el.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}) 选可见实例
+- unresolved: SKP 缺真实 VFF 2021+/MFC 2017 样本，仅验证损坏样本优雅失败；Worker while(true)/guest 主线程死循环卡死压力未注入测试
+
+### 22:25 | Antigravity
+
+- done: 修复未勾选 ~/.agents/skills 仍被 pi 内核自动加载的问题：AgentResourceLoader 启用 noSkills: true 并显式按优先级组装扫描目录，保存目录后立即刷新设置页列表
+- decision: 改用 noSkills: true + resolveSkillScanDirs 显式目录序列（agentDir/skills -> extraSkillDirs -> 项目级 .pi/skills 与至 .git 根的祖先 .agents/skills[排除未勾选 ~/.agents/skills] -> bundledSkillDirs），避免 skillsOverride 后置过滤造成的同名遮蔽问题
+- added:
+  - `src/main/services/AgentResourceLoader.test.ts`
+- modified:
+  - `src/main/services/AgentResourceLoader.ts`
+  - `src/main/services/agent/AgentWorkspaceConfigService.ts`
+  - `src/main/services/agent/AgentWorkspaceConfigService.test.ts`
+  - `src/main/services/AgentSessionService.ts`
+  - `src/renderer/src/components/workbench/agent/AgentSkillsSettings.tsx`
+- lesson(promoted): pi-coding-agent 的 DefaultResourceLoader 在 noSkills=false 时会无条件扫描 ~/.agents/skills 且排在 additionalSkillPaths 之前，skillsOverride 无法阻止同名遮蔽；要让宿主勾选开关生效必须设 noSkills: true 并显式传入有序目录。
+
+### 22:19 | Antigravity
+
+- done: 收口 PluginStatusBadge 仅显示需要额外提示的状态（待授权/部分启用/授权到期/连接异常/免密钥可用），隐藏与开关或安装按钮重复的未安装/已启用/已停用徽标
+- modified:
+  - `src/renderer/src/components/workbench/agent/plugins/pluginUi.tsx`
+  - `src/renderer/src/components/workbench/agent/plugins/PluginMarketCard.tsx`
+
+### 22:18 | Antigravity
+
+- done: 隐藏插件市场卡片中的冗余「未安装」徽标，保留已安装及异常状态徽标
+- modified:
+  - `src/renderer/src/components/workbench/agent/plugins/PluginMarketCard.tsx`
+
+### 22:14 | Antigravity
+
+- done: 精简插件市场卡片布局：移除第二行重复的 vendor 名称，将安装状态徽标合并到标题行
+- modified:
+  - `src/renderer/src/components/workbench/agent/plugins/PluginMarketCard.tsx`
+
+### 22:09 | Codex
+
+- done: 重新打包 MultiDeck 1.3.10 Windows NSIS 安装包并校验产物
+- context: 基于提交 6d004c6c 执行 pnpm run build:win:nsis；旧安装包、blockmap 与 latest.yml 已备份至 dist/installer-backups。
+- lesson: NSIS 重打后核对 latest.yml 的 SHA-512 与 blockmap、大小和时间，并单独检查 Authenticode 状态；构建成功不等于安装或运行验收。
 
 ### 20:57 | Antigravity
 
@@ -632,352 +895,4 @@
 - decision: 保留安装版已有全局 shell-audit.log 和重叠的面板偏好，不将它们替换为开发版数据；修正迁移脚本使用 PowerShell 7 的 -DateKind String，避免配置中的日期字符串被改写。
 - modified:
   - `scratch/copy-agent-data-to-installed.ps1`
-
-## 2026-12-18
-
-### 19:35 | Codex
-
-- done: 排除 node-pty 编译残留并重建 Windows NSIS 安装包，保留运行二进制和 fd/rg
-- context: lint、node/web tsc、build:win:nsis 通过；新包 146556810 字节，比旧包减少 1990728 字节；SHA256 93A12D0111EAD1E97199B39B8A0E8BC5A7DA75F3CD7AB68F5FBB92CBBA560108，latest.yml 匹配，NotSigned。实包仅移除 88 项编译残留，27 个运行二进制与 9194 个保留 asar 文件内容一致；fd/rg 可执行，打包 Electron 下终端输入输出和正常退出探针通过。
-- decision: 只排除工程及编译中间产物，保持 build/Release 原生模块加载路径；经验已同步 KNOWLEDGE 和 INDEX
-- added:
-  - `scratch/installer-size-audit/cleanup-result.md`
-  - `scratch/installer-size-audit/cleanup-verification.json`
-  - `scratch/installer-size-audit/verify-cleanup.cjs`
-  - `scratch/installer-size-audit/terminal-smoke.cjs`
-  - `scratch/installer-backups/pre-cleanup-20261218-192925/`
-- modified:
-  - `electron-builder.yml`
-  - `.memory/KNOWLEDGE.md`
-  - `.memory/INDEX.md`
-- unresolved: 无界面强制关闭探针收到退出事件但 console-list 辅助进程 AttachConsole failed，未列为通过；未安装或桌面手动验收，未提交推送
-
-### 19:28 | Codex
-
-- done: 对比 1.3.8 与最新 1.3.9 Windows 安装包并量化优化空间
-- context: 直接读取两个 EXE 的 7z 清单并比较提取的 app.asar：增量 4908240 字节，其中 node-pty/build 2513645 字节、fd/rg 2309788 字节、app.asar 85921 字节；仅编译中间及工程文件压缩占 1987338 字节。报告位于 scratch/installer-size-audit/report.md，未修改配置或重打包。
-- decision: 建议优先裁剪 node-pty 编译残留并保留运行二进制；整目录排除需验证 prebuilds 回退链；保留 fd/rg 离线搜索能力
-- added:
-  - `scratch/installer-size-audit/`
-
-### 19:05 | Codex
-
-- done: 重新构建 Windows NSIS 安装包并覆盖 dist/MultiDeck.Setup.1.3.9.exe，旧包备份为 .baseline.exe
-- context: lint、node/web 定向 tsc、themeTokens 单测与 pnpm run build:win:nsis 均通过；新包 148,547,538 字节，SHA256 F0C937DE7752A0D28FC6B35B95F9D08521A0155B3E7D8F07D157E4C541C0913F，与 latest.yml 的 size/sha512 一致，NotSigned
-- unresolved: 新包仅完成构建校验，尚未执行安装与运行验收
-
-### 19:02 | Codex
-
-- done: 按主题拆分提交本轮改动：警告前景与浅底拆分 token、模型图像输入能力标记与拦截、Muse 网页 AI 平台接入、终端 OpenCode 启动器
-- added:
-  - `src/renderer/src/components/workbench/agent/AgentModelCapabilities.tsx`
-  - `src/renderer/src/components/workbench/agent/agentModelCapabilityUtils.ts`
-  - `src/renderer/src/assets/agents/opencode.svg`
-  - `src/renderer/src/assets/logos/muse.png`
-  - `docs/prototypes/agent-model-capability.html`
-- modified:
-  - `src/renderer/src/styles/themeTokens.css`
-  - `src/renderer/src/styles/themeTokens.test.ts`
-  - `tailwind.config.js`
-  - `DESIGN.md`
-  - `src/renderer/src/assets/index.css`
-  - `src/renderer/src/components/workbench/markdown/bnTheme.css`
-  - `src/renderer/src/components/workbench/agent/AgentModelCapabilities.tsx`
-  - `src/renderer/src/components/workbench/agent/agentModelCapabilityUtils.ts`
-  - `src/renderer/src/components/workbench/agent/AgentComposer.tsx`
-  - `src/renderer/src/components/workbench/agent/AgentModelPicker.tsx`
-  - `src/renderer/src/components/workbench/agent/AgentProviderSettings.tsx`
-  - `src/renderer/src/store/agentSessionStore.ts`
-  - `src/main/services/AgentSessionService.ts`
-  - `src/shared/config/selectors.ts`
-  - `src/shared/utils/conversationUrl.ts`
-  - `src/shared/utils/webviewScripts.ts`
-  - `src/renderer/src/store/appStore.ts`
-  - `src/main/services/webAiTools.ts`
-  - `src/renderer/src/components/pane-surfaces/terminal/TerminalPaneContent.tsx`
-  - `src/renderer/src/assets/agents/index.ts`
-  - `docs/DOCS_INDEX.md`
-- lesson(promoted): AgentProviderSettings.tsx 同时含模型能力与警告色改动，按文件暂存会把无关改动带进提交；跨主题的共享文件要按 hunk 拆或整体归入主改动那一组
-
-### 18:33 | Codex
-
-- done: 把浅色警告色从棕色 #92400E 改为琥珀 #AE5009，并把警告浅底拆成独立的 warning-tint token（amber-500 低透明度），避免前景为兼做底色被压成棕色
-- decision: 警告前景与浅底必须分开取值：同一个 token 兼做文字与底色时，测试要求文字叠自身透明度底仍达 4.5:1，前景只能被压成棕色；拆出 warning-tint 后前景可提到真琥珀
-- modified:
-  - `src/renderer/src/styles/themeTokens.css`
-  - `tailwind.config.js`
-  - `src/renderer/src/styles/themeTokens.test.ts`
-  - `src/renderer/src/assets/index.css`
-  - `src/renderer/src/components/workbench/markdown/bnTheme.css`
-  - `src/renderer/src/components/workbench/markdown/annotations/annotations.css`
-  - `src/renderer/src/components/workbench/markdown/diff/diffProjection.css`
-  - `src/renderer/src/components/workbench/docx-edit/WorkbenchDocxDocument.tsx`
-  - `src/renderer/src/components/workbench/agent/AgentMcpSettings.tsx`
-  - `DESIGN.md`
-- lesson(promoted): 把状态色同时当文字色和底色来源，会把文字可读性约束反向施加到色相上；拆分 tint token 比调单一色值更有效
-
-### 18:30 | Codex
-
-- done: 收敛 Agent 模型能力标记：移除图像输出/图像模型图标与相关目录元数据，仅保留灰色、无底色、无箭头的图像输入图标；模型选择器去掉选中勾选，供应商设置页与高保真原型同步。
-- context: 本机 Magpie /v1/models 只返回对话/Agent 模型，图像生成模型位于独立 Images 链路；完整构建与原型截图已复核。
-- decision: Agent 主模型只标记是否能读取图片；图像生成继续由独立 image_gen 工具承担，不作为可选 Agent 主模型。
-- modified:
-  - `src/renderer/src/components/workbench/agent/AgentModelCapabilities.tsx`
-  - `src/renderer/src/components/workbench/agent/agentModelCapabilityUtils.ts`
-  - `src/renderer/src/components/workbench/agent/AgentModelPicker.tsx`
-  - `src/renderer/src/components/workbench/agent/AgentProviderSettings.tsx`
-  - `docs/prototypes/agent-model-capability.html`
-  - `docs/DOCS_INDEX.md`
-
-### 18:15 | Codex
-
-- done: 在网页 AI 面板接入 Muse 的消息注入与统一发送、最新回复采集、旁聊追问和图片下载，默认列表紧跟 Grok
-- context: 侧边浏览器已登录实测普通文本、原会话继续发送、生成图片并触发原生下载，也重载验证了 /thread/new。隔离 MultiDeck 实例使用实测 DOM 结构的本地测试页验证多行草稿、统一发送、生成中进度过滤、一字回复、Markdown、原会话地址、PNG 原生落盘、旧轮图片隔离和新对话重置。验证了默认顺序及旧配置插入顺序。
-- decision: 用空白旁聊作为新对话入口。按最新用户消息划定回复与图片范围。合并缺失的默认平台选择器以保留已保存的自定义设置。升级时首次插入 Muse 到 Grok 后面，保留其他平台的相对顺序。
-- added:
-  - `src/renderer/src/assets/logos/muse.png`
-- modified:
-  - `src/renderer/src/store/appStore.ts`
-  - `src/shared/config/selectors.ts`
-  - `src/shared/utils/conversationUrl.ts`
-  - `src/shared/utils/webviewScripts.ts`
-  - `src/main/services/webAiTools.ts`
-- unresolved: 真实账户登录态已在侧边浏览器验证，隔离 Electron 实例尚未登录真实 Muse 账户，已登录 Webview 的端到端链路待产品内复验。
-
-### 17:57 | Codex
-
-- done: 为 Agent 模型目录与选择器接入图像输入、图像输出和仅文本能力图标，并完成纯文本模型贴图时的保留附件、禁用发送、提示卡片与一键筛选换模型交互
-- context: pnpm run lint、node/web 定向 tsc 与 pnpm run build 均通过；隔离开发实例通过 CDP 验证模型选择器与供应商设置能力图标、能力搜索、纯文本模型粘贴图片拦截、换到视觉模型后自动恢复，以及历史图片的非阻塞提示；未向真实模型供应商发送请求
-- decision: 图像输出只采用显式目录声明，缺失保持未知；待发送图片被纯文本模型拦截时保留附件并引导换模型，上下文已有图片只提示影响而不阻止继续文本对话
-- added:
-  - `src/renderer/src/components/workbench/agent/AgentModelCapabilities.tsx`
-  - `src/renderer/src/components/workbench/agent/agentModelCapabilityUtils.ts`
-- modified:
-  - `src/shared/types/agentRuntime.ts`
-  - `src/main/services/customGatewayProvider.ts`
-  - `src/main/services/modelCatalogEnricher.ts`
-  - `src/main/services/AgentSessionService.ts`
-  - `src/renderer/src/store/agentSessionStore.ts`
-  - `src/renderer/src/components/workbench/agent/AgentModelPicker.tsx`
-  - `src/renderer/src/components/workbench/agent/AgentProviderSettings.tsx`
-  - `src/renderer/src/components/workbench/agent/AgentComposer.tsx`
-
-### 17:41 | Codex
-
-- done: 将不支持图像输入的单行提示改为带背景和描边的卡片
-- modified:
-  - `docs/prototypes/agent-model-capability.html`
-
-### 17:12 | Codex
-
-- done: 将模型能力原型改为纯图标表达，并简化不支持图像输入时的提示
-- modified:
-  - `docs/prototypes/agent-model-capability.html`
-  - `docs/DOCS_INDEX.md`
-
-### 17:05 | Codex
-
-- done: 为 Agent 模型能力与图片输入制作高保真交互原型：模型选择器/供应商设置的能力徽标、纯文本模型贴图后的暂存与拦截发送、切换视觉模型后的自动恢复
-- decision: 原型采用“保留附件 + 禁用发送 + 就地提示 + 一键换模型”的软拦截方案，不丢用户粘贴内容
-- added:
-  - `docs/prototypes/agent-model-capability.html`
-- modified:
-  - `docs/DOCS_INDEX.md`
-- lesson: 高保真原型可直接复用 themeTokens.css 的明暗变量与真实组件文案；截图验证用 Chrome headless 配合 hash 预设状态
-
-### 16:55 | Codex
-
-- done: 在终端的一键启动 Agent 选项中新增 OpenCode，复用通用命令探测链路并接入官方品牌图标
-- context: 终端菜单自动以 opencode 探测安装状态并生成启动标签；lint、渲染侧类型检查与完整构建均通过，未做桌面界面点击验收
-- decision: 沿用 AGENT_LAUNCHERS 与 AgentBrandIcon 现有扩展点，不改主进程和 IPC
-- added:
-  - `src/renderer/src/assets/agents/opencode.svg`
-- modified:
-  - `src/renderer/src/components/pane-surfaces/terminal/TerminalPaneContent.tsx`
-  - `src/renderer/src/assets/agents/index.ts`
-
-### 16:36 | Codex
-
-- done: 提交 Agent 会话资产治理代码及其记忆记录，并基于 HEAD 重建 Windows NSIS 安装包
-- context: 本地提交 0c92fce4（会话资产与图片引用）和 57c9862c（记忆日志）；lint 与 tsconfig.node 定向类型检查通过；pnpm run build:win:nsis 退出码 0。产物 dist/MultiDeck.Setup.1.3.9.exe，148547537 字节，SHA256 01ef8121b81510e17c0a2491ed687c1dec651677222a9e841a852ade425276ea，Authenticode NotSigned；latest.yml 的 sha512/size 与产物一致。仅本地提交，未推送、未上传、未安装运行。
-- added:
-  - `patches/@earendil-works__pi-coding-agent@1.6.0.patch`
-  - `src/main/services/AgentSessionAssets.ts`
-- modified:
-  - `package.json`
-  - `pnpm-lock.yaml`
-  - `src/main/services/AgentSessionService.ts`
-  - `src/main/services/browserUse/browserUseTools.ts`
-  - `src/main/services/browserUse/index.ts`
-  - `src/main/services/webFetchTool.ts`
-  - `.memory/INDEX.md`
-  - `.memory/KNOWLEDGE.md`
-  - `SESSION_LOG.md`
-
-### 16:23 | Codex
-
-- done: 补充验证图片外置对真实存量会话的兼容性。解析开发版与安装版全部 104 个 Legacy JSONL 副本，并在 Windows 隔离实例抽取 5 个真实会话完成恢复、比对历史图字节、使用本机测试模型续聊以及落盘新回复。
-- context: 5 个样本覆盖开发版纯文本、用户图片、工具图片，以及安装版纯文本、工具图片。所有测试均使用隔离副本和 localhost 测试模型，原会话保持原路径与内容。
-- modified:
-  - `scratch/agent-assets-desktop/image-probe.mjs`
-
-### 16:17 | Codex
-
-- done: 完成 Agent 会话图片治理第二阶段。新会话及派生会话按内容保存一份图片，JSONL 写入附件引用，恢复时还原 pi 图片块，兼容旧版内嵌图片会话。
-- context: 主进程 TypeScript、全仓 lint、生产构建、两阶段定向探针均通过。Windows 隔离实例实际发送图片、捕获 Chromium 截图并重启，验证新旧历史的渲染层图片数据和续聊请求；重复附件复用原文件。
-- decision: 在当前 pi 1.6.0 的 JSONL 读写边界加可选编解码器。新浏览器截图在 pi 归一化后保存，模型与界面收到完整图片。已存在的会话沿用原格式。
-- added:
-  - `patches/@earendil-works__pi-coding-agent@1.6.0.patch`
-- modified:
-  - `package.json`
-  - `pnpm-lock.yaml`
-  - `src/main/services/AgentSessionAssets.ts`
-  - `src/main/services/AgentSessionService.ts`
-  - `src/main/services/browserUse/browserUseTools.ts`
-  - `src/main/services/browserUse/index.ts`
-- lesson(promoted): 图片附件外置应发生在会话持久化边界，内存中保留 pi 图片块。截图应在模型尺寸归一化后只保存一次，恢复历史时必须在会话树和模型上下文构建前还原图片。
-
-### 16:01 | Codex
-
-- done: 落实 Agent 工具资产治理第一阶段，将浏览器截图和 Web Fetch 全文按会话落盘，记录结构化相对引用，并接入分支复制、会话删除和写入暂存清理。
-- context: 主进程 TypeScript、全仓 lint、生产构建和定向夹具通过。Windows 隔离开发实例验证真实 Chromium JPEG、会话恢复、分支和删除。真实 Web Fetch 触发现有 SSRF 防护，因为本机 DNS 给公开域名返回保留地址。全文成功落盘和失败回退通过夹具验证。
-- decision: 现有 pi 图片消息与旧会话格式继续兼容。分支只复制所选历史引用的附件并更新其本机路径。自动过期清理限于本功能创建且超过 24 小时的未提交暂存文件。
-- added:
-  - `src/main/services/AgentSessionAssets.ts`
-- modified:
-  - `src/main/services/AgentSessionService.ts`
-  - `src/main/services/browserUse/browserUseTools.ts`
-  - `src/main/services/webFetchTool.ts`
-- lesson(promoted): 会话附件的相对引用应以会话目录为根。派生会话只复制选中分支实际引用的附件，并同步重定向历史中的受托管绝对路径。临时写入放在备份范围以外，失败或过期时仅回收本机制生成的暂存文件。
-
-### 13:00 | Codex
-
-- done: 提交当前工作区修改：无限画布原型与实施计划、开发刷新快捷键、选区发送到 Agent、主题配色与浏览器工具栏视觉调整；并重建 Windows NSIS 安装包
-- context: 用户要求先提交修改，随后重新打包安装包。提交前 lint、node/web 两侧 tsc 和主题契约测试通过；markdown 全量套件仅因本地缺少 scratch/markdown-inventory/corpus 夹具失败，与本次改动无关。
-- decision: 按可独立回滚主题拆分为六个本地提交：docs(workbench)、fix(shortcut)、feat(workbench)、style(theme)、style(workbench)、chore(memory)。未切分支、未推送。
-- added:
-  - `.memory/sessions/2026-12-11.md`
-- modified:
-  - `.memory/INDEX.md`
-  - `.memory/KNOWLEDGE.md`
-  - `SESSION_LOG.md`
-  - `TODO.md`
-- lesson: 提交包含独立 HTML 原型时，先按原文件行尾分别归一化（V1 CRLF、V2 LF），再删除尾随空格和末尾空行，避免 git diff --check 将 CRLF 误判为整文件尾随空白。
-- lesson: NSIS 构建完成后必须以新的 mtime、大小、hash 和 latest.yml 交叉确认；构建成功不等于安装或运行验收。
-
-### 12:55 | Codex
-
-- done: 统一文档工作台侧栏与浏览器地址栏视觉：移除编辑区/侧栏面板描边、深色模式设置卡片描边与浅色对齐、浏览器标签选中态对齐工具栏底色、地址栏加大上下内边距
-- modified:
-  - `src/renderer/src/pages/WorkbenchPage.tsx`
-  - `src/renderer/src/styles/themeTokens.css`
-  - `src/renderer/src/components/pane-surfaces/web/WebTabStrip.tsx`
-  - `src/renderer/src/components/pane-surfaces/web/BrowserAddressBar.tsx`
-- lesson(promoted): glass-panel 的描边是白色高光：浅色下叠在白底上色差仅 2.4 几乎不可见，深色 rgba(214,228,255,0.08) 却有 17.5，所以明暗观感不一致要调 token 而不是给组件补 dark: 分支
-
-### 12:49 | Codex
-
-- done: 拆分开发宿主刷新与浏览器页面刷新：移除全局 Ctrl+R/F5 重载，改为仅开发模式注册 Ctrl+Alt+R 重载主窗口并补齐文档
-- context: 用户反馈开发模式 Ctrl+R 不再刷新应用；浏览器面板快捷键链在 12ed4831 后将 Ctrl+R 作为页面刷新，继续使用全局 Ctrl+R 会导致语义冲突
-- decision: 采用用户标注的 Ctrl+Alt+R 作为开发专用主窗口刷新键；生产构建不注册，仅主窗口聚焦时生效；Ctrl+R 保留给浏览器页面刷新
-- modified:
-  - `src/main/shortcutManager.ts`
-  - `docs/BUILD_GUIDE.md`
-- lesson: 开发快捷键与浏览器保留键重叠时需按目标分层拆分，宿主 renderer 刷新应使用独立组合键而不是复用 Ctrl+R/F5
-- lesson: 全局快捷键必须检查 register 返回值并在失败时输出明确日志，否则并行实例或系统占用会静默失效
-
-### 12:48 | Codex
-
-- done: 补充自由工作台 Markdown 块菜单的 Agent 专属目标过滤，并完成最终 lint、渲染端类型检查和生产构建验证
-- context: pnpm run lint、npx tsc --noEmit -p tsconfig.web.json --composite false --incremental false、pnpm run build 均通过；未进行桌面运行时交互验收
-- modified:
-  - `src/renderer/src/components/workbench/markdown/plugins/slashMenu.tsx`
-  - `.memory/KNOWLEDGE.md`
-
-### 12:48 | Codex
-
-- done: 还原 Worker 类型徽章（worker/general）在浅色模式下的重构前文字色：text-info 改为 text-info-action
-- context: 重构前为 bg-blue-50 text-blue-700，重构后变成 bg-info/10 text-info（#1e40af），浅色偏深蓝
-- decision: 复用现有 info-action token，其明暗取值 #1d4ed8 / #93c5fd 与重构前 blue-700 / blue-300 逐位一致，无需新增 token
-- modified:
-  - `src/renderer/src/components/workbench/agent/workerShared.tsx`
-- unresolved: 未做 pnpm run dev 桌面视觉验收
-
-### 12:47 | Codex
-
-- done: 按最新反馈保留浏览器标签栏背景不变，仅将地址/工具栏深色背景提亮一档：新增 browser-toolbar 表面 token 并接入 BrowserAddressBar，同步主题契约测试与设计文档
-- context: 深色地址栏原为 22 24 30，提亮到 29 33 42；浅色及纸白/护眼阅读画布沿用原表面色，深色阅读画布同步提亮；WebTabStrip 最终无实际 diff
-- modified:
-  - `tailwind.config.js`
-  - `DESIGN.md`
-  - `src/renderer/src/components/pane-surfaces/web/BrowserAddressBar.tsx`
-  - `src/renderer/src/styles/themeTokens.css`
-  - `src/renderer/src/styles/themeTokens.test.ts`
-
-### 12:45 | Codex
-
-- done: 还原 Agent 面板图标在浅色模式下的重构前色值：新增 icon-success/danger/error/mindmap/drawio 语义 token，修正 20 处图标取色
-- context: 根因是 bb64a6fa 把图标从具体色阶换成 warning/success/danger 语义 token，而这些 token 浅色取值按文字对比度取深色；状态文字与徽章保持不变
-- decision: 琥珀与蓝直接复用 accent-amber / accent-amber-emphasis / accent-blue（浅色值已等于重构前），只新增 5 个 icon-* token；图标色阶与状态文字色分离
-- modified:
-  - `src/renderer/src/styles/themeTokens.css`
-  - `tailwind.config.js`
-  - `DESIGN.md`
-  - `src/renderer/src/styles/themeTokens.test.ts`
-  - `src/renderer/src/components/workbench/WorkbenchFileChip.tsx`
-  - `src/renderer/src/components/workbench/agent/ToolGroup.tsx`
-  - `src/renderer/src/components/workbench/agent/workerShared.tsx`
-  - `src/renderer/src/components/workbench/agent/ChangedFilesCard.tsx`
-  - `src/renderer/src/components/workbench/agent/AgentComposer.tsx`
-  - `src/renderer/src/components/workbench/agent/AgentHistoryMenu.tsx`
-  - `src/renderer/src/components/workbench/agent/BackgroundApprovalBanner.tsx`
-  - `src/renderer/src/components/workbench/agent/AgentTranscript.tsx`
-  - `src/renderer/src/components/workbench/agent/MarkdownRenderer.tsx`
-- lesson(promoted): 审计图标颜色漂移时不能只匹配颜色类与 <AppIcon> 同行的位置：颜色可能写在父级包裹元素上，Agent 面板还会复用 WorkbenchFileChip/FileTypeIcon 等共享组件，必须向上追溯父级并纳入共享组件
-- unresolved: 未做 pnpm run dev 桌面视觉验收；改动只保证浅色取值回到重构前，暗色取值未变
-
-### 12:26 | Codex
-
-- done: 修复浅色模式下关闭渐变后应用背景变成更深的蓝色：改用与渐变中段匹配的平涂底色
-- context: 渐变关闭时 --app-bg 直接取渐变最末端的 #ebf4ff（最暗、最饱和的蓝），导致背景突然加深；亮暗两个主题各新增 --app-bg-flat 承接关闭态底色
-- modified:
-  - `src/renderer/src/styles/themeTokens.css`
-- lesson(promoted): 渐变与平涂底色应成对定义（--app-bg / --app-bg-flat），不要在关闭态复用渐变端点色
-
-### 12:21 | Codex
-
-- done: 为所有工作台文字选区右键菜单增加“发送到Agent”，支持常规工作台副侧边栏 Agent 路由和自由工作台 Agent 面板创建/复用，追加草稿并聚焦但不自动发送
-- context: 用户确认按方案实施；保留工作区已有未提交改动
-- decision: 常规工作台复用 routeKbPanel(agent)；自由工作台优先当前聚焦 Agent，其次首个 Agent，无 Agent 时优先空槽位创建，否则新增 Agent，满载不替换面板
-- added:
-  - `src/renderer/src/components/workbench/agentSelection.ts`
-- modified:
-  - `src/renderer/src/components/CustomContextMenu.tsx`
-  - `src/renderer/src/components/free-workbench/companion/freeCompanionHost.ts`
-  - `src/renderer/src/components/workbench/WorkbenchPdfViewer.tsx`
-  - `src/renderer/src/components/workbench/WorkbenchSelectionMenu.tsx`
-  - `src/renderer/src/components/workbench/agentSelection.ts`
-  - `src/renderer/src/components/workbench/docx-edit/genoffice/GenOfficeEditorShell.tsx`
-  - `src/renderer/src/components/workbench/epub/WorkbenchEpubDocument.tsx`
-  - `src/renderer/src/components/workbench/markdown/MarkdownEditor.tsx`
-  - `src/renderer/src/components/workbench/markdown/consumers/SelectionMenuBridge.tsx`
-  - `src/renderer/src/components/workbench/shared/CompanionMenu.tsx`
-  - `src/renderer/src/components/workbench/shared/companion.ts`
-  - `src/renderer/src/components/workbench/useWorkbenchSelectionAi.tsx`
-- lesson(promoted): 右键选区动作需在统一菜单、伴读菜单、GenOffice 原生菜单和 Webview 菜单四条入口同步接线；Agent 发送只写对应实例草稿并通过面板路由/创建后重试聚焦
-
-### 11:58 | Codex
-
-- done: 统一 Agent 模型选择器思考强度滑块的深浅主题样式
-- context: 将轨道、渐变、圆点和滑块帽颜色抽为跨主题共享变量；组件仍使用主题 token 控制面板与文字
-- modified:
-  - `src/renderer/src/components/workbench/agent/AgentModelPicker.tsx`
-  - `src/renderer/src/styles/themeTokens.css`
-- lesson: 固定强度色阶控件的装饰色应在明暗主题间复用同一套 token，避免主题语义色改变控件视觉
-
-### 10:48 | Codex
-
-- done: 重打 Windows NSIS 安装包（1.3.9，含 12-17 之后的 EPUB/暗黑主题/Skill 图标改动）
-- context: 用户请求打包最新安装包；HEAD=3a676ef4；工作区仅有 docs 与 SESSION_LOG/TODO 未提交改动
-- lesson: build:win:nsis 会同时覆盖 dist/win-unpacked 与 dist/MultiDeck.Setup.<version>.exe，产物约 139MB，NotSigned
 
