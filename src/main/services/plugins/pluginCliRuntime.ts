@@ -1,8 +1,6 @@
-import { net } from 'electron'
-import { createHash } from 'crypto'
 import { existsSync } from 'fs'
-import { chmod, mkdir, rename, rm, writeFile } from 'fs/promises'
-import { delimiter, join } from 'path'
+import { chmod, mkdir, readFile, readdir, rename, rm, writeFile } from 'fs/promises'
+import { delimiter, dirname, join } from 'path'
 import { spawn, type ChildProcess } from 'child_process'
 import { gunzipSync } from 'zlib'
 import JSZip from 'jszip'
@@ -13,10 +11,16 @@ import type {
   PluginManifest
 } from '../../../shared/types/plugin'
 import { ensureAgentBinPath } from '../agentRuntimeEnv'
+import { getUpdateBuildConfig } from '../../updater/buildConfig'
+import { downloadAssetToFile } from '../previewExt/previewExtensionInstaller'
 
-const DOWNLOAD_TIMEOUT_MS = 120_000
+const DOWNLOAD_STALL_TIMEOUT_MS = 30_000
+const MAX_ARCHIVE_BYTES = 512 * 1024 * 1024
+const MAX_EXTRACTED_BYTES = 768 * 1024 * 1024
+const MAX_EXTRACTED_FILES = 2000
 const PROBE_TIMEOUT_MS = 10_000
 const ACTION_TIMEOUT_MS = 180_000
+const BYTES_PER_MB = 1024 * 1024
 
 interface CommandResult {
   code: number | null
@@ -31,6 +35,8 @@ interface ActiveAction {
   child: ChildProcess | null
 }
 
+type CliRuntimeAssetMap = NonNullable<PluginManifest['cliRuntime']>['assets']
+
 function platformAssetKey(): keyof CliRuntimeAssetMap | null {
   if (process.platform === 'win32' && process.arch === 'x64') return 'win32-x64'
   if (process.platform === 'darwin' && process.arch === 'arm64') return 'darwin-arm64'
@@ -39,12 +45,19 @@ function platformAssetKey(): keyof CliRuntimeAssetMap | null {
   return null
 }
 
-type CliRuntimeAssetMap = NonNullable<PluginManifest['cliRuntime']>['assets']
+function assetForPlatform(manifest: PluginManifest): CliRuntimeAsset | undefined {
+  const key = platformAssetKey()
+  return key ? manifest.cliRuntime?.assets[key] : undefined
+}
 
 function binaryFileName(manifest: PluginManifest): string {
   const runtime = manifest.cliRuntime
   if (!runtime) throw new Error('插件未定义 CLI 运行时')
   return process.platform === 'win32' ? `${runtime.binaryName}.exe` : runtime.binaryName
+}
+
+function formatMegabytes(bytes: number): string {
+  return (bytes / BYTES_PER_MB).toFixed(1)
 }
 
 function assertSafeArchivePath(rawPath: string): string {
@@ -61,25 +74,69 @@ function assertSafeArchivePath(rawPath: string): string {
   return path.replace(/^\.\//, '')
 }
 
+export interface ExtractedArchiveEntry {
+  path: string
+  kind: 'file' | 'directory'
+  data?: Buffer
+  mode: number
+}
+
+function stripArchiveRoot(entries: ExtractedArchiveEntry[]): ExtractedArchiveEntry[] {
+  const roots = new Set(entries.map((entry) => entry.path.split('/')[0]))
+  if (roots.size !== 1) return entries
+  const root = [...roots][0]
+  const prefix = `${root}/`
+  if (!entries.some((entry) => entry.path.startsWith(prefix))) return entries
+  const stripped: ExtractedArchiveEntry[] = []
+  for (const entry of entries) {
+    if (entry.path === root) continue
+    if (!entry.path.startsWith(prefix)) {
+      stripped.push(entry)
+      continue
+    }
+    const rest = entry.path.slice(prefix.length)
+    if (!rest) continue
+    stripped.push({ ...entry, path: rest })
+  }
+  return stripped
+}
+
 function readTarString(buffer: Buffer, offset: number, length: number): string {
   const raw = buffer.subarray(offset, offset + length)
   const end = raw.indexOf(0)
   return raw.subarray(0, end === -1 ? raw.length : end).toString('utf8').trim()
 }
 
-function parsePaxPath(buffer: Buffer): string | undefined {
-  const text = buffer.toString('utf8')
-  for (const line of text.split('\n')) {
-    const match = line.match(/^\d+ path=(.+)$/)
-    if (match) return match[1]
+function parsePaxHeaders(data: Buffer): Record<string, string> {
+  const result: Record<string, string> = {}
+  let offset = 0
+  while (offset < data.length) {
+    const space = data.indexOf(0x20, offset)
+    if (space === -1) break
+    const length = Number.parseInt(data.subarray(offset, space).toString('utf8'), 10)
+    if (!Number.isFinite(length) || length <= 0) break
+    const record = data
+      .subarray(space + 1, offset + length)
+      .toString('utf8')
+      .replace(/\n$/, '')
+    const equals = record.indexOf('=')
+    if (equals > 0) result[record.slice(0, equals)] = record.slice(equals + 1)
+    offset += length
   }
-  return undefined
+  return result
 }
 
-function extractTarFile(gzip: Buffer, wantedPath: string): Buffer {
+function readTarEntries(
+  gzip: Buffer,
+  limits: { maxTotalBytes: number; maxFiles: number }
+): ExtractedArchiveEntry[] {
   const tar = gunzipSync(gzip)
+  const entries: ExtractedArchiveEntry[] = []
   let offset = 0
   let pendingPath: string | undefined
+  let pendingSize: number | undefined
+  let totalBytes = 0
+  let fileCount = 0
   while (offset + 512 <= tar.length) {
     const header = tar.subarray(offset, offset + 512)
     if (header.every((byte) => byte === 0)) break
@@ -87,35 +144,157 @@ function extractTarFile(gzip: Buffer, wantedPath: string): Buffer {
     const prefix = readTarString(header, 345, 155)
     const fullName = prefix ? `${prefix}/${name}` : name
     const size = Number.parseInt(readTarString(header, 124, 12) || '0', 8)
+    const mode = Number.parseInt(readTarString(header, 100, 8) || '0', 8)
     const type = String.fromCharCode(header[156] || 48)
+    const isMeta = type === 'x' || type === 'g' || type === 'L' || type === 'K'
+    const effectiveSize = isMeta ? size : pendingSize ?? size
     const dataStart = offset + 512
-    const dataEnd = dataStart + size
-    if (!Number.isFinite(size) || dataEnd > tar.length) throw new Error('压缩包目录损坏')
-    const data = tar.subarray(dataStart, dataEnd)
-    if (type === 'x' || type === 'g') {
-      pendingPath = parsePaxPath(data) ?? pendingPath
-    } else if (type === 'L') {
-      pendingPath = data.toString('utf8').replace(/\0+$/, '')
-    } else {
-      const safeName = assertSafeArchivePath(pendingPath ?? fullName)
-      pendingPath = undefined
-      if (safeName === wantedPath && (type === '0' || type === '\0')) return Buffer.from(data)
+    const dataEnd = dataStart + effectiveSize
+    if (!Number.isFinite(effectiveSize) || effectiveSize < 0 || dataEnd > tar.length) {
+      throw new Error('压缩包目录损坏')
     }
-    offset = dataStart + Math.ceil(size / 512) * 512
+    const data = tar.subarray(dataStart, dataEnd)
+    offset = dataStart + Math.ceil(effectiveSize / 512) * 512
+
+    if (type === 'x') {
+      const pax = parsePaxHeaders(data)
+      if (pax.path) pendingPath = pax.path
+      if (pax.size) pendingSize = Number.parseInt(pax.size, 10)
+      continue
+    }
+    if (type === 'g' || type === 'K') continue
+    if (type === 'L') {
+      pendingPath = data.toString('utf8').replace(/\0+$/, '')
+      continue
+    }
+    const rawPath = pendingPath ?? fullName
+    pendingPath = undefined
+    pendingSize = undefined
+    if (type === '1' || type === '2') throw new Error('压缩包包含不支持的链接项')
+    const normalized = assertSafeArchivePath(rawPath).replace(/\/+$/, '')
+    if (type === '5') {
+      entries.push({ path: normalized, kind: 'directory', mode: 0o755 })
+      continue
+    }
+    if (type !== '0' && type !== '\0' && type !== '7') {
+      throw new Error('压缩包包含不支持的条目类型')
+    }
+    const content = Buffer.from(data)
+    totalBytes += content.length
+    fileCount += 1
+    if (totalBytes > limits.maxTotalBytes || fileCount > limits.maxFiles) {
+      throw new Error('压缩包内容超过大小限制')
+    }
+    entries.push({ path: normalized, kind: 'file', data: content, mode: mode || 0o644 })
   }
-  throw new Error(`压缩包中未找到 ${wantedPath}`)
+  return entries
+}
+
+function normalizeZipPermissions(value: number | string | null | undefined): number {
+  if (typeof value === 'number') return value
+  if (typeof value === 'string') {
+    const parsed = Number.parseInt(value, 8)
+    return Number.isFinite(parsed) ? parsed : 0
+  }
+  return 0
+}
+
+async function readZipEntries(
+  archive: Buffer,
+  limits: { maxTotalBytes: number; maxFiles: number }
+): Promise<ExtractedArchiveEntry[]> {
+  const zip = await JSZip.loadAsync(archive)
+  const entries: ExtractedArchiveEntry[] = []
+  let totalBytes = 0
+  let fileCount = 0
+  for (const entry of Object.values(zip.files)) {
+    const normalized = assertSafeArchivePath(entry.name).replace(/\/+$/, '')
+    if (!normalized) continue
+    const permissions = normalizeZipPermissions(entry.unixPermissions)
+    if (permissions !== 0 && (permissions & 0o170000) === 0o120000) {
+      throw new Error('压缩包包含不支持的链接项')
+    }
+    if (entry.dir) {
+      entries.push({ path: normalized, kind: 'directory', mode: 0o755 })
+      continue
+    }
+    const data = await entry.async('nodebuffer')
+    totalBytes += data.length
+    fileCount += 1
+    if (totalBytes > limits.maxTotalBytes || fileCount > limits.maxFiles) {
+      throw new Error('压缩包内容超过大小限制')
+    }
+    entries.push({ path: normalized, kind: 'file', data, mode: permissions & 0o777 || 0o644 })
+  }
+  return entries
+}
+
+/**
+ * 目录级解包：校验归档内路径安全，去掉统一顶层目录，保留 POSIX 可执行位。
+ * macOS 官方包只含签名后的 `CuaDriver.app`，这里补一个统一入口 shim。
+ */
+export async function extractDirectoryPackage(
+  asset: CliRuntimeAsset,
+  archive: Buffer,
+  destDir: string,
+  platform: NodeJS.Platform = process.platform,
+  limits: Partial<{ maxTotalBytes: number; maxFiles: number }> = {}
+): Promise<void> {
+  const resolvedLimits = {
+    maxTotalBytes: limits.maxTotalBytes ?? MAX_EXTRACTED_BYTES,
+    maxFiles: limits.maxFiles ?? MAX_EXTRACTED_FILES
+  }
+  const rawEntries = asset.archiveType === 'tar.gz'
+    ? readTarEntries(archive, resolvedLimits)
+    : await readZipEntries(archive, resolvedLimits)
+  const entries = stripArchiveRoot(rawEntries)
+  await mkdir(destDir, { recursive: true })
+  for (const entry of entries) {
+    const target = join(destDir, entry.path)
+    if (entry.kind === 'directory') {
+      await mkdir(target, { recursive: true })
+      continue
+    }
+    await mkdir(dirname(target), { recursive: true })
+    await writeFile(target, entry.data ?? Buffer.alloc(0))
+    if (platform !== 'win32') await chmod(target, (entry.mode & 0o777) | 0o600)
+  }
+  if (platform === 'darwin') {
+    const appBinary = join(destDir, 'CuaDriver.app', 'Contents', 'MacOS', 'cua-driver')
+    if (!existsSync(appBinary)) throw new Error('macOS CUA CLI 包缺少 CuaDriver.app')
+    const shimPath = join(destDir, asset.binaryRelPath)
+    const shim = [
+      '#!/bin/sh',
+      'DIR="$(cd "$(dirname "$0")" && pwd)"',
+      'exec "$DIR/CuaDriver.app/Contents/MacOS/cua-driver" "$@"',
+      ''
+    ].join('\n')
+    await writeFile(shimPath, shim, 'utf8')
+    await chmod(shimPath, 0o755)
+  }
 }
 
 async function extractBinary(asset: CliRuntimeAsset, archive: Buffer): Promise<Buffer> {
-  const wanted = assertSafeArchivePath(asset.binaryRelPath)
-  if (asset.archiveType === 'tar.gz') return extractTarFile(archive, wanted)
-  const zip = await JSZip.loadAsync(archive)
-  for (const entry of Object.values(zip.files)) {
-    assertSafeArchivePath(entry.name)
+  if (asset.archiveType === 'tar.gz') {
+    const want = assertSafeArchivePath(asset.binaryRelPath)
+    const entries = readTarEntries(archive, {
+      maxTotalBytes: MAX_EXTRACTED_BYTES,
+      maxFiles: MAX_EXTRACTED_FILES
+    })
+    for (const entry of stripArchiveRoot(entries)) {
+      if (entry.kind === 'file' && entry.path === want) return entry.data ?? Buffer.alloc(0)
+    }
+    throw new Error(`压缩包中未找到 ${want}`)
   }
-  const file = zip.file(wanted)
-  if (!file) throw new Error(`压缩包中未找到 ${wanted}`)
-  return file.async('nodebuffer')
+  const wanted = assertSafeArchivePath(asset.binaryRelPath)
+  const zip = await JSZip.loadAsync(archive)
+  const entries = Object.values(zip.files).filter((entry) => !entry.dir)
+  for (const entry of entries) assertSafeArchivePath(entry.name)
+  const direct = zip.file(wanted)
+  if (direct) return direct.async('nodebuffer')
+  const rooted = entries.find((entry) => entry.name.replace(/\\/g, '/').endsWith(`/${wanted}`))
+  if (!rooted) throw new Error(`压缩包中未找到 ${wanted}`)
+  return rooted.async('nodebuffer')
 }
 
 function quoteShellArg(value: string): string {
@@ -199,7 +378,35 @@ export class PluginCliRuntime {
     return join(this.agentDir, 'bin', binaryFileName(manifest))
   }
 
+  private managedDirectory(manifest: PluginManifest): string {
+    const runtime = manifest.cliRuntime
+    if (!runtime) throw new Error('插件未定义 CLI 运行时')
+    return join(this.agentDir, 'plugins', manifest.id, runtime.pinnedVersion)
+  }
+
+  /** 目录包的受管安装目录；单文件二进制包返回 null。 */
+  public getManagedInstallDir(manifest: PluginManifest): string | null {
+    const asset = assetForPlatform(manifest)
+    return asset?.layout === 'directory' ? this.managedDirectory(manifest) : null
+  }
+
+  public isInstalled(manifest: PluginManifest): boolean {
+    const dir = this.getManagedInstallDir(manifest)
+    if (dir) {
+      const asset = assetForPlatform(manifest)
+      return Boolean(asset) && existsSync(join(dir, asset!.binaryRelPath))
+    }
+    return existsSync(this.managedPath(manifest))
+  }
+
   private resolveCommand(manifest: PluginManifest): { command: string; source: 'managed' | 'system' } | null {
+    const dir = this.getManagedInstallDir(manifest)
+    if (dir) {
+      const asset = assetForPlatform(manifest)
+      if (!asset) return null
+      const managed = join(dir, asset.binaryRelPath)
+      return existsSync(managed) ? { command: managed, source: 'managed' } : null
+    }
     const managed = this.managedPath(manifest)
     if (existsSync(managed)) return { command: managed, source: 'managed' }
     const runtime = manifest.cliRuntime
@@ -215,6 +422,13 @@ export class PluginCliRuntime {
     try {
       const versionResult = await this.runCommand(manifest.id, resolved.command, runtime.probeCmd, PROBE_TIMEOUT_MS)
       const version = `${versionResult.stdout}\n${versionResult.stderr}`.trim().split(/\r?\n/)[0]
+      if (!runtime.statusCmd) {
+        return {
+          installed: true,
+          source: resolved.source,
+          ...(version ? { version } : {})
+        }
+      }
       let loggedIn: boolean | undefined
       let configured: boolean | undefined
       try {
@@ -244,47 +458,111 @@ export class PluginCliRuntime {
   public async install(manifest: PluginManifest): Promise<void> {
     const runtime = manifest.cliRuntime
     if (!runtime) throw new Error('插件未定义 CLI 运行时')
-    const key = platformAssetKey()
-    const asset = key ? runtime.assets[key] : undefined
+    const asset = assetForPlatform(manifest)
     if (!asset) throw new Error(`当前平台没有可用的 ${manifest.name} CLI`)
     const action = this.begin(manifest.id)
+    const pluginRoot = join(this.agentDir, 'plugins', manifest.id)
+    const workDir = join(pluginRoot, `.tmp-${process.pid}-${Date.now()}`)
     this.emit({ pluginId: manifest.id, channel: 'cli', phase: 'started', message: '正在下载 CLI' })
     try {
-      const signal = AbortSignal.any([action.controller.signal, AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS)])
-      const response = await net.fetch(asset.url, { signal })
-      if (!response.ok) throw new Error(`CLI 下载失败（HTTP ${response.status}）`)
-      const archive = Buffer.from(await response.arrayBuffer())
-      const actual = createHash('sha256').update(archive).digest('hex')
-      if (actual.toLowerCase() !== asset.sha256.toLowerCase()) {
+      await mkdir(workDir, { recursive: true })
+      const archivePath = join(workDir, 'archive')
+      const download = await downloadAssetToFile(asset.url, archivePath, {
+        config: getUpdateBuildConfig(),
+        signal: action.controller.signal,
+        maxBytes: MAX_ARCHIVE_BYTES,
+        stallTimeoutMs: DOWNLOAD_STALL_TIMEOUT_MS,
+        onProgress: (received, total) => {
+          const percent = total && total > 0 ? Math.min(99, Math.floor((received / total) * 100)) : undefined
+          const detail = total && total > 0
+            ? `${formatMegabytes(received)} / ${formatMegabytes(total)} MB`
+            : `${formatMegabytes(received)} MB`
+          this.emit({
+            pluginId: manifest.id,
+            channel: 'cli',
+            phase: 'progress',
+            message: `正在下载 ${detail}`,
+            ...(percent !== undefined ? { progressPercent: percent } : {})
+          })
+        }
+      })
+      if (download.sha256.toLowerCase() !== asset.sha256.toLowerCase()) {
         throw new Error('CLI 下载校验失败：SHA-256 不匹配')
       }
-      const binary = await extractBinary(asset, archive)
       if (action.controller.signal.aborted) throw new Error('操作已取消')
-      const targetDir = join(this.agentDir, 'bin')
-      await mkdir(targetDir, { recursive: true })
-      const target = this.managedPath(manifest)
-      const temp = `${target}.tmp-${process.pid}-${Date.now()}`
-      try {
-        await writeFile(temp, binary)
-        if (process.platform !== 'win32') await chmod(temp, 0o755)
-        await rename(temp, target)
-      } finally {
-        await rm(temp, { force: true }).catch(() => undefined)
+      const archive = await readFile(archivePath)
+
+      if (asset.layout === 'directory') {
+        const extractDir = join(workDir, 'extract')
+        this.emit({ pluginId: manifest.id, channel: 'cli', phase: 'progress', message: '正在解压' })
+        await extractDirectoryPackage(asset, archive, extractDir, process.platform)
+        if (!existsSync(join(extractDir, asset.binaryRelPath))) {
+          throw new Error(`压缩包中未找到 ${asset.binaryRelPath}`)
+        }
+        const targetDir = this.managedDirectory(manifest)
+        await mkdir(dirname(targetDir), { recursive: true })
+        await rm(targetDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+        await rename(extractDir, targetDir)
+        await this.pruneOtherVersions(pluginRoot, runtime.pinnedVersion)
+      } else {
+        const binary = await extractBinary(asset, archive)
+        if (action.controller.signal.aborted) throw new Error('操作已取消')
+        const targetDir = join(this.agentDir, 'bin')
+        await mkdir(targetDir, { recursive: true })
+        const target = this.managedPath(manifest)
+        const temp = `${target}.tmp-${process.pid}-${Date.now()}`
+        try {
+          await writeFile(temp, binary)
+          if (process.platform !== 'win32') await chmod(temp, 0o755)
+          await rename(temp, target)
+        } finally {
+          await rm(temp, { force: true }).catch(() => undefined)
+        }
+        ensureAgentBinPath(this.agentDir)
       }
-      ensureAgentBinPath(this.agentDir)
       this.emit({ pluginId: manifest.id, channel: 'cli', phase: 'completed', message: 'CLI 已安装' })
     } catch (error) {
       const cancelled = action.controller.signal.aborted
+      const message = cancelled ? '操作已取消' : error instanceof Error ? error.message : String(error)
       this.emit({
         pluginId: manifest.id,
         channel: 'cli',
         phase: cancelled ? 'cancelled' : 'error',
-        message: error instanceof Error ? error.message : String(error)
+        message
       })
+      if (cancelled) throw new Error('操作已取消')
       throw error
     } finally {
+      await rm(workDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 150 }).catch(() => undefined)
       this.finish(manifest.id, action)
     }
+  }
+
+  private async pruneOtherVersions(pluginRoot: string, keepVersion: string): Promise<void> {
+    try {
+      const entries = await readdir(pluginRoot, { withFileTypes: true })
+      for (const entry of entries) {
+        if (!entry.isDirectory() || entry.name === keepVersion || entry.name.startsWith('.tmp-')) continue
+        await rm(join(pluginRoot, entry.name), { recursive: true, force: true }).catch(() => undefined)
+      }
+    } catch {
+      // 版本清理是收尾优化，不影响本次安装结果。
+    }
+  }
+
+  /** 卸载时删除受管二进制或目录包；目录删除前调用方必须先停掉占用文件的进程。 */
+  public async removeManaged(manifest: PluginManifest): Promise<void> {
+    const dir = this.getManagedInstallDir(manifest)
+    if (dir) {
+      await rm(join(this.agentDir, 'plugins', manifest.id), {
+        recursive: true,
+        force: true,
+        maxRetries: 5,
+        retryDelay: 200
+      }).catch(() => undefined)
+      return
+    }
+    await rm(this.managedPath(manifest), { force: true, maxRetries: 5, retryDelay: 150 }).catch(() => undefined)
   }
 
   public async runAction(
@@ -294,7 +572,7 @@ export class PluginCliRuntime {
     const runtime = manifest.cliRuntime
     if (!runtime) throw new Error('插件未定义 CLI 运行时')
     const resolved = this.resolveCommand(manifest)
-    if (!resolved) throw new Error('请先安装飞书 CLI')
+    if (!resolved) throw new Error(`请先安装 ${manifest.name} CLI`)
     const command = actionName === 'init'
       ? runtime.initCmd
       : actionName === 'login'
@@ -302,7 +580,17 @@ export class PluginCliRuntime {
         : actionName === 'logout'
           ? runtime.logoutCmd
           : runtime.statusCmd
-    if (!command) throw new Error('CLI 不支持该操作')
+    if (!command) {
+      if (actionName === 'status') {
+        const state = await this.inspect(manifest)
+        if (!state.installed || state.lastError) {
+          throw new Error(state.lastError || `${manifest.name} CLI 未安装`)
+        }
+        this.emit({ pluginId: manifest.id, channel: 'cli', phase: 'completed' })
+        return { code: 0, stdout: state.version ?? '', stderr: '', timedOut: false, cancelled: false }
+      }
+      throw new Error('CLI 不支持该操作')
+    }
     const action = this.begin(manifest.id)
     this.emit({ pluginId: manifest.id, channel: 'cli', phase: 'started', message: `正在执行 ${actionName}` })
     try {

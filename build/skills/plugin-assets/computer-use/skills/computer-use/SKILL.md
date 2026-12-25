@@ -9,9 +9,9 @@ Operate one exact target, observe it narrowly, act by element, and verify the us
 
 ## MultiDeck 运行契约
 
-MultiDeck 把 `cua-driver` 运行时随应用提供，并只通过 Agent shell 的 `cua-driver` 命令调用；本 skill 不会把底层动作默认注册为模型工具。
+MultiDeck 通过内置的 Computer Use 插件按需安装 `cua-driver` 运行时（插件在设置 → 插件中安装或停用），并只通过 Agent shell 的 `cua-driver` 命令调用；本 skill 不会把底层动作默认注册为模型工具。
 
-- 先用 `cua-driver --version` 确认运行时存在。找不到命令时直接说明当前安装缺少 Computer Use 运行时，不要自行下载、升级、安装或改用其他自动化工具。
+- 先用 `cua-driver --version` 确认运行时存在。找不到命令时直接说明 Computer Use 插件尚未安装或已停用，并提示用户在设置 → 插件中安装或启用；不要自行下载、升级、安装或改用其他自动化工具。
 - 宿主要在第一条 `cua-driver` 命令获准执行前启动应用私有的 `cua-driver` daemon，并把端点放入 `MULTIDECK_CUA_SOCKET`。`--version`、`list-tools`、`describe`、`manifest` 等本地查询直接调用；所有连接 daemon 的命令都必须在子命令前传 `--socket`：Windows PowerShell 用 `cua-driver --socket "$env:MULTIDECK_CUA_SOCKET" <command> ...`，POSIX shell 用 `cua-driver --socket "$MULTIDECK_CUA_SOCKET" <command> ...`。
 - 下方参考文档中的 CLI 示例为了通用性可能省略 `--socket`；在 MultiDeck 中一律先把 `--socket` 插到子命令之前，再按示例传其余参数。
 - 如果 `MULTIDECK_CUA_SOCKET` 为空或 daemon 状态异常，直接说明 Computer Use 运行时未就绪。不要省略 `--socket` 去连接用户默认服务，不要自行启动或停止 daemon，不要配置 MCP，也不要执行 `update`、`skills`、`autostart`、`connect` 或修改权限配置。

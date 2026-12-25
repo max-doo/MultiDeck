@@ -68,42 +68,6 @@ const SEARCH_TOOLS = [
   },
 ];
 
-/*
- * Computer Use skill 的 CLI 运行时。CLI 包只带执行所需的二进制，不带 SDK/头文件；
- * 版本与归档 SHA-256 固定，避免开发机和用户机器各自命中不同系统安装。
- * macOS 的 CLI 包只分发签名的 CuaDriver.app，下面会补一个 cua-driver shim，
- * 让 Agent shell 仍以统一命令调用。
- */
-const CUA_DRIVER = {
-  version: "0.85.0",
-  platforms: {
-    "win32-x64": {
-      archive: "cua-driver-rs-0.85.0-windows-x86_64-cli.zip",
-      sha256: "2220e19dd76c30886cac74245a850a4ba4584dd927a6469b887023b8d7c5f240",
-    },
-    "win32-arm64": {
-      archive: "cua-driver-rs-0.85.0-windows-arm64-cli.zip",
-      sha256: "a99660ac459b31349ff0fbc91afec534d03b59a76a8b2477b77b5d966517a114",
-    },
-    "darwin-arm64": {
-      archive: "cua-driver-rs-0.85.0-darwin-arm64-cli.tar.gz",
-      sha256: "88d4c8f6171045948f8a67896ba61e52db949a586f45d9952456d53639704d9b",
-    },
-    "darwin-x64": {
-      archive: "cua-driver-rs-0.85.0-darwin-x86_64-cli.tar.gz",
-      sha256: "995b04cb00c815bcf3b117065d49263c107fb0cef78aca9344df31aa250022ac",
-    },
-    "linux-x64": {
-      archive: "cua-driver-rs-0.85.0-linux-x86_64-cli.tar.gz",
-      sha256: "c4923535c44a171b6e688c4bcbda0ab104b928470b47de81828d83fd114b3880",
-    },
-    "linux-arm64": {
-      archive: "cua-driver-rs-0.85.0-linux-arm64-cli.tar.gz",
-      sha256: "1f2a4c2338b13534322f272e9e0a94f5efec5d5d10f358046a6947168e9eb54a",
-    },
-  },
-};
-
 /** 平台键 → 上游 release 资产名后缀（与 pi 的 getReleaseTarget 保持一致）。 */
 const RELEASE_TARGETS = {
   "win32-x64": { target: "x86_64-pc-windows-msvc", ext: "zip" },
@@ -226,114 +190,6 @@ async function fetchSearchTool(tool, platformKey, destDir) {
 function searchToolsDirFor(platformKey) {
   // 惰性求值：本函数在 repoRoot 声明之后才被调用，避免模块顶层的暂时性死区。
   return path.join(repoRoot, "build", "runtime", "search-tools", platformKey);
-}
-
-function cuaDriverDirFor(platformKey) {
-  return path.join(repoRoot, "build", "runtime", "cua-driver", platformKey);
-}
-
-function cuaDriverExecutable(platformKey) {
-  if (platformKey.startsWith("win32")) return "cua-driver.exe";
-  return "cua-driver";
-}
-
-async function fetchCuaDriver(platformKey, destDir) {
-  const spec = CUA_DRIVER.platforms[platformKey];
-  if (!spec) throw new Error("[prepare-runtime] CUA driver 不支持的平台 " + platformKey);
-  const sha256 = (data) => createHash("sha256").update(data).digest("hex");
-  const cacheRoot = path.join(repoRoot, "scratch", "cua-driver-archives");
-  const cachedArchive = path.join(cacheRoot, spec.archive);
-  fs.mkdirSync(cacheRoot, { recursive: true });
-
-  let buffer;
-  try {
-    buffer = fs.readFileSync(cachedArchive);
-  } catch (error) {
-    if (error.code !== "ENOENT") throw error;
-  }
-  const download = !buffer || sha256(buffer) !== spec.sha256;
-  if (download) {
-    const url = "https://github.com/trycua/cua/releases/download/cua-driver-rs-v" +
-      CUA_DRIVER.version + "/" + spec.archive;
-    console.log("[prepare-runtime] downloading " + spec.archive);
-    const response = await fetch(url, { signal: AbortSignal.timeout(120_000) });
-    if (!response.ok) throw new Error("[prepare-runtime] 下载失败 HTTP " + response.status + ": " + url);
-    buffer = Buffer.from(await response.arrayBuffer());
-    const actual = sha256(buffer);
-    if (actual !== spec.sha256) {
-      throw new Error("[prepare-runtime] " + spec.archive + " 校验失败：期望 " + spec.sha256 + "，实际 " + actual);
-    }
-  }
-
-  const executable = cuaDriverExecutable(platformKey);
-  const markerPath = path.join(destDir, ".cua-driver.sha256");
-  let installed = false;
-  try {
-    installed = fs.readFileSync(markerPath, "utf8").trim() === spec.sha256 &&
-      fs.existsSync(path.join(destDir, platformKey.startsWith("darwin") ? "CuaDriver.app" : executable));
-  } catch (error) {
-    if (error.code !== "ENOENT") throw error;
-  }
-  if (installed) {
-    if (download) fs.writeFileSync(cachedArchive, buffer);
-    console.log("[prepare-runtime] cua-driver " + CUA_DRIVER.version + " (" + platformKey + ") up-to-date");
-    return;
-  }
-
-  const tmpRoot = fs.mkdtempSync(path.join(cacheRoot, "cua-driver-"));
-  const archivePath = path.join(tmpRoot, spec.archive);
-  try {
-    fs.writeFileSync(archivePath, buffer);
-    const systemTar = process.platform === "win32" && process.env.SystemRoot
-      ? path.join(process.env.SystemRoot, "System32", "tar.exe")
-      : "";
-    execFileSync(systemTar && fs.existsSync(systemTar) ? systemTar : "tar", [
-      "xf", archivePath, "-C", tmpRoot,
-    ], { stdio: "pipe" });
-
-    const entries = fs.readdirSync(tmpRoot, { withFileTypes: true })
-      .filter((entry) => entry.name !== path.basename(archivePath));
-    const sourceDir = entries.length === 1 && entries[0].isDirectory()
-      ? path.join(tmpRoot, entries[0].name)
-      : tmpRoot;
-    if (platformKey.startsWith("darwin") &&
-        !fs.existsSync(path.join(sourceDir, "CuaDriver.app", "Contents", "MacOS", "cua-driver"))) {
-      throw new Error("[prepare-runtime] macOS CUA CLI 包缺少 CuaDriver.app");
-    }
-
-    fs.rmSync(destDir, { recursive: true, force: true });
-    fs.mkdirSync(path.dirname(destDir), { recursive: true });
-    fs.cpSync(sourceDir, destDir, { recursive: true, preserveTimestamps: true });
-
-    if (platformKey.startsWith("darwin")) {
-      const shim = [
-        "#!/bin/sh",
-        'DIR="$(cd "$(dirname "$0")" && pwd)"',
-        'exec "$DIR/CuaDriver.app/Contents/MacOS/cua-driver" "$@"',
-        "",
-      ].join("\n");
-      const shimPath = path.join(destDir, "cua-driver");
-      fs.writeFileSync(shimPath, shim, "utf8");
-      fs.chmodSync(shimPath, 0o755);
-    } else if (!platformKey.startsWith("win32")) {
-      fs.chmodSync(path.join(destDir, "cua-driver"), 0o755);
-      try {
-        fs.chmodSync(path.join(destDir, "cua-cursor-theme"), 0o755);
-      } catch {
-        // 旧版或精简包可能不带独立光标进程，不阻断主 CLI。
-      }
-    }
-    fs.writeFileSync(markerPath, spec.sha256 + "\n", "utf8");
-    if (download) fs.writeFileSync(cachedArchive, buffer);
-    console.log(
-      "[prepare-runtime] cua-driver " + CUA_DRIVER.version + " (" + platformKey + ") bundled: " +
-      (sizeOf(destDir) / 1024 / 1024).toFixed(1) + " MB"
-    );
-  } finally {
-    if (path.dirname(tmpRoot) === cacheRoot && path.basename(tmpRoot).startsWith("cua-driver-")) {
-      fs.rmSync(tmpRoot, { recursive: true, force: true });
-    }
-  }
 }
 
 /** 深度优先遍历（不递归进符号链接），返回文件绝对路径列表 */
@@ -504,12 +360,9 @@ for (const platformKey of targetPlatforms) {
   }
 }
 console.log(`[prepare-runtime] search tools bundled for: ${targetPlatforms.join(", ")}`);
-for (const platformKey of targetPlatforms) {
-  if (CUA_DRIVER.platforms[platformKey]) {
-    await fetchCuaDriver(platformKey, cuaDriverDirFor(platformKey));
-  }
-}
-console.log(`[prepare-runtime] computer-use runtime ready for: ${targetPlatforms.join(", ")}`);
+// Computer Use 运行时改为内置 CLI 插件按需从上游下载，不再随包；清掉旧构建残留，
+// 避免 extraResources 把历史二进制继续打进安装包。
+fs.rmSync(path.join(repoRoot, "build", "runtime", "cua-driver"), { recursive: true, force: true });
 
 // 4. skill npm 依赖预装（幂等：package.json mtime 未变且 node_modules 存在则跳过）。
 // 目录分层：internal/ 下是侧边 Agent 的挂载根，multideck-cli 在根部（外部 agent 专属），

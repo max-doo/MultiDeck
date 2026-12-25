@@ -213,7 +213,7 @@ export function AgentPluginsSettings({
   }
 
   const handleInstall = async (plugin: PluginView): Promise<void> => {
-    if (!isKeylessInstallable(plugin)) {
+    if (plugin.manifest.carrier === 'cli' || !isKeylessInstallable(plugin)) {
       setSetupPluginId(plugin.manifest.id)
       return
     }

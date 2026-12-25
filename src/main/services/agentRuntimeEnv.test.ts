@@ -10,7 +10,7 @@ vi.mock('electron', () => ({
   }
 }))
 
-import { ensureAgentBinPath } from './agentRuntimeEnv'
+import { addManagedRuntimePath, ensureAgentBinPath, removeManagedRuntimePath } from './agentRuntimeEnv'
 
 function pathKey(): string {
   return Object.keys(process.env).find((key) => key.toLowerCase() === 'path') ?? 'PATH'
@@ -50,5 +50,22 @@ describe('ensureAgentBinPath', () => {
     expect(entries[0]).toBe(binDir)
     expect(entries.filter((entry) => entry.toLowerCase() === binDir.toLowerCase())).toHaveLength(1)
     expect(entries).toContain(basePath)
+  })
+
+  it('adds and removes a managed CLI directory from PATH at runtime', async () => {
+    const basePath = join(tempRoot, 'existing')
+    const managedDir = join(tempRoot, 'plugins', 'computer-use', '0.85.0')
+    await mkdir(managedDir, { recursive: true })
+    process.env[envKey] = basePath
+
+    addManagedRuntimePath(managedDir)
+    addManagedRuntimePath(managedDir)
+    let entries = (process.env[envKey] ?? '').split(delimiter).filter(Boolean)
+    expect(entries[0]).toBe(managedDir)
+    expect(entries.filter((entry) => entry.toLowerCase() === managedDir.toLowerCase())).toHaveLength(1)
+
+    removeManagedRuntimePath(managedDir)
+    entries = (process.env[envKey] ?? '').split(delimiter).filter(Boolean)
+    expect(entries).toEqual([basePath])
   })
 })

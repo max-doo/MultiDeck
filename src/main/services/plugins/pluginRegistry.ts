@@ -2,6 +2,53 @@ import type { PluginManifest } from '../../../shared/types/plugin'
 
 const PLUGINS: PluginManifest[] = [
   {
+    id: 'computer-use',
+    name: 'Computer Use',
+    vendor: 'trycua',
+    category: 'automation',
+    description: '让 Agent 操作真实桌面应用：定位窗口、点击、输入并验证结果。',
+    icon: 'ads_click',
+    carrier: 'cli',
+    cliRuntime: {
+      binaryName: 'cua-driver',
+      pinnedVersion: '0.85.0',
+      assets: {
+        'win32-x64': {
+          url: 'https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.85.0/cua-driver-rs-0.85.0-windows-x86_64-cli.zip',
+          sha256: '2220e19dd76c30886cac74245a850a4ba4584dd927a6469b887023b8d7c5f240',
+          archiveType: 'zip',
+          binaryRelPath: 'cua-driver.exe',
+          layout: 'directory'
+        },
+        'darwin-arm64': {
+          url: 'https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.85.0/cua-driver-rs-0.85.0-darwin-arm64-cli.tar.gz',
+          sha256: '88d4c8f6171045948f8a67896ba61e52db949a586f45d9952456d53639704d9b',
+          archiveType: 'tar.gz',
+          binaryRelPath: 'cua-driver',
+          layout: 'directory'
+        },
+        'darwin-x64': {
+          url: 'https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.85.0/cua-driver-rs-0.85.0-darwin-x86_64-cli.tar.gz',
+          sha256: '995b04cb00c815bcf3b117065d49263c107fb0cef78aca9344df31aa250022ac',
+          archiveType: 'tar.gz',
+          binaryRelPath: 'cua-driver',
+          layout: 'directory'
+        },
+        'linux-x64': {
+          url: 'https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.85.0/cua-driver-rs-0.85.0-linux-x86_64-cli.tar.gz',
+          sha256: 'c4923535c44a171b6e688c4bcbda0ab104b928470b47de81828d83fd114b3880',
+          archiveType: 'tar.gz',
+          binaryRelPath: 'cua-driver',
+          layout: 'directory'
+        }
+      },
+      probeCmd: ['--version']
+    },
+    skills: ['computer-use'],
+    auth: { modeId: 'local', label: '本地运行', kind: 'none' },
+    version: 1
+  },
+  {
     id: 'firecrawl',
     name: 'Firecrawl',
     vendor: 'Firecrawl',

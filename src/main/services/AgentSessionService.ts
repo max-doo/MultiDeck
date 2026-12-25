@@ -48,8 +48,9 @@ import { parseMode, registerMcpToolResolver } from './permissionPolicy'
 import { AgentResourceLoader } from './AgentResourceLoader'
 import { AgentSessionAssets } from './AgentSessionAssets'
 import { getBundledSkillsRoot } from './bundledSkills'
-import { getBundledCuaDriverPath, getBundledNodeHostExe, getCliBundlePath } from './agentRuntimeEnv'
+import { getBundledNodeHostExe, getCliBundlePath } from './agentRuntimeEnv'
 import { CuaDriverHost, getCuaDriverSocketPath } from './CuaDriverHost'
+import { resolveCuaDriverBinary } from './cuaDriverRuntime'
 import { ComputerUseIndicator } from './ComputerUseIndicator'
 import { excludedShellTools, shellEnvironmentPrompt, shellToolForPlatform, shellToolModifiers } from './shell'
 import { createWebSearchTool } from './webSearchTool'
@@ -1388,7 +1389,7 @@ export class AgentSessionService {
     })
     this.mcpConfigService = new McpConfigService(this.agentDir, store)
     this.cuaDriverHost = new CuaDriverHost(
-      getBundledCuaDriverPath(),
+      () => resolveCuaDriverBinary(),
       getCuaDriverSocketPath(this.agentDir)
     )
     this.computerUseIndicator = new ComputerUseIndicator()
@@ -7431,6 +7432,11 @@ export class AgentSessionService {
 
   public getMcpConfigService(): McpConfigService {
     return this.mcpConfigService
+  }
+
+  /** 插件停用、卸载或重装前停掉应用私有 CUA daemon；同一会话内之后仍可再次启动。 */
+  public async stopCuaDriverHost(): Promise<void> {
+    await this.cuaDriverHost.stop()
   }
 
   public getMcpBridgeError(): string | null {

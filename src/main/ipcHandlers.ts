@@ -42,6 +42,7 @@ import { initBrowserUseService } from './services/browserUse'
 import { registerWorkspaceTeardownHook } from './services/workbenchService'
 import { setDiffReviewEventEmitter, setDiffReviewEnabledPredicate } from './services/diffReviewService'
 import { AgentSessionService } from './services/AgentSessionService'
+import { activateCuaDriverRuntime, deactivateCuaDriverRuntime } from './services/cuaDriverRuntime'
 import { PluginService } from './services/PluginService'
 import { TerminalService } from './services/TerminalService'
 import { formatTerminalUpdateBlocker } from './services/terminalActivity'
@@ -82,6 +83,15 @@ export async function registerIpcHandlers(
       },
       openExternal: (url) => {
         void shell.openExternal(url)
+      },
+      onCliRuntimeChange: async ({ pluginId, installed, enabled, installDir }) => {
+        if (pluginId !== 'computer-use') return
+        if (installed && enabled) {
+          activateCuaDriverRuntime(installDir)
+          return
+        }
+        await agentSessionService.stopCuaDriverHost()
+        deactivateCuaDriverRuntime()
       }
     })
     await pluginService.init()

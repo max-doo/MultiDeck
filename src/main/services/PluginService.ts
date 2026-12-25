@@ -58,6 +58,16 @@ export interface PluginServiceDeps {
   agentBridge: PluginSkillBridge
   emitAuthEvent: (event: PluginAuthEvent) => void
   openExternal: (url: string) => void
+  /**
+   * 受管 CLI 目录包（如 Computer Use）的运行时状态变化：安装/启用/停用/卸载/启动对账。
+   * 宿主据此启动或停止私有 daemon，并把受管目录加进或移出 PATH。
+   */
+  onCliRuntimeChange?: (state: {
+    pluginId: string
+    installed: boolean
+    enabled: boolean
+    installDir: string
+  }) => void | Promise<void>
 }
 
 interface PendingRedirect {
@@ -124,6 +134,7 @@ export class PluginService {
       this.bridgeError = errorMessage(error)
       this.bridge = null
     }
+    await this.reconcileCliRuntimes()
   }
 
   public async dispose(): Promise<void> {
@@ -281,6 +292,7 @@ export class PluginService {
     for (const skillName of record.installedSkillNames) {
       this.deps.agentBridge.setSkillDisabled(skillName, !enabled)
     }
+    await this.syncCliRuntime(manifest, record)
     return this.viewFor(id)
   }
 
@@ -327,14 +339,17 @@ export class PluginService {
       }
     }
     await this.removePluginSkillDir(id)
-    const managedBinary = record?.managedBinary?.fileName ??
-      (manifest.cliRuntime ? (process.platform === 'win32' ? `${manifest.cliRuntime.binaryName}.exe` : manifest.cliRuntime.binaryName) : null)
-    if (managedBinary) {
-      await rm(join(this.deps.agentDir, 'bin', managedBinary), { force: true }).catch(() => undefined)
+    if (manifest.carrier === 'cli' && manifest.cliRuntime) {
+      await this.deactivateCliRuntime(manifest)
+      await this.cli.removeManaged(manifest)
+    } else {
+      const managedBinary = record?.managedBinary?.fileName ??
+        (manifest.cliRuntime ? (process.platform === 'win32' ? `${manifest.cliRuntime.binaryName}.exe` : manifest.cliRuntime.binaryName) : null)
+      if (managedBinary) {
+        await rm(join(this.deps.agentDir, 'bin', managedBinary), { force: true }).catch(() => undefined)
+      }
     }
-    const records = this.records()
-    delete records[id]
-    this.deps.store.set(PLUGIN_STORE_KEY, records)
+    this.deleteRecord(id)
   }
 
   public async testConnection(input: PluginTestConnectionInput): Promise<PluginTestConnectionResult> {
@@ -580,30 +595,33 @@ export class PluginService {
     if (manifest.carrier !== 'cli' || !manifest.cliRuntime) throw new Error('该插件不是 CLI 插件')
     if (input.action === 'install') {
       await this.assertSkillConflicts(manifest)
-      await this.cli.install(manifest)
-      let copied: string[] = []
+      const previous = this.records()[input.id]
+      await this.deactivateCliRuntime(manifest)
       try {
-        copied = await this.copyPluginSkills(manifest)
+        await this.cli.install(manifest)
+        const copied = await this.copyPluginSkills(manifest)
+        const record: PluginInstallRecord = {
+          installedAt: previous?.installedAt ?? Date.now(),
+          version: manifest.version,
+          authMode: manifest.auth.modeId,
+          installedSkillNames: previous?.installedSkillNames ?? copied,
+          managedBinary: {
+            fileName: process.platform === 'win32'
+              ? `${manifest.cliRuntime.binaryName}.exe`
+              : manifest.cliRuntime.binaryName,
+            version: manifest.cliRuntime.pinnedVersion
+          }
+        }
+        this.saveRecord(input.id, record)
+        await this.syncCliRuntime(manifest, record)
       } catch (error) {
-        const fileName = process.platform === 'win32'
-          ? `${manifest.cliRuntime.binaryName}.exe`
-          : manifest.cliRuntime.binaryName
-        await rm(join(this.deps.agentDir, 'bin', fileName), { force: true }).catch(() => undefined)
+        await this.deactivateCliRuntime(manifest)
+        await this.cli.removeManaged(manifest)
+        await this.removePluginSkillDir(manifest.id)
+        if (previous) this.saveRecord(input.id, previous)
+        else this.deleteRecord(input.id)
         throw error
       }
-      const previous = this.records()[input.id]
-      this.saveRecord(input.id, {
-        installedAt: previous?.installedAt ?? Date.now(),
-        version: manifest.version,
-        authMode: manifest.auth.modeId,
-        installedSkillNames: previous?.installedSkillNames ?? copied,
-        managedBinary: {
-          fileName: process.platform === 'win32'
-            ? `${manifest.cliRuntime.binaryName}.exe`
-            : manifest.cliRuntime.binaryName,
-          version: manifest.cliRuntime.pinnedVersion
-        }
-      })
       return { state: await this.cli.inspect(manifest) }
     }
     await this.cli.runAction(manifest, input.action)
@@ -696,17 +714,20 @@ export class PluginService {
       })
     }
     const installedSkills = record?.installedSkillNames ?? []
-    const installed = Boolean(record)
+    const cliInstalled = manifest.carrier === 'cli' && Boolean(record) && Boolean(cliState?.installed)
+    const installed = manifest.carrier === 'cli' ? cliInstalled : Boolean(record)
     let enabled = false
     let status: PluginStatus = installed ? 'needs_auth' : 'not_installed'
     if (manifest.carrier === 'cli') {
+      const requiresLogin = Boolean(manifest.cliRuntime?.statusCmd)
       const skillsDisabled = installedSkills.length > 0 &&
         installedSkills.every((name) => disabledSkills.has(name))
-      enabled = installed && Boolean(cliState?.installed) && cliState?.loggedIn === true && !skillsDisabled
+      const ready = cliInstalled && !cliState?.lastError && (!requiresLogin || cliState?.loggedIn === true)
+      enabled = ready && !skillsDisabled
       if (installed) {
         status = cliState?.lastError
           ? 'error'
-          : !cliState?.loggedIn
+          : requiresLogin && !cliState?.loggedIn
             ? 'needs_auth'
             : skillsDisabled
               ? 'disabled'
@@ -760,6 +781,53 @@ export class PluginService {
     const records = this.records()
     records[id] = record
     this.deps.store.set(PLUGIN_STORE_KEY, records)
+  }
+
+  private deleteRecord(id: string): void {
+    const records = this.records()
+    delete records[id]
+    this.deps.store.set(PLUGIN_STORE_KEY, records)
+  }
+
+  private isRecordEnabled(record: PluginInstallRecord): boolean {
+    const skills = record.installedSkillNames ?? []
+    if (skills.length === 0) return true
+    const disabled = new Set(this.deps.agentBridge.getDisabledSkills())
+    return !skills.every((name) => disabled.has(name))
+  }
+
+  /** 把受管目录包 CLI 的当前状态同步给宿主（PATH 与 daemon 生命周期）。 */
+  private async syncCliRuntime(
+    manifest: PluginManifest,
+    record?: PluginInstallRecord
+  ): Promise<void> {
+    if (!this.deps.onCliRuntimeChange || manifest.carrier !== 'cli' || !manifest.cliRuntime) return
+    const installDir = this.cli.getManagedInstallDir(manifest)
+    if (!installDir) return
+    const current = record ?? this.records()[manifest.id]
+    const installed = Boolean(current) && this.cli.isInstalled(manifest)
+    const enabled = installed && current ? this.isRecordEnabled(current) : false
+    await this.deps.onCliRuntimeChange({ pluginId: manifest.id, installed, enabled, installDir })
+  }
+
+  /** 安装/重装/卸载前先让宿主停掉占用受管目录的进程并撤销 PATH。 */
+  private async deactivateCliRuntime(manifest: PluginManifest): Promise<void> {
+    if (!this.deps.onCliRuntimeChange || manifest.carrier !== 'cli' || !manifest.cliRuntime) return
+    const installDir = this.cli.getManagedInstallDir(manifest)
+    if (!installDir) return
+    await this.deps.onCliRuntimeChange({
+      pluginId: manifest.id,
+      installed: false,
+      enabled: false,
+      installDir
+    })
+  }
+
+  private async reconcileCliRuntimes(): Promise<void> {
+    for (const manifest of listPluginManifests()) {
+      if (manifest.carrier !== 'cli') continue
+      await this.syncCliRuntime(manifest).catch(() => undefined)
+    }
   }
 
   private requireManifest(id: string): PluginManifest {

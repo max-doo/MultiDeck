@@ -1,6 +1,6 @@
 export type PluginCarrier = 'mcp' | 'cli'
 
-export type PluginCategory = 'collaboration' | 'notes' | 'search' | 'dev_design'
+export type PluginCategory = 'collaboration' | 'notes' | 'search' | 'dev_design' | 'automation'
 
 export type PluginStatus =
   | 'not_installed'
@@ -70,6 +70,11 @@ export interface CliRuntimeAsset {
   sha256: string
   archiveType: 'zip' | 'tar.gz'
   binaryRelPath: string
+  /**
+   * 'directory' 表示归档是完整目录包，整体解包到 agentDir/plugins/<id>/<version>/ 并保留
+   * 可执行权限；缺省为单文件二进制包，只抽取 binaryRelPath 到 agentDir/bin/。
+   */
+  layout?: 'directory'
 }
 
 export interface CliRuntimeTemplate {
@@ -77,7 +82,8 @@ export interface CliRuntimeTemplate {
   pinnedVersion: string
   assets: Partial<Record<'win32-x64' | 'darwin-arm64' | 'darwin-x64' | 'linux-x64', CliRuntimeAsset>>
   probeCmd: string[]
-  statusCmd: string[]
+  /** 需要交互登录的 CLI 才提供；缺省表示装好即就绪、无登录态。 */
+  statusCmd?: string[]
   initCmd?: string[]
   loginCmd?: string[]
   logoutCmd?: string[]

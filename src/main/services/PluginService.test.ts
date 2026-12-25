@@ -61,10 +61,32 @@ function setOAuthSignInMock(mock: OAuthSignInMock | null): void {
 
 vi.mock('./plugins/pluginCliRuntime', () => ({
   PluginCliRuntime: class {
+    private state(): { installed: boolean; installDir: string | null; installs: number; removed: number } {
+      return (globalThis as unknown as {
+        __pluginCliRuntimeState: { installed: boolean; installDir: string | null; installs: number; removed: number }
+      }).__pluginCliRuntimeState
+    }
     async inspect(): Promise<Record<string, unknown>> {
-      return { installed: false, source: 'none' }
+      const state = this.state()
+      if (!state.installed) return { installed: false, source: 'none' }
+      return { installed: true, source: 'managed', version: '0.85.0' }
     }
     async install(): Promise<void> {
+      const state = this.state()
+      state.installed = true
+      state.installs += 1
+      await Promise.resolve()
+    }
+    getManagedInstallDir(manifest: { id: string }): string | null {
+      return manifest.id === 'computer-use' ? this.state().installDir : null
+    }
+    isInstalled(): boolean {
+      return this.state().installed
+    }
+    async removeManaged(): Promise<void> {
+      const state = this.state()
+      state.installed = false
+      state.removed += 1
       await Promise.resolve()
     }
     async runAction(): Promise<Record<string, unknown>> {
@@ -140,6 +162,14 @@ async function setup(
 ) {
   const agentDir = await mkdtemp(join(tmpdir(), 'multideck-plugin-'))
   tempDirs.push(agentDir)
+  const cliState = {
+    installed: false,
+    installDir: join(agentDir, 'plugins', 'computer-use', '0.85.0'),
+    installs: 0,
+    removed: 0
+  }
+  ;(globalThis as unknown as { __pluginCliRuntimeState: typeof cliState }).__pluginCliRuntimeState = cliState
+  const events: Array<{ pluginId: string; installed: boolean; enabled: boolean; installDir: string }> = []
   const store = new MemoryStore()
   const mcp = new FakeMcpConfigService()
   const disabled = new Set<string>()
@@ -169,10 +199,13 @@ async function setup(
     mcpConfigService: mcp as unknown as McpConfigService,
     agentBridge,
     emitAuthEvent: () => undefined,
-    openExternal: () => undefined
+    openExternal: () => undefined,
+    onCliRuntimeChange: (state) => {
+      events.push(state)
+    }
   })
   await service.init()
-  return { service, mcp, disabled, agentDir, removedCredentials }
+  return { service, mcp, disabled, agentDir, removedCredentials, events, cliState }
 }
 
 async function pluginView(service: PluginService, id: string): Promise<PluginView> {
@@ -389,5 +422,36 @@ describe('PluginService', () => {
     expect(result.mcpBridgeError).toBe('MCP 内核不可用')
     expect(feishu?.lastError).toBeUndefined()
     expect(feishu?.status).toBe('not_installed')
+  })
+
+  it('Computer Use 安装挂载 Skill 并同步宿主运行时，停用和卸载会先撤销运行时', async () => {
+    const { service, disabled, agentDir, events, cliState } = await setup()
+    await service.cliAction({ id: 'computer-use', action: 'install' })
+    const skillFile = join(agentDir, 'skills', 'plugin-computer-use', 'computer-use', 'SKILL.md')
+    expect(existsSync(skillFile)).toBe(true)
+    expect(cliState.installs).toBe(1)
+    expect(events.at(-1)).toEqual({
+      pluginId: 'computer-use',
+      installed: true,
+      enabled: true,
+      installDir: cliState.installDir
+    })
+    const installed = await pluginView(service, 'computer-use')
+    expect(installed.installed).toBe(true)
+    expect(installed.status).toBe('enabled')
+    expect(installed.enabled).toBe(true)
+
+    await service.setEnabled('computer-use', false)
+    expect(disabled.has('computer-use')).toBe(true)
+    expect(events.at(-1)).toMatchObject({ installed: true, enabled: false })
+
+    await service.setEnabled('computer-use', true)
+    expect(events.at(-1)).toMatchObject({ installed: true, enabled: true })
+
+    await service.uninstall('computer-use')
+    expect(events.at(-1)).toMatchObject({ installed: false, enabled: false })
+    expect(cliState.removed).toBe(1)
+    expect(existsSync(skillFile)).toBe(false)
+    expect((await pluginView(service, 'computer-use')).installed).toBe(false)
   })
 })

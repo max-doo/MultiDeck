@@ -15,7 +15,8 @@ export const PLUGIN_CATEGORY_OPTIONS: Array<{ value: PluginCategory | 'all'; lab
   { value: 'collaboration', label: '办公协作' },
   { value: 'notes', label: '笔记与知识库' },
   { value: 'search', label: '检索与抓取' },
-  { value: 'dev_design', label: '开发与设计' }
+  { value: 'dev_design', label: '开发与设计' },
+  { value: 'automation', label: '桌面与自动化' }
 ]
 
 export const PLUGIN_STATUS_META: Record<PluginStatus, { label: string; className: string }> = {
@@ -102,7 +103,8 @@ export function getCliSummary(plugin: PluginView): string | null {
   if (!state.installed) return state.lastError || 'CLI 未安装'
   const source = state.source === 'managed' ? '受管' : state.source === 'system' ? '本机' : ''
   const version = state.version ? ` ${state.version}` : ''
-  const login = state.loggedIn ? '已登录' : state.configured ? '待登录' : '待初始化'
+  const requiresLogin = Boolean(plugin.manifest.cliRuntime?.statusCmd)
+  const login = !requiresLogin ? '' : state.loggedIn ? '已登录' : state.configured ? '待登录' : '待初始化'
   return [`${source} CLI${version}`.trim(), login, state.lastError].filter(Boolean).join(' · ')
 }
 

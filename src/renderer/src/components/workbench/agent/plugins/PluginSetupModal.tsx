@@ -46,9 +46,23 @@ const CLI_STEPS: Array<{ id: Exclude<CliStep, 'done'>; label: string }> = [
   { id: 'status', label: '验证登录态' }
 ]
 
+const LOCAL_CLI_STEPS: Array<{ id: Exclude<CliStep, 'done'>; label: string }> = [
+  { id: 'install', label: '安装 CLI' }
+]
+
+function cliNeedsLogin(plugin: PluginView): boolean {
+  const runtime = plugin.manifest.cliRuntime
+  return Boolean(runtime && (runtime.statusCmd || runtime.initCmd || runtime.loginCmd))
+}
+
+function cliStepsFor(plugin: PluginView): Array<{ id: Exclude<CliStep, 'done'>; label: string }> {
+  return cliNeedsLogin(plugin) ? CLI_STEPS : LOCAL_CLI_STEPS
+}
+
 function initialCliStep(plugin: PluginView): CliStep {
   const state = plugin.cliState
   if (!state?.installed) return 'install'
+  if (!cliNeedsLogin(plugin)) return 'done'
   if (!state.configured) return 'init'
   if (!state.loggedIn) return 'login'
   return 'status'
@@ -434,7 +448,7 @@ export function PluginSetupModal({
       }
       setCliRunning(false)
       await onChanged()
-      if (action === 'install') setCliStep('init')
+      if (action === 'install') setCliStep(cliNeedsLogin(plugin) ? 'init' : 'done')
       else if (action === 'init') setCliStep('login')
       else if (action === 'login') setCliStep('status')
       else if (action === 'status') setCliStep('done')
@@ -776,7 +790,10 @@ export function PluginSetupModal({
   )
 
   const renderCli = (): JSX.Element => {
-    const currentIndex = cliStep === 'done' ? CLI_STEPS.length : CLI_STEPS.findIndex((step) => step.id === cliStep)
+    const steps = cliStepsFor(plugin)
+    const needsLogin = cliNeedsLogin(plugin)
+    const binaryName = plugin.manifest.cliRuntime?.binaryName || '官方 CLI'
+    const currentIndex = cliStep === 'done' ? steps.length : steps.findIndex((step) => step.id === cliStep)
     const activeStep = cliStep === 'done' ? null : cliStep
     return (
       <div className="space-y-4">
@@ -786,7 +803,7 @@ export function PluginSetupModal({
           </div>
           <div className="min-w-0 flex-1">
             <div className="text-label font-medium text-fg-primary">
-              {plugin.manifest.cliRuntime?.binaryName || '官方 CLI'}
+              {binaryName}
               {plugin.manifest.cliRuntime?.pinnedVersion ? ` ${plugin.manifest.cliRuntime.pinnedVersion}` : ''}
             </div>
             <div className="text-caption text-fg-muted">
@@ -796,35 +813,39 @@ export function PluginSetupModal({
             </div>
           </div>
         </div>
-        <div className="grid grid-cols-4 gap-2">
-          {CLI_STEPS.map((step, index) => {
-            const complete = index < currentIndex
-            const active = step.id === activeStep
-            return (
-              <div
-                key={step.id}
-                className={`rounded-lg border px-2 py-2 text-center ${
-                  active
-                    ? 'border-primary/40 bg-primary-fill/10 text-primary'
-                    : complete
-                      ? 'border-success/30 bg-success/10 text-success'
-                      : 'border-border-subtle bg-surface-subtle text-fg-muted'
-                }`}
-              >
-                <div className="flex items-center justify-center gap-1 text-tiny font-semibold">
-                  {complete ? <AppIcon name="check" size={12} /> : <span>{index + 1}</span>}
+        {needsLogin && (
+          <div className="grid grid-cols-4 gap-2">
+            {steps.map((step, index) => {
+              const complete = index < currentIndex
+              const active = step.id === activeStep
+              return (
+                <div
+                  key={step.id}
+                  className={`rounded-lg border px-2 py-2 text-center ${
+                    active
+                      ? 'border-primary/40 bg-primary-fill/10 text-primary'
+                      : complete
+                        ? 'border-success/30 bg-success/10 text-success'
+                        : 'border-border-subtle bg-surface-subtle text-fg-muted'
+                  }`}
+                >
+                  <div className="flex items-center justify-center gap-1 text-tiny font-semibold">
+                    {complete ? <AppIcon name="check" size={12} /> : <span>{index + 1}</span>}
+                  </div>
+                  <div className="mt-1 text-caption">{step.label}</div>
                 </div>
-                <div className="mt-1 text-caption">{step.label}</div>
-              </div>
-            )
-          })}
-        </div>
+              )
+            })}
+          </div>
+        )}
         <div className="rounded-lg border border-warning/30 bg-warning-tint/10 px-3 py-2 text-caption text-warning">
-          bypass 模式下，Shell 通道中的 lark-cli 会被自动放行；发送消息、删除文档等高风险操作不会再次确认。
+          bypass 模式下，Shell 通道中的 {binaryName} 会被自动放行；高风险操作不会再次确认。
         </div>
-        <div className="text-caption text-fg-muted">
-          首次初始化需在飞书开放平台创建个人应用；本机已安装的 lark-cli 会自动复用。
-        </div>
+        {needsLogin && (
+          <div className="text-caption text-fg-muted">
+            首次初始化需在{plugin.manifest.vendor}开放平台创建个人应用；本机已安装的 {binaryName} 会自动复用。
+          </div>
+        )}
         {cliMessage && <div className="text-caption text-fg-muted">{cliMessage}</div>}
         {cliProgress !== undefined && (
           <div className="h-1.5 overflow-hidden rounded-full bg-surface-active">
@@ -868,7 +889,7 @@ export function PluginSetupModal({
                     : '验证登录态'}
             </Button>
           ) : null}
-          {plugin.cliState?.loggedIn && (
+          {needsLogin && plugin.cliState?.loggedIn && (
             <Button
               variant="ghost"
               size="sm"
@@ -906,6 +927,7 @@ export function PluginSetupModal({
   )
 
   const renderBody = (): JSX.Element => {
+    if (plugin.manifest.carrier === 'cli' && plugin.manifest.cliRuntime) return renderCli()
     if (authSpec.kind === 'api-key') return renderApiKey()
     if (authSpec.kind === 'paste-url') return renderPasteUrl()
     if (authSpec.kind === 'oauth') return renderOAuth()
@@ -915,7 +937,7 @@ export function PluginSetupModal({
 
   const renderFooter = (): JSX.Element => {
     const isCredentialForm = authSpec.kind === 'api-key' || authSpec.kind === 'paste-url'
-    if (authSpec.kind === 'cli-interactive') {
+    if (plugin.manifest.carrier === 'cli' && plugin.manifest.cliRuntime) {
       return (
         <ModalFooter>
           <Button variant="secondary" size="sm" onClick={() => void onClose()} disabled={modalBusy}>

@@ -7,12 +7,16 @@ function pathEnvKey(): string {
   return Object.keys(process.env).find((key) => key.toLowerCase() === 'path') ?? 'PATH'
 }
 
+function samePathEntry(a: string, b: string): boolean {
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
+}
+
 function prependPath(dir: string): void {
   if (!existsSync(dir)) return
   const key = pathEnvKey()
   const current = process.env[key] ?? ''
   const entries = current.split(delimiter).filter(Boolean)
-  if (entries.some((entry) => entry.toLowerCase() === dir.toLowerCase())) return
+  if (entries.some((entry) => samePathEntry(entry, dir))) return
   process.env[key] = [dir, current].filter(Boolean).join(delimiter)
 }
 
@@ -22,16 +26,20 @@ function getAgentRuntimeDir(): string {
     : join(app.getAppPath(), 'build', 'runtime')
 }
 
-/** 随包 Computer Use CLI 的绝对路径；开发机尚未准备运行时或平台未打包时返回 null。 */
-export function getBundledCuaDriverPath(): string | null {
-  const executable = process.platform === 'win32' ? 'cua-driver.exe' : 'cua-driver'
-  const candidate = join(
-    getAgentRuntimeDir(),
-    'cua-driver',
-    `${process.platform}-${process.arch}`,
-    executable
-  )
-  return existsSync(candidate) ? candidate : null
+/** 受管 CLI（目录包）安装后把其目录前置进 PATH；目录不存在时忽略。 */
+export function addManagedRuntimePath(dir: string): void {
+  prependPath(dir)
+}
+
+/** 停用或卸载受管 CLI 时从 PATH 移除其目录，避免停用后仍能被 shell 解析到。 */
+export function removeManagedRuntimePath(dir: string): void {
+  const key = pathEnvKey()
+  const current = process.env[key]
+  if (!current) return
+  const entries = current.split(delimiter).filter(Boolean)
+  const next = entries.filter((entry) => !samePathEntry(entry, dir))
+  if (next.length === entries.length) return
+  process.env[key] = next.join(delimiter)
 }
 
 /** 托管 CLI 首次落盘后调用，使当前进程后续创建的 Agent shell 立即看到该目录。 */
@@ -59,9 +67,8 @@ export function ensureAgentBinPath(agentDir: string): void {
  *   写进去会互相污染），只把随包目录前置进 PATH；find/grep 的 spawn 不传 env，
  *   继承主进程环境，commandExists 同样读 process.env.PATH，因此 PATH 命中即可。
  *   目录按平台+架构分（mac 同时产出 x64 与 arm64），这里只取当前 process.arch 那一份。
- * - PATH 前置随包 cua-driver（resources/runtime/cua-driver/<platform>-<arch>）：
- *   computer-use skill 只通过 shell 调用它，不注册常驻 MCP 工具。前置后开发态与
- *   安装态都命中同一校验版本，不依赖用户机器另行安装、也不会被系统 PATH 的旧版抢占。
+ * - Computer Use 的 cua-driver 不再随包：内置 CLI 插件按需下载到 agentDir/plugins，
+ *   安装或启用后由插件生命周期把受管目录前置进 PATH，停用或卸载时移除。
  *
  * ELECTRON_RUN_AS_NODE 绝不在这里设置——写进 process.env 会被 Chromium 子进程
  * 继承导致整个应用退化，它只能存在于 spawnHook/shim 的子进程作用域。
@@ -81,8 +88,6 @@ export function initAgentRuntimeEnv(store: Store<Record<string, unknown>>): void
   // 用户 PATH 里的旧版 fd/rg 不应改变 find/grep 的行为。
   prependPath(searchToolsDir)
   prependPath(join(agentDir, 'bin'))
-  const cuaDriverPath = getBundledCuaDriverPath()
-  if (cuaDriverPath) prependPath(dirname(cuaDriverPath))
 
   if (app.isPackaged) {
     const shimDir = join(runtimeDir, 'bin')

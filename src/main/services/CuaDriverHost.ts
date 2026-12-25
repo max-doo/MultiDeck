@@ -51,20 +51,26 @@ export function getCuaDriverSocketPath(scope: string): string {
 
 /**
  * 应用私有的 CUA Driver 运行时。只在首个 Agent 会话装配扩展时启动，整个应用
- * 共用一个 daemon；CLI 仍由模型按需调用。退出时先发送正常 stop，再兜底终止子进程。
+ * 共用一个 daemon；CLI 仍由模型按需调用。
+ *
+ * 二进制路径由解析器动态提供：Computer Use 作为内置 CLI 插件按需安装，停用、
+ * 卸载或同一会话内重装都会改变路径。`stop()` 可重入且停止后允许再次 `start()`；
+ * `dispose()` 是退出期一次性封口。
  */
 export class CuaDriverHost {
   private child: ChildProcess | null = null
   private startPromise: Promise<boolean> | null = null
   private stopping = false
+  private disposed = false
+  private activeBinaryPath: string | null = null
 
   constructor(
-    private readonly binaryPath: string | null,
+    private readonly resolveBinaryPath: () => string | null,
     readonly socketPath: string
   ) {}
 
   public async start(): Promise<boolean> {
-    if (!this.binaryPath || this.stopping) return false
+    if (this.disposed || this.stopping || !this.resolveBinaryPath()) return false
     if (!this.startPromise) {
       this.startPromise = this.startInternal().finally(() => {
         this.startPromise = null
@@ -73,35 +79,53 @@ export class CuaDriverHost {
     return this.startPromise
   }
 
-  public async dispose(): Promise<void> {
-    this.stopping = true
-    if (this.startPromise) await this.startPromise.catch(() => false)
-    const child = this.child
-    if (!child) return
-    this.child = null
-
-    await runCommand(
-      this.binaryPath!,
-      ['stop', '--socket', this.socketPath],
-      STOP_TIMEOUT_MS
-    ).catch(() => undefined)
-    if (child.exitCode === null) {
-      await delay(150)
-      if (child.exitCode === null) child.kill()
+  /** 停止当前 daemon 并允许后续重新启动（停用/卸载/重装时调用）。 */
+  public async stop(): Promise<void> {
+    if (this.stopping) {
+      if (this.startPromise) await this.startPromise.catch(() => false)
+      return
     }
-    if (process.env.MULTIDECK_CUA_SOCKET === this.socketPath) {
-      delete process.env.MULTIDECK_CUA_SOCKET
+    this.stopping = true
+    try {
+      if (this.startPromise) await this.startPromise.catch(() => false)
+      const child = this.child
+      this.child = null
+      const binaryPath = this.resolveBinaryPath() ?? this.activeBinaryPath
+      if (child) {
+        if (binaryPath) {
+          await runCommand(
+            binaryPath,
+            ['stop', '--socket', this.socketPath],
+            STOP_TIMEOUT_MS
+          ).catch(() => undefined)
+        }
+        if (child.exitCode === null) {
+          await delay(150)
+          if (child.exitCode === null) child.kill()
+        }
+      }
+      this.activeBinaryPath = null
+      if (process.env.MULTIDECK_CUA_SOCKET === this.socketPath) {
+        delete process.env.MULTIDECK_CUA_SOCKET
+      }
+    } finally {
+      this.stopping = false
     }
   }
 
-  private publishEndpoint(): void {
+  public async dispose(): Promise<void> {
+    this.disposed = true
+    await this.stop()
+  }
+
+  private publishEndpoint(binaryPath: string): void {
+    this.activeBinaryPath = binaryPath
     process.env.MULTIDECK_CUA_SOCKET = this.socketPath
   }
 
-  private async isReady(): Promise<boolean> {
-    if (!this.binaryPath) return false
+  private async isReady(binaryPath: string): Promise<boolean> {
     const result = await runCommand(
-      this.binaryPath,
+      binaryPath,
       ['status', '--socket', this.socketPath],
       PROBE_TIMEOUT_MS
     )
@@ -109,14 +133,16 @@ export class CuaDriverHost {
   }
 
   private async startInternal(): Promise<boolean> {
-    if (!this.binaryPath) return false
-    if (await this.isReady()) {
-      this.publishEndpoint()
+    const binaryPath = this.resolveBinaryPath()
+    if (!binaryPath) return false
+    if (await this.isReady(binaryPath)) {
+      this.publishEndpoint(binaryPath)
       return true
     }
+    if (this.stopping || this.disposed) return false
 
     const child = spawn(
-      this.binaryPath,
+      binaryPath,
       ['serve', '--embedded', '--socket', this.socketPath],
       {
         windowsHide: true,
@@ -139,10 +165,10 @@ export class CuaDriverHost {
     })
 
     const deadline = Date.now() + START_TIMEOUT_MS
-    while (Date.now() < deadline && !exited && !this.stopping) {
+    while (Date.now() < deadline && !exited && !this.stopping && !this.disposed) {
       await delay(100)
-      if (await this.isReady()) {
-        this.publishEndpoint()
+      if (await this.isReady(binaryPath)) {
+        this.publishEndpoint(binaryPath)
         return true
       }
     }

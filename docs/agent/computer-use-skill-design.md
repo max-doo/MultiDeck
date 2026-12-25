@@ -4,7 +4,7 @@
 
 ## 结论
 
-MultiDeck 以 `trycua/cua` 的 CUA Driver `0.85.0` 作为 Computer Use 的底层运行时，内置名为 `computer-use` 的 Skill，并通过 Agent shell 中的 `cua-driver` CLI 调用。应用在首条获准执行的 `cua-driver` 命令前启动一个应用私有的 daemon，端点由 `MULTIDECK_CUA_SOCKET` 注入；它不连接也不停止用户自己的默认 CUA 服务。
+MultiDeck 以 `trycua/cua` 的 CUA Driver `0.85.0` 作为 Computer Use 的底层运行时，通过内置 CLI 插件 `computer-use` 按需从上游官方 Release 下载，并通过 Agent shell 中的 `cua-driver` CLI 调用。插件安装后会把名为 `computer-use` 的 Skill 挂载进 Agent；应用在首条获准执行的 `cua-driver` 命令前启动一个应用私有的 daemon，端点由 `MULTIDECK_CUA_SOCKET` 注入；它不连接也不停止用户自己的默认 CUA 服务。
 
 模型始终能看到 Skill 的名称和一句用途描述；完整 `SKILL.md`、平台指南和工作流文档只在任务需要时读取。底层不注册为常驻工具，也不占用 `tool_search` 工具组。这样既能被模型发现，又不会把完整说明和大量工具 schema 默认塞进每轮上下文。
 
@@ -31,7 +31,7 @@ MultiDeck 以 `trycua/cua` 的 CUA Driver `0.85.0` 作为 Computer Use 的底层
 
 1. 常驻层只有 `name` 与 `description`，用于模型判断何时使用 `computer-use`；用户也可以在输入框显式选择或通过 `/skill:computer-use` 调用。
 2. 完整正文由资源加载器在选中后读取；平台指南、批处理说明和故障恢复文档再由正文中的引用按需读取。
-3. 用户在 Skill 设置中禁用 `computer-use` 后，描述、正文、显式调用与模型主动选择都消失。随包二进制仍留在应用目录，但不会作为能力向模型宣传。
+3. 用户停用插件后，Skill 描述、正文、显式调用与模型主动选择都消失，宿主同时停掉私有 daemon 并把受管目录移出 Agent shell 的 `PATH`；卸载会连同受管二进制与 Skill 副本一起清理。
 
 ### 为什么不放进 `tool_search`
 
@@ -48,18 +48,18 @@ CUA Driver 0.85 的新 MCP 模式已能把接口压缩为少量包装工具，�
 
 ## 运行时与安全边界
 
-- `scripts/prepare-runtime.mjs` 在构建时按目标平台下载固定版本的官方 CLI 包，校验 SHA-256，解压到 `build/runtime/cua-driver/<platform>-<arch>/`，由现有 `extraResources` 进入安装包；运行时不再联网安装。
-- 体积代价是真实成本：Windows x64 的 CLI 归档约 21.5 MB、解压后约 55.7 MB；macOS/Linux 归档每个架构约 13–18 MB。这样换取离线可用和确定版本；若以后更重视安装包体积，可改成首次使用时经 Electron `net.fetch` 下载到 Agent 目录，但需同时补齐代理、重试、校验与版本迁移，当前没有提前增加这些机制。
-- `agentRuntimeEnv.ts` 将该目录前置进 Agent shell 的 `PATH`。开发态与安装态命中同一版本，不依赖用户另外安装，也不会被系统 PATH 中的旧版抢占。
-- `CuaDriverHost.ts` 在首条获准的 `cua-driver` 命令执行前以 `serve --embedded --socket <应用私有端点>` 启动 daemon，并把端点写入 `MULTIDECK_CUA_SOCKET`；退出时正常 `stop` 并兜底终止子进程。Skill 的所有 daemon 调用显式带 `--socket`，因此不会混入用户已安装版本或默认命名管道。
-- macOS 的官方 CLI 包只含 `CuaDriver.app`，构建脚本会补一个 `cua-driver` shim，统一调用入口。macOS 的辅助功能与屏幕录制授权仍必须由用户完成，脚本不会代批。
+- `prepare-runtime.mjs` 不再随包分发 `cua-driver`，Windows 安装包与 macOS 双架构 DMG 不再背负这份运行时；构建脚本会清掉 `build/runtime/cua-driver` 的历史残留。版本号、上游 URL 与 SHA-256 写在 `pluginRegistry.ts` 的 `computer-use` 清单中，升级只需同步这四处常量，不在本仓库打包、镜像或上传 Release。
+- 插件设置页的安装动作复用预览扩展的受控下载原语：只允许 GitHub 官方发行域及重定向主机、流式写盘、30 秒无数据停滞超时、实时进度、可取消、下载完校验 SHA-256。目录包整体解包到 `agentDir/plugins/computer-use/<version>/`：Windows 保留多文件目录，macOS 保留签名后的 `CuaDriver.app` 并生成 `cua-driver` shim，Linux 保留归档中的可执行位；停用或卸载前先停私有 daemon 再清理目录。
+- 安装或启用后，宿主把受管目录热前置进 Agent shell 的 `PATH`，停用或卸载时移除；`CuaDriverHost` 通过动态解析器读取当前受管二进制，支持同一会话内停用后重装。受管插件不复用系统 PATH 中的同名命令，避免旧版抢占。
+- `CuaDriverHost.ts` 在首条获准的 `cua-driver` 命令执行前以 `serve --embedded --socket <应用私有端点>` 启动 daemon，并把端点写入 `MULTIDECK_CUA_SOCKET`；停用或退出时正常 `stop` 并兜底终止子进程。Skill 的所有 daemon 调用显式带 `--socket`，因此不会混入用户已安装版本或默认命名管道。
+- macOS 的官方 CLI 包只含 `CuaDriver.app`，解包时补一个 `cua-driver` shim，统一调用入口。macOS 的辅助功能与屏幕录制授权仍必须由用户完成，脚本不会代批。
 - CUA Driver 0.85 默认开启 content-free telemetry。宿主在 `DO_NOT_TRACK` 未设置时默认注入 `DO_NOT_TRACK=1`，利用上游支持的退出开关；不改写用户已有的 `~/.cua-driver/config.json`，也不强制覆盖用户显式配置的环境变量。
-- Skill 明确禁止模型自行执行 `update`、`skills install`、`autostart`、`connect` 或启停共享 daemon。版本升级由 MultiDeck 构建清单统一完成。
+- Skill 明确禁止模型自行执行 `update`、`skills install`、`autostart`、`connect` 或启停共享 daemon。找不到命令时提示用户在插件设置中安装或启用，不自行下载；版本升级由 MultiDeck 的插件清单统一完成。
 - Shell 通道仍经过 MultiDeck 权限引擎。`auto` 模式按命令审批，`bypass` 下与其它 shell 命令一样放行；若后续需要把每个 UI 动作按读、写、不可逆精确分级，再评估 deferred MCP 或专用工具层，而不是现在提前增加一层常驻服务。
 
 ## 验证边界
 
-Windows x64 已验证官方归档校验、随包落地、`cua-driver --version` 返回 `0.85.0`、工具目录可读取、私有 daemon 的启动、只读窗口枚举、状态查询与退出清理，以及边缘光 HTML 的无头渲染。构建清单覆盖 Windows x64/arm64、macOS x64/arm64、Linux x64/arm64；非 Windows 运行时在本机无法执行，macOS TCC 授权路径需在签名后的 Mac 构建中做桌面验收，边缘光的实际置顶与点击穿透仍需桌面验收。
+Windows x64 已验证官方归档校验、`cua-driver --version` 返回 `0.85.0`、工具目录可读取、私有 daemon 的启动、只读窗口枚举、状态查询与退出清理，以及边缘光 HTML 的无头渲染。改为插件按需下载后，需在 Windows 桌面端实测插件安装进度、取消、校验、停用/重装与安装包体积回归；macOS 的目录解包与 shim 只有单测覆盖，TCC 授权路径仍需在签名后的 Mac 构建中做桌面验收，Linux 可执行位保留同理，边缘光的实际置顶与点击穿透仍需桌面验收。
 
 ## 来源
 

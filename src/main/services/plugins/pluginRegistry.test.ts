@@ -2,9 +2,10 @@ import { describe, expect, it } from 'vitest'
 import { listPluginManifests } from './pluginRegistry'
 
 describe('pluginRegistry', () => {
-  it('首批包含 10 款插件且标识、服务名唯一', () => {
+  it('首批包含 11 款插件且标识、服务名唯一', () => {
     const plugins = listPluginManifests()
-    expect(plugins).toHaveLength(10)
+    expect(plugins).toHaveLength(11)
+    expect(plugins[0]?.id).toBe('computer-use')
     expect(new Set(plugins.map((plugin) => plugin.id)).size).toBe(plugins.length)
     const serverNames = plugins.flatMap((plugin) =>
       (plugin.mcpServers ?? []).map((server) => server.serverName)
@@ -26,6 +27,29 @@ describe('pluginRegistry', () => {
     }
     expect(feishu?.cliRuntime?.initCmd).toEqual(['config', 'init', '--new'])
     expect(feishu?.cliRuntime?.loginCmd).toEqual(['auth', 'login', '--recommend'])
+  })
+
+  it('Computer Use 是免登录的内置 CLI 插件，直连上游官方发行包并钉死校验值', () => {
+    const computerUse = listPluginManifests().find((plugin) => plugin.id === 'computer-use')
+    expect(computerUse?.carrier).toBe('cli')
+    expect(computerUse?.auth.kind).toBe('none')
+    expect(computerUse?.skills).toEqual(['computer-use'])
+    expect(computerUse?.cliRuntime?.pinnedVersion).toBe('0.85.0')
+    expect(computerUse?.cliRuntime?.statusCmd).toBeUndefined()
+    expect(computerUse?.cliRuntime?.probeCmd).toEqual(['--version'])
+    const assets = computerUse?.cliRuntime?.assets ?? {}
+    expect(Object.keys(assets).sort()).toEqual(['darwin-arm64', 'darwin-x64', 'linux-x64', 'win32-x64'])
+    for (const asset of Object.values(assets)) {
+      expect(asset?.layout).toBe('directory')
+      expect(asset?.sha256).toMatch(/^[a-f0-9]{64}$/)
+      expect(asset?.url).toMatch(
+        /^https:\/\/github\.com\/trycua\/cua\/releases\/download\/cua-driver-rs-v0\.85\.0\/cua-driver-rs-0\.85\.0-/
+      )
+    }
+    expect(assets['win32-x64']?.binaryRelPath).toBe('cua-driver.exe')
+    expect(assets['darwin-arm64']?.binaryRelPath).toBe('cua-driver')
+    expect(assets['darwin-arm64']?.archiveType).toBe('tar.gz')
+    expect(assets['linux-x64']?.binaryRelPath).toBe('cua-driver')
   })
 
   it('Context7 保留免 Key 与 API Key，同时支持 OAuth 地址', () => {
