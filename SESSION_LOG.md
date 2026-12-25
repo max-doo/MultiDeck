@@ -2,6 +2,123 @@
 
 ## 2026-12-25
 
+### 12:11 | Antigravity
+
+- done: 撤回移除 3D 拖拽惯性的修改（恢复 enableDamping=true 与 DAMPING_FACTOR=0.08 平滑阻尼），重建并重新发布 1.0.0 扩展包到 GitHub Release preview-extensions
+- modified:
+  - `extensions/preview-shared/shell.ts`
+  - `.memory/KNOWLEDGE.md`
+- lesson(promoted): 数百万面大模型完全关闭 OrbitControls 阻尼会让逐帧相机阶跃与掉帧直接暴露为拖拽卡顿，需保留轻量阻尼平滑
+- unresolved: 本机若已安装上一轮无阻尼 1.0.0，因版本号相同不会自动提示更新，需卸载重装一次
+
+### 12:05 | Antigravity
+
+- done: 修复 previewExtensionService.list() 阻塞远端目录拉取隐患，改为立即返回本地安装状态+后台单飞刷新
+- modified:
+  - `src/shared/types/previewExtension.ts`
+  - `src/main/services/previewExt/previewExtensionService.ts`
+  - `src/renderer/src/store/previewExtensionStore.ts`
+  - `src/main/services/previewExt/previewExtensionInstaller.test.ts`
+- lesson: preview-ext 索引文件名 preview-ext-index.json 是签名文件名 preview-ext-index.json.sig 的子串，在测试或 mock 路由里必须先匹配签名文件再匹配索引文件，否则签名请求会被误路由到索引分支。
+
+### 12:05 | Antigravity
+
+- done: 发布全部 6 个 1.0.0 预览扩展及签名索引到 GitHub Release preview-extensions，线上签名与 6 个扩展包 size 校验全部通过
+- context: 发布地址：https://github.com/max-doo/MultiDeck/releases/download/preview-extensions/preview-ext-index.json；未删除旧 1.0.8/1.0.9/1.0.10 zip 资产（共 12 个）
+- modified:
+  - `SESSION_LOG.md`
+- unresolved: 已安装旧 1.0.x 的机器需手动卸载后重装 1.0.0；待确认是否清理 Release 上的 12 个旧 zip
+
+### 12:03 | Antigravity
+
+- done: 将全部 6 个预览扩展版本号重置为 1.0.0（每项独立声明以便后续按需递增），并清空重建 dist/preview-extensions
+- decision: 所有预览扩展统一回到 1.0.0 起点并各自显式声明 version，后续仅对有修改的扩展单独升版
+- modified:
+  - `scripts/build-preview-extensions.mjs`
+  - `.memory/KNOWLEDGE.md`
+- unresolved: 尚未发布到 GitHub Release；线上 preview-extensions 仍为 1.0.10，发布 1.0.0 后旧机需卸载重装一次并可清理旧 1.0.x zip
+
+### 11:53 | Antigravity
+
+- done: 移除 3D 预览拖拽惯性/阻尼，实现未选中与选中模式均松手即停，并通过 CDP 像素级零漂移验证
+- decision: 保留双击/F/视角预设的程序化平滑过渡，但关闭拖拽旋转的阻尼惯性；EXTENSION_VERSION 暂不回退，待用户确认是否重置为 1.0.0
+- modified:
+  - `extensions/preview-shared/shell.ts`
+  - `.memory/KNOWLEDGE.md`
+- unresolved: 线上 GitHub Release 已发布 1.0.10（含旧阻尼逻辑），本地已重建无阻尼版本，待确认是否重置版本号到 1.0.0 后重新发布
+
+### 10:54 | Codex
+
+- done: 在 scratch 中复验 Webxtract 0.0.7 单引擎替换：100 个真实网页、结构样本、3 个谷德网站项目
+- decision: 单引擎处理阶段约 7.4 倍提速，但 15 页 F1 下降超过 10 个百分点、论坛和测评明显漏正文，未达到用户的损失可控前提；保留现有双路径，未改生产源码
+- added:
+  - `scratch/webxtract-qa/pure.ts`
+  - `scratch/webxtract-qa/compare-pure.ts`
+  - `scratch/webxtract-qa/pure-results.json`
+  - `scratch/webxtract-qa/pure-chinese.ts`
+  - `scratch/webxtract-qa/pure-structure.ts`
+  - `scratch/webxtract-qa/pure-summary.md`
+
+### 10:40 | Antigravity
+
+- done: 修复 Rhino 3DM 模型解析错乱并重构 3D 预览零跳动选中/旋转/缩放交互（1.0.10）
+- decision: 单击仅高亮对象不改相机/target，选中后拖拽与滚轮用 Z-up 刚体转盘公式绕选中中心旋转缩放（pivot 屏幕投影不变）；已网格化 Brep 轮廓线仅在顶层且 250k 段预算内保留，线性边直连并缓存实例原型网格；pickAtPointer 用 400k 三角面预算初筛确保 424 万面 SKP 点击 <50ms
+- added:
+  - `src/shared/utils/previewExtCamera.ts`
+  - `src/main/services/previewExt/previewExtCamera.test.ts`
+  - `src/main/services/previewExt/previewExt3dm.test.ts`
+- modified:
+  - `extensions/preview-shared/types.ts`
+  - `extensions/preview-shared/shell.ts`
+  - `extensions/preview-3dm/src/extract.ts`
+  - `extensions/preview-3dm/src/worker.ts`
+  - `extensions/preview-skp/src/worker.ts`
+  - `src/renderer/src/components/workbench/preview-ext/PreviewExtensionSurface.tsx`
+  - `scripts/build-preview-extensions.mjs`
+  - `.memory/KNOWLEDGE.md`
+- lesson(promoted): rhino3dm file.objects 含 isInstanceDefinitionObject 块定义原型必须顶层跳过（否则未缩放英寸原型堆叠原点导致错乱）；Brep 边线若全量采样会在实例化模型上爆出 2680 万段超时；直接改 controls.target 会触发 OrbitControls lookAt 甩镜头
+- unresolved: 未发布至 GitHub Release（未执行 publish:preview-extensions），本地 dist/preview-extensions 已更新至 1.0.10
+
+### 10:33 | Antigravity
+
+- done: 修复 TIFF 假内置并新增 preview-tiff 多页预览扩展
+- added:
+  - `src/shared/utils/previewExtTiff.ts`
+  - `src/renderer/src/assets/file-icons/tiff.svg`
+  - `extensions/preview-tiff/index.html`
+  - `extensions/preview-tiff/src/worker.ts`
+  - `extensions/preview-tiff/src/renderer.ts`
+  - `src/main/services/previewExt/previewExtTiff.test.ts`
+- modified:
+  - `src/shared/types/workbench.ts`
+  - `src/main/services/workbenchService.ts`
+  - `src/renderer/src/components/workbench/files/WorkbenchFileTree.tsx`
+  - `src/renderer/src/components/workbench/WorkbenchFileChip.tsx`
+  - `src/renderer/src/components/workbench/markdown/nodes/wikiLinkRuntime.ts`
+  - `src/renderer/src/components/workbench/WorkbenchArchivePreview.tsx`
+  - `src/renderer/src/components/workbench/FileTypeIcon.tsx`
+  - `src/shared/types/previewExtension.ts`
+  - `src/renderer/src/components/workbench/preview-ext/PreviewExtensionSurface.tsx`
+  - `scripts/build-preview-extensions.mjs`
+  - `scripts/publish-preview-extensions.mjs`
+  - `src/main/services/workbenchService.readFile.test.ts`
+  - `src/main/services/previewExt/previewExtensionInstaller.test.ts`
+- lesson: utif2 的 decodeImage 不预检尺寸且会缓存 ifd.data，必须在 decodeImage 前读原始 t256/t257 做像素预算校验，并在 toRGBA8 后 delete ifd.data 防止多页浏览累积内存；UTIF.decodeImage 在删掉 ifd.data 后可正常重新解码。
+
+### 10:29 | Codex
+
+- done: 接入 Webxtract 0.0.7 网页清洗快路径，web_fetch、发送到 AI/Agent、保存笔记均复用；完成100个 WCXB 快照、7项 Node 断言及真实 Electron 剪藏/笔记/Agent 投递验证。
+- decision: 保留 Defuddle 回退；对最终 Markdown 渲染文本进行原文块顺序与重复次数核验，拒绝无明确正文区域/低覆盖率页面。实测8/100走快路径（43.1ms→11.0ms），整体耗时无加速，原文保真优先。
+- added:
+  - `assets/licenses/webxtract.txt`
+  - `src/main/services/webClipCapture.test.ts`
+  - `src/main/services/webClipCapture.node-test.ts`
+- modified:
+  - `package.json`
+  - `pnpm-lock.yaml`
+  - `src/main/services/webClipCapture.ts`
+- unresolved: 外部 AI 实际上传、Mac、正式安装包未验收；部分公网域名被现有本机198.18/15 SSRF策略阻断，未改变网络策略。
+
 ### 10:16 | Codex
 
 - done: 分组提交工作区既有修改：预览扩展体系（含 http.ts maxAttempts 依赖收拢）、仓库更名 OTA 冻结、agent skill 扫描顺序修复、插件徽章收敛、设置页与记忆文档；发现并修正首次提交 12384c5f 因 http.ts 未同批导致的提交粒度不完整问题
