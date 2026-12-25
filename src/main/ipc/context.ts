@@ -17,6 +17,7 @@ import type { TaskSplitService } from '../services/TaskSplitService'
 import type { AnnotationChangedEvent } from '../../shared/types/annotations'
 import type { AppThemeService } from '../services/AppThemeService'
 import type { PluginService } from '../services/PluginService'
+import type { PreviewExtensionService } from '../services/previewExt/previewExtensionService'
 
 /**
  * IPC 域注册上下文：编排器（ipcHandlers.ts）一次性构建，注入各域注册函数。
@@ -62,4 +63,7 @@ export interface IpcContext {
     terminalService: TerminalService
     taskSplitService: TaskSplitService
     pluginService: PluginService
+
+    // ---- 文件预览扩展（previewExtension 域消费） ----
+    previewExtensionService: PreviewExtensionService
 }

@@ -15,10 +15,15 @@ import { registerWorkbenchIpc } from './ipc/workbench'
 import { registerAgentIpc } from './ipc/agent'
 import { registerAutomationSessionIpc } from './ipc/automationSession'
 import { registerPluginIpc } from './ipc/plugin'
+import { registerPreviewExtensionIpc } from './ipc/previewExtension'
+import { PreviewExtensionService, sanitizePreviewExtensionState } from './services/previewExt/previewExtensionService'
+import { setPreviewExtensionProtocolService } from './services/previewExt/previewExtProtocol'
+import { getUpdateBuildConfig } from './updater/buildConfig'
+import { PREVIEW_EXTENSION_STATE_KEY } from '../shared/types/previewExtension'
 
 // 兼容层：index.ts 原有的具名 import 保持不变（拆分方案 §4）。
 export { teardownGenofficeRenderer } from './ipc/genofficeGrants'
-import { dirname } from 'path'
+import { dirname, join } from 'path'
 import type Store from 'electron-store'
 import { setNoteManager } from './webviewManager'
 import { HistoryManager } from './api/historyManager'
@@ -180,6 +185,31 @@ export async function registerIpcHandlers(
     // ---- 数据备份与跨机迁移（backup:*；替代旧 export-cache/import-cache）----
     const backupService = new BackupService(store, historyManager, noteManager)
 
+    // 文件预览扩展：录制状态机、按需下载/验签安装、DWG 转换与独立预览协议。
+    const userDataRoot = app.getPath('userData')
+    const previewExtensionService = new PreviewExtensionService({
+      installRoot: join(userDataRoot, 'preview-extensions'),
+      cacheRoot: join(userDataRoot, 'preview-extensions-cache'),
+      getBuildConfig: getUpdateBuildConfig,
+      readState: () => sanitizePreviewExtensionState(store.get(PREVIEW_EXTENSION_STATE_KEY)),
+      writeState: (state) => {
+        store.set(PREVIEW_EXTENSION_STATE_KEY, state)
+      },
+      appVersion: app.getVersion(),
+      emit: (event) => {
+        const mainWindow = getMainWindow()
+        if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+          mainWindow.webContents.send('preview-ext:event', event)
+        }
+      }
+    })
+    await previewExtensionService.init()
+    setPreviewExtensionProtocolService(previewExtensionService)
+    app.once('will-quit', () => {
+      setPreviewExtensionProtocolService(null)
+      void previewExtensionService.dispose()
+    })
+
     // IPC 域注册上下文：在全部服务实例化完成后一次性构建，再按序注册各域。
     // 服务实例化顺序保持拆分前的相对顺序不变（拆分方案 §5）；
     // 注册统一下移至此不迟于任何 renderer 调用（全部同步发生在 IPC 可用之前）。
@@ -208,7 +238,8 @@ export async function registerIpcHandlers(
       agentSessionService,
       terminalService,
       taskSplitService,
-      pluginService
+      pluginService,
+      previewExtensionService
     }
     registerWindowShellIpc(ipcContext)
     registerGenofficeIpc(ipcContext)
@@ -219,6 +250,7 @@ export async function registerIpcHandlers(
     registerWorkbenchIpc(ipcContext)
     registerAgentIpc(ipcContext)
     registerPluginIpc(ipcContext)
+    registerPreviewExtensionIpc(ipcContext)
     registerAutomationSessionIpc(ipcContext)
 
     // diffReview 域的变更广播器在此注入（模块级单例接线，不随域文件搬迁）

@@ -26,6 +26,7 @@ import { platformAuthStorage } from '../shared/config/selectors'
 import { matchBrowserShortcut } from '../shared/utils/browserShortcuts'
 import type { NoteManager } from './noteManager'
 import { hasActiveNativeDownloadContext } from './services/ImageDownloadService'
+import { PREVIEW_EXTENSION_PARTITION } from '../shared/types/previewExtension'
 
 let noteManagerInstance: NoteManager | null = null
 export function setNoteManager(manager: NoteManager): void {
@@ -39,6 +40,7 @@ export function getNoteManager(): NoteManager | null {
 // 已注册 handler 的 webContents 集合，用于幂等守卫
 // （re-attach / guest 重 parent / OAuth 重定向循环时避免监听线性累积）
 const registeredWebContentsSet = new WeakSet<Electron.WebContents>()
+const previewExtGuardedSet = new WeakSet<Electron.WebContents>()
 
 // ── HTML5 全屏窗口联动（P1-3）──
 // 网页请求全屏时 Chromium 只在 guest 视口内铺满，渲染层 CSS 负责覆盖面板布局，
@@ -742,6 +744,12 @@ function attachGuestPreloadGuard(hostWc: Electron.WebContents): void {
         webPreferences.contextIsolation = true
         webPreferences.nodeIntegration = false
         webPreferences.sandbox = true
+        if (webPreferences.partition === PREVIEW_EXTENSION_PARTITION) {
+            webPreferences.webSecurity = true
+            webPreferences.allowRunningInsecureContent = false
+            webPreferences.webviewTag = false
+            webPreferences.nodeIntegrationInSubFrames = false
+        }
     })
 }
 
@@ -1276,6 +1284,22 @@ export function createWindow(): void {
  * 同时适用于主窗口和快捷弹窗，避免重复逻辑。
  */
 export function registerWebviewHandlers(webContents: Electron.WebContents): void {
+    // 文件预览扩展 guest：独立非持久 Session，不继承浏览器面板的右键菜单、快捷键转发、
+    // 外链路由与可弹窗行为，只走严格守卫（拒弹窗、拦截导航、权限全拒）。
+    if (webContents.session === session.fromPartition(PREVIEW_EXTENSION_PARTITION)) {
+        if (previewExtGuardedSet.has(webContents)) return
+        previewExtGuardedSet.add(webContents)
+        try {
+            webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+            webContents.on('will-navigate', (event) => event.preventDefault())
+            webContents.on('will-redirect', (event) => event.preventDefault())
+            webContents.session.setPermissionRequestHandler((_wc, _permission, callback) => callback(false))
+            webContents.session.setPermissionCheckHandler(() => false)
+        } catch {
+            // guest 可能在注册瞬间被销毁
+        }
+        return
+    }
     // 幂等守卫：同一 webContents 只注册一次，避免 re-attach（OAuth 重定向/guest 重 parent）时
     // 监听线性累积导致内存与 CPU 增长
     if (registeredWebContentsSet.has(webContents)) {

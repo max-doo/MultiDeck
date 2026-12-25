@@ -1,5 +1,55 @@
-import { webFrame, ipcRenderer } from 'electron'
+import { webFrame, ipcRenderer, contextBridge } from 'electron'
 import { matchBrowserShortcut } from '../shared/utils/browserShortcuts'
+
+/**
+ * 文件预览扩展 Guest 专用最小桥：仅 workbench-file://preview-ext 来源可见。
+ * 预加载阶段收到的宿主消息先缓冲，页面注册回调后按序补发，消除 ready/open 竞态。
+ */
+if (
+  typeof window !== 'undefined' &&
+  window.location.protocol === 'workbench-file:' &&
+  window.location.hostname === 'preview-ext'
+) {
+  const bufferedHostMessages: unknown[] = []
+  let hostMessageHandler: ((payload: unknown) => void) | null = null
+
+  ipcRenderer.on('preview-ext:host-message', (_event, payload: unknown) => {
+    if (hostMessageHandler) {
+      try {
+        hostMessageHandler(payload)
+      } catch {
+        // 页面回调异常不拖垮 preload
+      }
+      return
+    }
+    if (bufferedHostMessages.length >= 8) {
+      bufferedHostMessages.shift()
+    }
+    bufferedHostMessages.push(payload)
+  })
+
+  contextBridge.exposeInMainWorld('__previewBridge', {
+    onHostMessage: (callback: (payload: unknown) => void): void => {
+      if (typeof callback !== 'function') return
+      hostMessageHandler = callback
+      while (bufferedHostMessages.length > 0) {
+        const payload = bufferedHostMessages.shift()
+        try {
+          callback(payload)
+        } catch {
+          // 单条坏消息不阻断后续补发
+        }
+      }
+    },
+    sendToHost: (payload: unknown): void => {
+      try {
+        ipcRenderer.sendToHost('preview-ext:event', payload)
+      } catch {
+        // 宿主已卸载时静默忽略
+      }
+    }
+  })
+}
 
 /**
  * 隔离世界 Guest Preload（挂载于所有 webview 及纯净 Google 登录窗口）。

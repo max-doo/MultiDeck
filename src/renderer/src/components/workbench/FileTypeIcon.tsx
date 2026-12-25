@@ -55,6 +55,14 @@ import bibtexStyleIcon from '../../assets/file-icons/bibtex-style.svg'
 import videoIcon from '../../assets/file-icons/video.svg'
 import audioIcon from '../../assets/file-icons/audio.svg'
 import epubIcon from '../../assets/file-icons/epub.svg'
+// 预览扩展文件类型图标：来自 cad-3d-file-icons-svg 图标集，
+// 统一为“文件页 + 品牌标识 + 扩展名”造型（DXF 蓝、DWG 黄、3DM 深灰、SKP 白底蓝标）。
+import dxfIcon from '../../assets/file-icons/dxf.svg'
+import dwgIcon from '../../assets/file-icons/dwg.svg'
+import rhinoIcon from '../../assets/file-icons/3dm.svg'
+import skpIcon from '../../assets/file-icons/skp.svg'
+import aiIcon from '../../assets/file-icons/ai.svg'
+import psdIcon from '../../assets/file-icons/psd.svg'
 
 const EXT_TO_ICON: Record<string, string> = {
   '.ts': tsIcon,
@@ -167,7 +175,14 @@ const EXT_TO_ICON: Record<string, string> = {
   '.wav': audioIcon,
   '.flac': audioIcon,
   '.ogg': audioIcon,
-  '.opus': audioIcon
+  '.opus': audioIcon,
+  '.dxf': dxfIcon,
+  '.dwg': dwgIcon,
+  '.3dm': rhinoIcon,
+  '.skp': skpIcon,
+  '.ai': aiIcon,
+  '.psd': psdIcon,
+  '.psb': psdIcon
 }
 
 function resolveIcon(node: WorkbenchFileNode): string | undefined {
@@ -193,6 +208,31 @@ export default function FileTypeIcon({ node, className = '' }: FileTypeIconProps
     return <AppIcon name="file_question" className={`shrink-0 text-fg-muted ${className}`} />
   }
   return <img src={src} alt="" draggable={false} className={`shrink-0 ${className}`} />
+}
+
+/** 仅凭扩展名取文件类型图标（供预览引导卡片等没有 WorkbenchFileNode 的场景使用）。 */
+export function FileExtensionIcon({
+  extension,
+  size = 24,
+  className = ''
+}: {
+  extension: string
+  size?: number
+  className?: string
+}): JSX.Element {
+  const src = EXT_TO_ICON[extension.toLowerCase()]
+  if (!src) {
+    return <AppIcon name="file_question" size={size} className={`shrink-0 text-fg-muted ${className}`} />
+  }
+  return (
+    <img
+      src={src}
+      alt=""
+      draggable={false}
+      style={{ width: size, height: size }}
+      className={`shrink-0 ${className}`}
+    />
+  )
 }
 
 /** 工作台文档统一文件图标（Markdown/图片走 AppIcon，其余走 FileTypeIcon）。 */

@@ -98,6 +98,8 @@ interface PreviewFallbackStateProps {
   actionLabel?: string
   onAction?: () => void
   actionIcon?: string
+  secondaryActionLabel?: string
+  secondaryAction?: () => void
   framed?: boolean
 }
 
@@ -109,6 +111,8 @@ export function PreviewFallbackState({
   actionLabel,
   onAction,
   actionIcon = 'open_in_new',
+  secondaryActionLabel,
+  secondaryAction,
   framed = false
 }: PreviewFallbackStateProps): JSX.Element {
   const inner = (
@@ -122,16 +126,30 @@ export function PreviewFallbackState({
           {description}
         </p>
       )}
-      {actionLabel && onAction && (
-        <button
-          type="button"
-          onClick={onAction}
-          className="h-9 px-4 rounded-lg bg-primary-fill text-on-fill hover:opacity-90 text-body font-medium flex items-center gap-2 shadow-sm transition-all"
-        >
-          <AppIcon name={actionIcon} size={19} />
-          <span>{actionLabel}</span>
-        </button>
-      )}
+      {(actionLabel && onAction) || (secondaryActionLabel && secondaryAction) ? (
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          {actionLabel && onAction && (
+            <button
+              type="button"
+              onClick={onAction}
+              className="h-9 px-4 rounded-lg bg-primary-fill text-on-fill hover:opacity-90 text-body font-medium flex items-center gap-2 shadow-sm transition-all"
+            >
+              <AppIcon name={actionIcon} size={19} />
+              <span>{actionLabel}</span>
+            </button>
+          )}
+          {secondaryActionLabel && secondaryAction && (
+            <button
+              type="button"
+              onClick={secondaryAction}
+              className="h-9 px-4 rounded-lg border border-border-subtle bg-surface-subtle text-fg-primary hover:border-primary/40 hover:text-primary text-body font-medium flex items-center gap-2 transition-colors"
+            >
+              <AppIcon name="open_in_new" size={16} />
+              <span>{secondaryActionLabel}</span>
+            </button>
+          )}
+        </div>
+      ) : null}
     </>
   )
 

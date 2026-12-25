@@ -35,6 +35,11 @@ import {
   unwatchAllWorkspaces,
   WORKBENCH_FILE_SCHEME
 } from './services/workbenchService'
+import { PREVIEW_EXTENSION_PARTITION } from '../shared/types/previewExtension'
+import {
+  handlePreviewExtProtocolRequestWithActiveService,
+  isPreviewExtRequestUrl
+} from './services/previewExt/previewExtProtocol'
 import { initWorkbenchDownloadService } from './services/workbenchDownloadService'
 import { initWebviewMemoryMonitor, stopWebviewMemoryMonitor } from './services/webviewMemoryMonitor'
 import { initAgentRuntimeEnv } from './services/agentRuntimeEnv'
@@ -637,6 +642,23 @@ if (!gotTheLock) {
       })
     } catch (err) {
       console.error('[Main] 注册 workbench-file 协议失败:', err)
+    }
+
+    // 文件预览扩展：独立非持久 Session 的 workbench-file handler。
+    // 协议 handler 是 per-Session 的：只服务 workbench-file://preview-ext/<id>/<version>/<file>，
+    // 其它 host（local/epub）在该 Session 上物理不存在路由；并取消一切非本扩展的请求。
+    try {
+      const previewSession = session.fromPartition(PREVIEW_EXTENSION_PARTITION)
+      previewSession.protocol.handle(WORKBENCH_FILE_SCHEME, (request) =>
+        handlePreviewExtProtocolRequestWithActiveService(request)
+      )
+      previewSession.webRequest.onBeforeRequest((details, callback) => {
+        callback({ cancel: !isPreviewExtRequestUrl(details.url) })
+      })
+      previewSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false))
+      previewSession.setPermissionCheckHandler(() => false)
+    } catch (err) {
+      console.error('[Main] 注册 preview-ext 协议失败:', err)
     }
 
     createWindow()

@@ -11,7 +11,7 @@ vi.mock('electron', () => ({
   nativeImage: {}
 }))
 
-import { readFile } from './workbenchService'
+import { AI_NOT_PDF_COMPATIBLE_ERROR, hasPdfHeaderMagic, readFile, readPdfRange } from './workbenchService'
 
 describe('workbenchService.readFile unsupported formats', () => {
   const tempDirs: string[] = []
@@ -46,5 +46,49 @@ describe('workbenchService.readFile unsupported formats', () => {
     expect(info.category).toBe('other')
     expect(info.isBinary).toBe(true)
     expect(info.content).toBe('')
+  })
+
+  it('keeps .ai / .psd / .psb in category other with empty text content', async () => {
+    const root = await makeWorkspace()
+    await writeFile(path.join(root, 'art.ai'), '%PDF-1.6\n%%EOF\n', 'utf8')
+    await writeFile(path.join(root, 'design.psd'), Buffer.from('8BPS\x00\x01\x00\x00\x00\x00'))
+    await writeFile(path.join(root, 'huge.psb'), Buffer.from('8BPS\x00\x02\x00\x00\x00\x00'))
+
+    for (const name of ['art.ai', 'design.psd', 'huge.psb']) {
+      const info = await readFile(root, name)
+      expect(info.category).toBe('other')
+      expect(info.isBinary).toBe(true)
+      expect(info.content).toBe('')
+    }
+  })
+
+  it('reads PDF-compatible .ai via readPdfRange including small leading offset', async () => {
+    const root = await makeWorkspace()
+    const direct = Buffer.from('%PDF-1.6\n1 0 obj\n<<>>\nendobj\n%%EOF\n')
+    await writeFile(path.join(root, 'direct.ai'), direct)
+
+    const offsetContent = Buffer.concat([Buffer.alloc(128, 0x20), Buffer.from('%PDF-1.7\n%%EOF\n')])
+    await writeFile(path.join(root, 'offset.ai'), offsetContent)
+
+    expect(hasPdfHeaderMagic(direct)).toBe(true)
+    expect(hasPdfHeaderMagic(offsetContent)).toBe(true)
+
+    const r1 = await readPdfRange(root, 'direct.ai', 0, direct.length - 1)
+    expect(Buffer.from(r1.bytes).toString('utf8')).toBe(direct.toString('utf8'))
+
+    const r2 = await readPdfRange(root, 'offset.ai', 0, 15)
+    expect(r2.size).toBe(offsetContent.length)
+    expect(r2.bytes.byteLength).toBe(16)
+  })
+
+  it('rejects non-PDF-compatible .ai and unsupported extensions in readPdfRange', async () => {
+    const root = await makeWorkspace()
+    await writeFile(path.join(root, 'legacy.ai'), '%!PS-Adobe-3.0\n%%Creator: Adobe Illustrator\n%%EOF\n', 'utf8')
+    await writeFile(path.join(root, 'notes.txt'), '%PDF-1.6 fake', 'utf8')
+    await writeFile(path.join(root, 'layer.psd'), Buffer.from('8BPS\x00\x01\x00\x00'))
+
+    await expect(readPdfRange(root, 'legacy.ai', 0, 10)).rejects.toThrow(AI_NOT_PDF_COMPATIBLE_ERROR)
+    await expect(readPdfRange(root, 'notes.txt', 0, 10)).rejects.toThrow()
+    await expect(readPdfRange(root, 'layer.psd', 0, 10)).rejects.toThrow()
   })
 })

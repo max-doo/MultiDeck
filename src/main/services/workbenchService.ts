@@ -1878,8 +1878,32 @@ export async function readOfficeBytes(
   }
 }
 
+export const AI_NOT_PDF_COMPATIBLE_ERROR = 'AI_NOT_PDF_COMPATIBLE'
+const PDF_HEADER_MAGIC = [0x25, 0x50, 0x44, 0x46, 0x2d] // %PDF-
+
 /**
- * 按需读取 PDF 的一段字节，供 PDF.js 的 PDFDataRangeTransport 使用。
+ * 探测字节前缀是否包含 `%PDF-` 魔数（默认扫描前 1024 字节）。
+ * 现代 Adobe Illustrator 默认生成 PDF 兼容文件，部分带少量前导字节。
+ */
+export function hasPdfHeaderMagic(bytes: Uint8Array, scanLimit = 1024): boolean {
+  const limit = Math.min(bytes.length, scanLimit)
+  if (limit < PDF_HEADER_MAGIC.length) return false
+  for (let i = 0; i <= limit - PDF_HEADER_MAGIC.length; i += 1) {
+    if (
+      bytes[i] === PDF_HEADER_MAGIC[0] &&
+      bytes[i + 1] === PDF_HEADER_MAGIC[1] &&
+      bytes[i + 2] === PDF_HEADER_MAGIC[2] &&
+      bytes[i + 3] === PDF_HEADER_MAGIC[3] &&
+      bytes[i + 4] === PDF_HEADER_MAGIC[4]
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * 按需读取 PDF（或 PDF 兼容的 AI）的一段字节，供 PDF.js 的 PDFDataRangeTransport 使用。
  * 只通过受信 IPC 返回小段数据，避免为了正常加载而把自定义协议暴露给 CORS/fetch。
  */
 export async function readPdfRange(
@@ -1893,8 +1917,9 @@ export async function readPdfRange(
   if (fileStat.isDirectory()) {
     throw new Error('目标是目录，无法作为文件读取')
   }
-  if (path.extname(safePath).toLowerCase() !== '.pdf') {
-    throw new Error('仅支持读取 PDF 文件')
+  const ext = path.extname(safePath).toLowerCase()
+  if (ext !== '.pdf' && ext !== '.ai') {
+    throw new Error('仅支持读取 PDF 或 PDF 兼容的 AI 文件')
   }
   if (fileStat.size > 200 * 1024 * 1024) {
     throw new Error('PDF 文件超过 200MB 读取上限')
@@ -1920,8 +1945,34 @@ export async function readPdfRange(
       if (bytesRead === 0) break
       offset += bytesRead
     }
+    const bytes = new Uint8Array(buffer.buffer, buffer.byteOffset, offset)
+    if (ext === '.ai' && from === 0) {
+      const probeLen = Math.min(fileStat.size, 1024)
+      let hasHeader = hasPdfHeaderMagic(bytes, 1024)
+      if (!hasHeader && offset < probeLen) {
+        const probeBuffer = Buffer.allocUnsafe(probeLen)
+        let probeOffset = 0
+        while (probeOffset < probeBuffer.length) {
+          const { bytesRead } = await handle.read(
+            probeBuffer,
+            probeOffset,
+            probeBuffer.length - probeOffset,
+            probeOffset
+          )
+          if (bytesRead === 0) break
+          probeOffset += bytesRead
+        }
+        hasHeader = hasPdfHeaderMagic(
+          new Uint8Array(probeBuffer.buffer, probeBuffer.byteOffset, probeOffset),
+          1024
+        )
+      }
+      if (!hasHeader) {
+        throw new Error(AI_NOT_PDF_COMPATIBLE_ERROR)
+      }
+    }
     return {
-      bytes: new Uint8Array(buffer.buffer, buffer.byteOffset, offset),
+      bytes,
       size: fileStat.size,
       mtime: fileStat.mtimeMs
     }

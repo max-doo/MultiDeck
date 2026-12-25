@@ -10,6 +10,7 @@ import { workbenchApi } from './domains/workbench'
 import { agentApi } from './domains/agent'
 import { genofficeApi } from './domains/genoffice'
 import { pluginApi } from './domains/plugin'
+import { previewExtensionApi } from './domains/previewExtension'
 
 // 同步读取仅在 preload 顶层执行一次，避免每次调用重复 sendSync 阻塞渲染线程
 const initialAppearanceState = ipcRenderer.sendSync('appearance:get-state-sync') as AppThemeState
@@ -23,7 +24,8 @@ const api = {
   ...workbenchApi,
   ...agentApi,
   ...pluginApi,
-  ...genofficeApi
+  ...genofficeApi,
+  ...previewExtensionApi
 }
 
 if (process.contextIsolated) {

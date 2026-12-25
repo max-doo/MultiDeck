@@ -179,9 +179,11 @@ export async function withTransientCheckRetry<T>(
     signal: AbortSignal
     timeoutMs: number
     retryDelayMs?: number
+    maxAttempts?: number
     onRetry?: (error: UpdateHttpError) => void
   }
 ): Promise<T> {
+  const maxAttempts = Math.max(1, options.maxAttempts ?? 2)
   for (let attempt = 0; ; attempt += 1) {
     if (options.signal.aborted) throw new UpdateHttpError('ABORTED', '请求已取消')
     const timed = createTimedSignal(options.timeoutMs, options.signal)
@@ -195,7 +197,7 @@ export async function withTransientCheckRetry<T>(
       const retryable = error instanceof UpdateHttpError &&
         (error.code === 'NETWORK_ERROR' || error.code === 'TIMEOUT' ||
           (error.code === 'HTTP_ERROR' && RETRYABLE_CHECK_HTTP_STATUSES.has(error.status ?? 0)))
-      if (attempt > 0 || !retryable) throw error
+      if (attempt + 1 >= maxAttempts || !retryable) throw error
       options.onRetry?.(error)
     } finally {
       timed.cleanup()

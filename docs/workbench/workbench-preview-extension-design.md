@@ -24,7 +24,7 @@
 
 - 首版交付 4 个内置官方扩展：`preview-dxf`、`preview-dwg`、`preview-3dm`、`preview-skp`。设置页始终列出这 4 张卡片，包体按需从官方 Release / 官方上游地址下载，默认不安装不启用；用户点击安装即视为选择启用（安装完成后 `enabled: true`），可随时禁用或卸载。
 - 未安装时对应后缀保持现有的问号图标兜底卡片，增加“安装预览扩展”操作，绝不把文件正文送进 Markdown 编辑器。
-- 扩展运行在与主窗口不同的渲染进程（独立 Session `<webview>`），扩展主线程或 Worker 死循环、WebGL 崩溃、内存超限都不会卡死主窗口关闭和文件切换；宿主始终可终止预览。
+- 扩展运行在与主窗口不同的渲染进程（独立 Session `<webview>`），扩展主线程或 Worker 死循环、WebGL 崩溃、内存超限都不会卡死主窗口关闭和文件切换；宿主切换文件或关闭标签页即可卸载 `<webview>` 释放该进程。
 - 安装包经 Ed25519 签名索引验明确保下载包哈希与字节大小；安装原子落盘、失败零残留；禁用或卸载立即切断资源访问。
 - 预留后续格式扩展位（GLB/OBJ/STL/3MF/STEP/IFC/PSD/EML/Parquet 等），首版不实现，也不做开放第三方代码市场。
 
@@ -132,7 +132,7 @@ export interface PreviewExtensionPackageManifest {
   displayName: string
   extensions: string[]          // 首版互不冲突：['.dxf'] / ['.dwg'] / ['.3dm'] / ['.skp']
   downloadSizeBytes: number
-  fileSizeLimitBytes: number    // DXF 8MB、DWG 20MB、3DM 50MB、SKP 25MB
+  fileSizeLimitBytes: number    // DXF 8MB、DWG 20MB、3DM 256MB、SKP 25MB
   twoD: boolean
   threeD: boolean
   entry: 'index.html'
@@ -207,11 +207,12 @@ export interface PreviewExtensionInstallRecord {
 
 **工具调用的非经 guest 操作**：“用系统默认程序打开”直接沿用已有工作台 store 的 `openInSystem(activeFilePath)`；安装/卸载/刷新目录走 `preview-ext:*` handle（带主窗口 sender 校验）。
 
-### 4.3 工具栏、超时与终止预览
+### 4.3 工具栏与加载提示
 
-- 工具栏（2D 正视 / 3D 俯视 / 等轴测 / 重置视图 / 线框与面片切换 / 图层显隐下拉 / 终止预览 / 用系统默认程序打开）放在宿主 React 的 `PreviewHeader` 区域，不放在扩展内部，风格统一且不受扩展样式影响。图层列表由 guest 通过 `loaded` 事件回传 `{ name, visible, color }[]`，宿主渲染成原生下拉。
-- 加载与解析期间宿主显示轻量状态条；为单次加载设置一个**界面提示超时**（默认 20 秒）：超时后不自动杀进程，只显示“加载较慢，可继续等待或终止预览”，始终提供“终止预览”按钮。
-- **不实现心跳状态机**（避免隐藏标签后台节流误报、Worker 死循环与主线程死循环语义混淆）。终止预览就是卸载 `<webview>` DOM 节点（Electron 会销毁对应 guest WebContents 及其 Worker），不调用不存在的 `WebContents.close()`。
+- 工具栏（2D 正视 / 3D 俯视 / 等轴测 / 重置视图 / 线框与面片切换 / 图层显隐下拉 / 用系统默认程序打开）放在宿主 React 的 `PreviewHeader` 区域，不放在扩展内部，风格统一且不受扩展样式影响。图层列表由 guest 通过 `loaded` 事件回传 `{ name, visible, color }[]`，宿主渲染成原生下拉；下拉经 React portal 挂到 `document.body`，以固定定位浮层呈现，避免被 `<webview>` 的独立合成层遮挡。
+- 加载与解析期间宿主显示轻量状态条与进度条：读取/转换阶段显示阶段文案（如“正在准备 DWG 预览…”）与不确定进度条，同时按秒显示已用时间；解析阶段由 Worker 上报真实百分比（DXF/3DM/SKP 几何整理；SKP 使用 openskp 的 `onProgress` 阶段回调）并显示确定进度条。为单次加载设置一个**界面提示超时**（默认 20 秒）：超时后不自动杀进程，只在状态文案后追加“加载较慢，请稍候…”与已用秒数，不提供额外操作按钮；用户可切换文件或关闭标签页结束预览。
+- **不实现心跳状态机**（避免隐藏标签后台节流误报、Worker 死循环与主线程死循环语义混淆）。结束预览依靠卸载 `<webview>` DOM 节点（Electron 会销毁对应 guest WebContents 及其 Worker），不调用不存在的 `WebContents.close()`。
+- **3D 导航**：沿用 `OrbitControls`（左键旋转、右键平移、中键推拉、滚轮缩放）；未选中对象时滚轮朝光标位置缩放（`zoomToCursor`），与 Rhino/Blender 的 Zoom to Mouse 一致。3DM/SKP Worker 随 loaded 消息下发对象 AABB 拾取盒（`picks`，每 6 个 float 一个对象，超量按包围盒尺寸截断）；单击对象将其设为目标点（旋转与缩放围绕对象中心，并显示蓝色包围盒轮廓），双击执行 Frame Selected 聚焦该对象；单击空白或 Esc 清除选择并恢复模型中心与朝光标缩放；视角预设围绕当前目标点；重置视图清除选择。DXF 为 2D 模式不提供对象拾取。
 - 监听 `<webview>` 的 `render-process-gone`、`did-fail-load` 显示错误卡片与“重试 / 用系统默认程序打开”。注意 `forcefullyCrashRenderer()` 可能连带同一渲染进程中的其它 guest，不作为首版常规手段；首版依靠卸载单个 `<webview>` 节点回收。
 
 ## 5. 四个首版扩展的详细实现
@@ -224,7 +225,7 @@ export interface PreviewExtensionInstallRecord {
   - 图元：`LINE` / `LWPOLYLINE`（含 `bulge` 凸度圆弧离散、闭合标志）/ `POLYLINE`（3D `is3dPolyline`）/ `CIRCLE` / `ARC` / `ELLIPSE` / `SPLINE`（采样折线）/ `3DFACE`（注意 `dxf-parser` 三点面会多出一个空 `{}` 顶点，需过滤）/ `SOLID` / `INSERT`（位置、旋转、缩放矩阵递归展开，深度 ≤ 16、实例总数 ≤ 10 万，超出截断进 `warnings`）/ `TEXT`、`MTEXT`（2D 模式用 Canvas 纹理 Sprite 显示，最多 500 条；3D 模式默认关文字保证流畅）。
   - `HATCH` 与 `DIMENSION` 不在 `dxf-parser` 支持范围，按统计 warning 提示；检测到 `3DSOLID`/`MESH` 类实体时提示“部分三维实体未展开，仅显示线框与可解析面片”。
   - 包围盒遍历实际顶点计算，忽略 NaN/Infinity 与绝对值 > `1e15` 的异常坐标（实测多份 DXF 的 `$EXTMIN` 为 `±1e20` 默认值，不可信），对角线为 0 时用默认半径 1。
-- 渲染：2D 模式正交相机俯视 XY（禁用旋转，仅平移缩放）；3D 模式正交/透视轨道旋转与“俯视 / 前视 / 右视 / 等轴测”预设；面片双面材质 + 平行光，线框用 `polygonOffset` 防深度闪烁；ACI 7 黑白自适应明暗背景，图层色优先 `ByLayer`。
+- 渲染：2D 模式正交相机俯视 XY（禁用旋转，仅平移缩放）；3D 模式正交/透视轨道旋转与“俯视 / 前视 / 右视 / 等轴测”预设；面片双面材质 + 平行光，线框用 `polygonOffset` 防深度闪烁，正交相机近远裁剪面按模型半径放宽以避免大坐标模型被裁掉；图层色优先 `ByLayer`。DXF/DWG 画布固定使用深色 CAD 工作区配色（不随应用明/暗主题切换），ACI 7 映射为亮色线条。
 - 上限：`fileSizeLimitBytes = 8 MB`，Worker 内单行 > 5 MB 或实体数超限时报错退出，避免极端文件拖垮 guest。
 
 ### 5.2 `preview-dwg`
@@ -253,9 +254,11 @@ DWG 包自带与 DXF 相同的渲染/解析文件（独立打包，互不依赖�
 - **按 9.x API 实现**（8.x 的 `doc.objects()`/`doc.layers()` 在 9.x 已改为属性，写成方法调用会抛 `TypeError`）：
   - Worker 内 `fetch` 同源 `rhino3dm.wasm` 得到 `ArrayBuffer`，以 `rhino3dm({ wasmBinary })` 初始化（不依赖 `locateFile` 路径推断）。
   - `const file = rhino.File3dm.fromByteArray(buffer)`；遍历 `file.objects`（属性，可迭代或 `.count`/`.get(i)`）与 `for (const layer of file.layers)` / `file.layers.findIndex(layerIndex)`；图层颜色从 `doc.materials` / 图层索引获取。
-  - Brep / Extrusion 网格：使用 `geometry.getMesh(rhino.MeshType.Render) ?? geometry.getMesh(rhino.MeshType.Any)`（`rhino3dm` 中**不存在** `Mesh.createFromBrep`；`getMesh` 返回已存网格或 `null` 时跳过该对象并记 warning）。Mesh 直接读顶点/面索引。Curve 采样为 `LineSegments`。`InstanceReference` 递归应用 `xform`（深度与实例数上限同 DXF）。
+  - Brep 没有 `getMesh`，渲染网格按面缓存：用 `BrepFace.getMesh(rhino.MeshType.Render) ?? …Any` 逐面提取并合并；无缓存网格的 Brep 至少用 `BrepEdge.pointAt` 采样边线兜底，并保留边线作为线稿（`rhino3dm` 中**不存在** `Mesh.createFromBrep`）。注意 Brep 同样带 `vertices/faces` 表，必须先于 Mesh 分支识别，否则会被误判为网格而整体跳过。Extrusion 用 `geometry.getMesh(MeshType.Render) ?? …Any` 取已存网格。Mesh 直接读顶点/面索引。Curve 采样为 `LineSegments`。`InstanceReference` 递归应用 `xform`（深度与实例数上限同 DXF）。
+  - 颜色与着色：Rhino 默认图层色为纯黑、也常见纯白图层，二者按自适应色处理（浅/深主题分别映射中性灰面与深/浅线色），其余图层沿用图层色；网格使用 `MeshStandardMaterial` + 半球光/主方向光/补光（光源只创建一次并按模型中心与半径布置），保留受光明暗层次，避免整模发黑或白底隐身。取景使用稳健包围盒（按对象包围盒到中位中心的距离剔除孤立离群对象参与取景，仍正常渲染），避免个别 16 万坐标外的场地参照对象把相机拉远、主体缩成一个点。
+  - 材质：读取 `file.materials` 的 `diffuseColor` / `shine` / `transparency`，对象 `materialIndex >= 0` 时使用对应材质颜色、粗糙度与透明度；同一图层内按材质拆成多个 `WorkerMeshPart` 传给渲染壳分别建材质与网格。未赋材质的对象回退图层色（黑/白图层自适应）。贴图（bitmap texture）暂不复原，样本材质均无贴图。
   - 对 embind 返回的临时 WASM 对象（`File3dm`、`Mesh` 等）在提取完几何后用 `.delete()` 释放，防止 WASM 堆泄漏；几何数组通过 transferable `ArrayBuffer` 传回主线程建 `BufferGeometry`。
-- 上限：`fileSizeLimitBytes = 50 MB`（本机现有 `Hurva_1968.3dm` 1.79 MB 轻量版需正常预览；65.31 MB 完整版命中超限提示，引导用 Rhino 打开）；单模型三角面数上限 500 万，超出截断提示。
+- 上限：`fileSizeLimitBytes = 256 MB` 作为读取内存的硬保护（NURBS 模型体积远大于等价网格：65.31 MB 的 `Hurva_1968_full.3dm` 仅 48,056 三角面；实测纯 Brep 复制件 136 MB/77,630 面约 4 秒出图、204 MB/144,168 面可完整打开；真实 `小学改造渲染.3dm` 160.69 MB/2,350,672 三角面约 38 秒完整出图）。真正的复杂度约束是三角面预算 800 万（`Float32Builder` 流式累加，避免 number[] 峰值），超出才截断并提示；文件大小只在超过 256 MB 时拒绝。
 
 ### 5.4 `preview-skp`
 
@@ -346,9 +349,10 @@ DWG 包自带与 DXF 相同的渲染/解析文件（独立打包，互不依赖�
 | DXF 平面图 | `D:\Project\masters-thesis\deliverables\platform-dev\blocks\20例分块.dxf`（777 实体、140 TEXT、多图层） | 秒开，线稿/文字正常，图层开关有效，明暗背景自适应 |
 | DXF 室内图 | `...\06_cad_prototype_v1\plans\LIVING-S.dxf`（含 `INSERT`） | 块引用矩阵正确，无递归错误 |
 | DWG | `C:\Users\DMX\Desktop\共享文件\9#10#1220.dwg` 与 `9#10#1221.dwg`（1.6–1.78 MB，中文路径，天正 `TCH_*`） | 首次下载官方工具校验哈希通过、< 3 秒转换出图、无控制台窗口闪现；显示 `Beta` 与兼容性说明；第二次命中缓存秒开；预览期间主窗口关闭立即生效 |
-| 3DM | `D:\Project\建筑复原\tmp\rhino-export-ce1b35572f0141fe8d09d32cee718770\Hurva_1968.3dm`（1.79 MB）与 `...\模型\Hurva_1968.3dm`（65.31 MB） | 1.79 MB 正常渲染面与旋转；65.31 MB 命中 50 MB 超限保护 |
+| 3DM | `Hurva_1968.3dm`（1.79 MB 网格版）、`Hurva_1968_full.3dm`（65.31 MB NURBS Brep 版）、`小学改造渲染.3dm`（160.69 MB，17,780 对象）、`海边教堂.3dm`、合成的 136/204 MB 纯 Brep 复制件 | 1.79 MB 按材质着色（Concrete/Stone/Bronze）并正常旋转（48,162 三角面）；65.31 MB NURBS 版 48,056 三角面约 6 秒；160.69 MB 模型 2,350,672 三角面约 38 秒且取景居中；204 MB 模型 144,168 三角面正常打开；教堂 Brep 屋顶/墙体完整显示；全程显示解析百分比与耗时 |
+| SKP | `场地.skp`（19.81 MB 真实样本，4,243,431 三角面、92 图层） | 约 3 秒完整渲染，不触发 800 万面截断；状态依次显示解析 SketchUp 模型、构建场景、整理几何百分比 |
 | SKP | 需先取得 SketchUp 2021+ VFF 与旧版 2017 各一份真实 `.skp`（当前本机无样本） | 正常模型 3D 渲染；损坏/超限模型正确显示 `extractThumbnail` 内嵌图并标注；无样本不发布 SKP 正式卡 |
-| 卡死压力 | 测试构建中分别注入 Worker `while(true){}` 与 guest 主线程 `while(true){}` | 两种场景主窗口切换文件、打开设置、关闭窗口均正常；点击“终止预览”卸载 `<webview>` 后可恢复，无残留 |
+| 卡死压力 | 测试构建中分别注入 Worker `while(true){}` 与 guest 主线程 `while(true){}` | 两种场景主窗口切换文件、打开设置、关闭窗口均正常；切换文件卸载 `<webview>` 后可恢复，无残留 |
 | 安全负向 | 未签名索引/篡改 zip/路径穿越包/预览内 `fetch('https://...')` 与访问 `workbench-file://local/...` | 安装拒绝且无残留；外网与 local 读取被 CSP/请求拦截/Session 路由阻断 |
 
 ### 9.3 实施里程碑
@@ -362,7 +366,7 @@ DWG 包自带与 DXF 相同的渲染/解析文件（独立打包，互不依赖�
 
 | 风险/决策 | 结论 | 缓解 |
 | --- | --- | --- |
-| 进程隔离与窗口关闭 | 扩展在独立 Session `<webview>`；不使用 iframe 防同进程卡死 | 独立 `preview-ext` 协议 handler + CSP `'self'`；卸载 `<webview>` 节点终止预览；测试覆盖 guest 主线程与 Worker 死循环 |
+| 进程隔离与窗口关闭 | 扩展在独立 Session `<webview>`；不使用 iframe 防同进程卡死 | 独立 `preview-ext` 协议 handler + CSP `'self'`；卸载 `<webview>` 节点释放预览进程；测试覆盖 guest 主线程与 Worker 死循环 |
 | 跨 host 读取工作区文件 | preview Session handler 只服务 `preview-ext` host，local/epub 路由物理不存在 | 额外 CSP `connect-src 'self'` 与 `webRequest` 拦截非本扩展请求 |
 | `workbench-file` 分区失效 | 协议 handler 是 per-Session，必须为 `preview-ext` 单独注册 | 在 `app.whenReady` 与 `persist:shared` 分开注册两个独立 handler |
 | DWG 的 GPL-3.0 / libiconv | 主程序不链接、不重打包分发 GPL 二进制；直接从 GNU LibreDWG 官方 Release 下载原 zip 并校验钉死哈希 | `tools/` 仅主进程调用；下载前展示许可与官方链接；若未来自托管镜像须同步镜像对应源码并维护（不采用） |

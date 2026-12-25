@@ -24,6 +24,7 @@ import type { WorkbenchSourceEditorHandle } from './WorkbenchSourceEditor'
 import WorkbenchCodePreview from './WorkbenchCodePreview'
 import WorkbenchImagePreview from './WorkbenchImagePreview'
 import WorkbenchPdfPreview from './WorkbenchPdfPreview'
+import WorkbenchAiPreview from './WorkbenchAiPreview'
 import WorkbenchMediaPreview from './WorkbenchMediaPreview'
 import WorkbenchArchivePreview from './WorkbenchArchivePreview'
 import WorkbenchDocxDocument from './docx-edit/WorkbenchDocxDocument'
@@ -60,6 +61,8 @@ import {
   rememberEditorScroll
 } from './workbenchEditorScroll'
 import { useSurfaceActive, useWorkbenchPaneStoreApi } from '../../store/workbenchPaneContext'
+import { PreviewExtensionGate } from './preview-ext/PreviewExtensionGate'
+import { previewExtensionIdForPath } from '../../../../shared/types/previewExtension'
 
 const selectFrontmatterSlice = (state: { activeFileContent: string }): string | null =>
   parseMarkdownWithFrontmatter(state.activeFileContent).frontmatter
@@ -510,6 +513,23 @@ function WorkbenchFileSurface({ isActive = true }: WorkbenchFileSurfaceProps): J
   }
 
   if (activeFileCategory === 'other') {
+    // Adobe Illustrator PDF 兼容文件直接复用 PDF.js 分段渲染链路（零新依赖），
+    // 仍归类为 `other` 保持既有防读正文/防写入保护。
+    if (activeFilePath.toLowerCase().endsWith('.ai')) {
+      return <WorkbenchAiPreview />
+    }
+    // 文件预览扩展：仅当后缀命中官方扩展映射时进入 Gate；未命中保持原兜底卡片。
+    // `other` 分类本身不变，仍受既有“不读正文 / 拒绝写入”保护。
+    const previewExtensionId = previewExtensionIdForPath(activeFilePath)
+    if (previewExtensionId && workspacePath && activeFilePath) {
+      return (
+        <PreviewExtensionGate
+          extensionId={previewExtensionId}
+          workspacePath={workspacePath}
+          relativePath={activeFilePath}
+        />
+      )
+    }
     return (
       <div className="flex-1 h-full flex flex-col items-center justify-center p-8 text-center bg-surface-solid select-none">
         <div className="w-16 h-16 rounded-2xl bg-surface-active flex items-center justify-center text-fg-muted mb-4">
