@@ -109,13 +109,14 @@ export function AgentSkillsSettings({
 
   const handleSaveDirs = async (): Promise<void> => {
     setSavingDirs(true)
-    await setSkillDirs(extraDirs)
+    const ok = await setSkillDirs(extraDirs)
+    if (ok && agentDir) await refetchGlobalSkills(agentDir)
     setSavingDirs(false)
   }
 
   return (
-    <div className="space-y-4 rounded-xl glass-panel p-4 text-label">
-      <div>
+    <div className="space-y-4 text-label">
+      <div className="rounded-xl glass-panel p-4">
         <div className="mb-2 flex items-center gap-2 text-body font-medium text-fg-primary">
           <AppIcon name="folder_open" size={16} className="text-primary" />
           <span>目录</span>
@@ -228,7 +229,7 @@ export function AgentSkillsSettings({
         )}
       </div>
 
-      <div className="border-t border-border-subtle pt-4">
+      <div className="rounded-xl glass-panel p-4">
         <div className="mb-2 flex items-center gap-2 text-body font-medium text-fg-primary">
           <AppIcon name="checklist" size={16} className="text-primary" />
           <span>Skill 列表</span>

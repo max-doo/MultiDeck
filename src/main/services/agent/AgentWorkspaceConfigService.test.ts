@@ -40,7 +40,12 @@ describe('AgentWorkspaceConfigService', () => {
   function createService(opts?: {
     storeInitial?: Record<string, unknown>
     bundled?: string | null
-    createResourceLoader?: () => ResourceLoaderLike
+    createResourceLoader?: (options: {
+      cwd: string
+      agentDir?: string
+      extraSkillDirs?: string[]
+      bundledSkillDirs?: string[]
+    }) => ResourceLoaderLike
   }) {
     const store = createFakeStore(opts?.storeInitial)
     const service = new AgentWorkspaceConfigService({
@@ -111,11 +116,18 @@ describe('AgentWorkspaceConfigService', () => {
         ]
       })
     }
+    const createResourceLoader = vi.fn(() => okLoader)
     const { service } = createService({
-      storeInitial: { agent_disabled_skills: ['docx'] },
-      createResourceLoader: () => okLoader
+      storeInitial: { agent_disabled_skills: ['docx'], agent_extra_skill_dirs: [extraDir] },
+      createResourceLoader
     })
     const items = await service.listSkills()
+    expect(createResourceLoader).toHaveBeenCalledWith({
+      cwd: projectDir,
+      agentDir,
+      extraSkillDirs: [extraDir],
+      bundledSkillDirs: [bundledRoot]
+    })
     expect(items).toEqual([
       {
         name: 'docx',

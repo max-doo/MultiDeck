@@ -632,7 +632,8 @@ export class AgentSessionService {
       cwd,
       agentDir: this.agentDir,
       appendSystemPrompt: workerSystemEntries,
-      extraSkillDirs: this.workspaceConfigService.resolveSkillDirs(),
+      extraSkillDirs: this.workspaceConfigService.getExtraSkillDirs(),
+      bundledSkillDirs: this.workspaceConfigService.getBundledSkillDirs(),
       // 与主会话同款剥离：worker 经共享 buildCompressionExtensions 同样收到
       // 新鲜的 <memory_snapshot> 索引区，原生链再冻结一份就是双倍上下文。
       stripMemoryIndex: true,
@@ -1242,8 +1243,9 @@ export class AgentSessionService {
     this.sessionAssets = new AgentSessionAssets(this.sessionsDir)
     // Agent config lives in the app's own data directory (multideck/agent/),
     // not pi's default ~/.pi/agent — keeps credentials, models, settings and
-    // global skills self-contained. `agentDir/skills`
-    // is the global-skills root pi's loader scans automatically.
+    // global skills self-contained. AgentResourceLoader sets `noSkills: true`
+    // and mounts `agentDir/skills`, opted-in extraSkillDirs, project-local
+    // dirs (excluding unchecked ~/.agents/skills), and bundled skills explicitly.
     this.agentDir = join(dirname(store.path), 'agent')
     // Optional extra global-skill roots the user can opt into. Presets follow
     // common agent-skill conventions; any custom absolute path is allowed.
@@ -4534,7 +4536,8 @@ export class AgentSessionService {
       cwd: resolvedCwd,
       agentDir: this.agentDir,
       appendSystemPrompt: [envPrompt, fileReadingGuidancePrompt(), memorySystemPrompt(), workerDelegationGuidancePrompt()],
-      extraSkillDirs: this.workspaceConfigService.resolveSkillDirs(),
+      extraSkillDirs: this.workspaceConfigService.getExtraSkillDirs(),
+      bundledSkillDirs: this.workspaceConfigService.getBundledSkillDirs(),
       disabledSkillNames: this.workspaceConfigService.getDisabledSkills(),
       stripMemoryIndex: true,
       extensionFactories: await this.buildSessionExtensions(sessionId, resolvedCwd)
@@ -4658,7 +4661,8 @@ export class AgentSessionService {
       cwd,
       agentDir: this.agentDir,
       appendSystemPrompt: [envPrompt, fileReadingGuidancePrompt(), memorySystemPrompt(), workerDelegationGuidancePrompt()],
-      extraSkillDirs: this.workspaceConfigService.resolveSkillDirs(),
+      extraSkillDirs: this.workspaceConfigService.getExtraSkillDirs(),
+      bundledSkillDirs: this.workspaceConfigService.getBundledSkillDirs(),
       disabledSkillNames: this.workspaceConfigService.getDisabledSkills(),
       stripMemoryIndex: true,
       extensionFactories: await this.buildSessionExtensions(sessionId, cwd)
@@ -5816,7 +5820,8 @@ export class AgentSessionService {
       cwd,
       agentDir: this.agentDir,
       appendSystemPrompt: [envPrompt, fileReadingGuidancePrompt(), memorySystemPrompt(), workerDelegationGuidancePrompt()],
-      extraSkillDirs: this.workspaceConfigService.resolveSkillDirs(),
+      extraSkillDirs: this.workspaceConfigService.getExtraSkillDirs(),
+      bundledSkillDirs: this.workspaceConfigService.getBundledSkillDirs(),
       disabledSkillNames: this.workspaceConfigService.getDisabledSkills(),
       stripMemoryIndex: true,
       extensionFactories: await this.buildSessionExtensions(newSessionId, cwd)

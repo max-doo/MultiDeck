@@ -67,10 +67,12 @@ export class AgentWorkspaceConfigService {
     // 启用状态由返回结构里的 enabled 字段表达。
     const createLoader =
       this.deps.createResourceLoader ?? ((options) => new AgentResourceLoader(options))
+    const bundledRoot = this.deps.getBundledSkillsRoot()
     const loader = createLoader({
       cwd: resolvedCwd,
       agentDir: this.deps.agentDir,
-      extraSkillDirs: this.resolveSkillDirs()
+      extraSkillDirs: this.getExtraSkillDirs(),
+      bundledSkillDirs: bundledRoot ? [bundledRoot] : []
     })
     try {
       await loader.reload()
@@ -78,7 +80,6 @@ export class AgentWorkspaceConfigService {
       return []
     }
     const disabled = new Set(this.getDisabledSkills())
-    const bundledRoot = this.deps.getBundledSkillsRoot()
     return loader.getSkills().skills.map((s) => ({
       name: s.name,
       description: s.description,
@@ -137,11 +138,17 @@ export class AgentWorkspaceConfigService {
   }
 
   /**
-   * 会话创建传给资源加载器的完整 skill 目录序列。
-   * 用户自定义附加目录在前、随包目录在后——内核按序列"先扫描者获胜"去重，
-   * 因此同名 skill 用户版本天然压过随包版本，这也是推荐的定制路径。
-   * 所有 AgentResourceLoader 构造点（newSession/resumeSession/forkSessionAtLeaf/
-   * listSkills）必须统一走这里，漏掉任何一处都会让对应会话丢失随包 skill。
+   * 随包内置 skill 目录数组（无随包目录时返回空数组），供 AgentResourceLoader 作为最低优先级传入。
+   */
+  public getBundledSkillDirs(): string[] {
+    const bundled = this.deps.getBundledSkillsRoot()
+    return bundled ? [bundled] : []
+  }
+
+  /**
+   * 返回用户附加目录与随包目录的合并列表（用户附加目录在前、随包目录在后）。
+   * 注意：AgentResourceLoader 构造点应分别传递 `getExtraSkillDirs()` 与
+   * `getBundledSkillDirs()`，以便项目级 skill 排在随包目录之前且不被误覆盖。
    */
   public resolveSkillDirs(): string[] {
     const dirs = [...this.getExtraSkillDirs()]
