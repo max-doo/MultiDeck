@@ -1,11 +1,10 @@
 // 网页正文抓取/清洗引擎：web_fetch 工具与浏览器面板「发送到 AI / 保存笔记」共用。
 //
-// 与 webFetchTool 的关系：本模块只做「网络抓取 + 编码解析 + Webxtract/Defuddle 正文提取 +
+// 与 webFetchTool 的关系：本模块只做「网络抓取 + 编码解析 + defuddle 正文提取 +
 // 诚实失败检测」，分页、存档落盘与工具消息格式由调用方负责。
 import { createHash } from 'crypto'
 import { lookup as dnsLookup } from 'node:dns/promises'
 import { isIPv4, isIPv6 } from 'node:net'
-import { marked } from 'marked'
 
 // new Function 逃逸 bundler 静态解析，运行时再由 Node 解析 pi/typebox/defuddle；
 // 与 webSearchTool / imageGenTool / AgentSessionService.getPi() 同一模式。
@@ -306,82 +305,6 @@ export async function fetchWebPage(
   }
 }
 
-type HtmlExtraction = { title: string; markdown: string; description: string; extractor: string }
-
-// Webxtract 的置信度未经校准，仅作为保守的回退信号，不当作正确率。
-const MIN_WEBXTRACT_BODY_CONFIDENCE = 0.5
-const compactText = (text: string): string => text.replace(/\s+/gu, '')
-
-function mainRegion(document: ReturnType<typeof import('linkedom').parseHTML>['document']) {
-  const articles = document.querySelectorAll('article')
-  const mains = document.querySelectorAll('main, [role="main"]')
-  // 多 article 常见于论坛/聚合页，不将其中一个条目误当作整页正文。
-  if (articles.length > 1) return undefined
-  return articles.length === 1 ? articles[0] : mains.length === 1 ? mains[0] : undefined
-}
-
-/**
- * 核验最终 Markdown（而非模型的 bodyText 中间结果）。富文本转换可能漏掉重复列表项；
- * 逐块按原顺序查找能检测重复、遗漏和乱序。无明确语义正文区域则保留 Defuddle。
- */
-function preservesMainBlocks(document: ReturnType<typeof import('linkedom').parseHTML>['document'], renderedText: string, title: string): boolean {
-  const main = mainRegion(document)
-  if (!main) return false
-  const body = compactText(renderedText)
-  const headline = compactText(title)
-  const selector = 'p, h1, h2, h3, h4, h5, h6, li, pre, blockquote, td, th, figcaption'
-  const blocks = main.querySelectorAll(selector)
-  if (blocks.length === 0 || blocks.length > 2000) return false
-  let cursor = 0
-  let checked = 0
-  for (const block of blocks) {
-    if (block.closest('nav, footer, aside, [hidden], [aria-hidden="true"], script, style, noscript')) continue
-    if (block.querySelector(selector)) continue // 仅检查叶子块，避免嵌套列表被重复计数
-    const text = compactText(block.textContent ?? '')
-    if (!text || (block.tagName === 'H1' && text === headline)) continue
-    const index = body.indexOf(text, cursor)
-    if (index < 0) return false
-    cursor = index + text.length
-    checked += 1
-  }
-  return checked > 0
-}
-
-/** 纯本地提取：只分类原文块并转 Markdown；不调用生成式模型、不执行网页脚本。 */
-async function extractWithWebxtract(
-  rawHtml: string,
-  finalUrl: string,
-  document: ReturnType<typeof import('linkedom').parseHTML>['document'],
-  visibleChars: number
-): Promise<HtmlExtraction | null> {
-  try {
-    // 无法验证原文区域的页面直接使用旧引擎，避免额外解析和论坛误判。
-    if (!mainRegion(document)) return null
-    const { extract } = await importEsm<typeof import('webxtract')>('webxtract')
-    const result = await extract(rawHtml, { url: finalUrl, formats: ['text', 'markdown'] })
-    const markdown = result.markdown?.trim() ?? ''
-    const bodyText = result.bodyText?.trim() ?? ''
-    const title = result.title?.trim() ?? ''
-    // 早期版本的富文本提取仍属实验性：仅对可信文章启用。
-    // 文档、讨论、列表等非文章继续交给现有站点适配器。
-    if (!result.isArticle || result.extractorType !== 'article' || !title || !bodyText || !markdown ||
-        !Number.isFinite(result.bodyConfidence) || result.bodyConfidence < MIN_WEBXTRACT_BODY_CONFIDENCE ||
-        detectBlockReason(markdown)) return null
-    const coverage = visibleChars > 0 ? compactText(bodyText).length / visibleChars : 1
-    if (visibleChars >= LOW_COVERAGE_MIN_VISIBLE && coverage < LOW_COVERAGE_RATIO) return null
-    if (result.description && result.description.length > bodyText.length) return null
-    // Markdown 只在无脚本的 DOM 中解析作文本核验，不执行或展示其 HTML。
-    const { parseHTML } = await importEsm<typeof import('linkedom')>('linkedom')
-    const rendered = parseHTML(`<html><body>${marked.parse(markdown, { async: false })}</body></html>`).document
-    for (const node of rendered.querySelectorAll('script,style,noscript')) node.remove()
-    if (!preservesMainBlocks(document, rendered.body.textContent ?? '', title)) return null
-    return { title, markdown, description: result.description ?? '', extractor: 'webxtract' }
-  } catch {
-    // 安装/加载、HTML 大小或模型解析异常均不影响现有工具可用性。
-    return null
-  }
-}
-
 export interface WebClipCaptureSuccess {
   kind: 'ok'
   finalUrl: string
@@ -469,39 +392,44 @@ export async function captureWebPage(
     try {
       const { parseHTML } = await importEsm<typeof import('linkedom')>('linkedom')
       const { document } = parseHTML(rawText)
-      // 基线必须在任一提取器修改 DOM 前计算，避免低覆盖率判断被污染。
+      // linkedom 的 document 并非 lib.dom 的 Document，用可变记录类型做 polyfill 写入；
+      // defuddle 内部依赖 linkedom 缺失的 DOM API，补齐 polyfill（同 defuddle 官方 linkedom-compat）
+      const doc = document as unknown as Record<string, unknown> & { URL: string }
+      if (!doc.styleSheets) doc.styleSheets = []
+      const view = doc.defaultView as { getComputedStyle?: unknown } | undefined
+      if (view && !view.getComputedStyle) {
+        view.getComputedStyle = () => ({ display: '' })
+      }
+      // document.URL 决定相对链接解析与站点特化提取器匹配
+      doc.URL = page.finalUrl
+
+      // defuddle/node 的包装函数才会执行 toMarkdown 转换；根入口的类只返回 HTML。
+      // markdown:true 直接把正文转成 Markdown 写进 content。
+      const mod = await importEsm<{ Defuddle: (input: unknown, url?: string, options?: Record<string, unknown>) => Promise<Record<string, unknown>> }>('defuddle/node')
+      const result = await mod.Defuddle(doc, page.finalUrl, { markdown: true })
+
+      // 可见文本基线：剥离 script/style 后的 body 文本长度（script/style 是源码不是
+      // 用户可读内容）。在文档克隆上测量——defuddle 可能就地 mutate 原文档，
+      // 克隆测量使结果与提取顺序无关。
       try {
-        const body = document.body
-        visibleChars = compactText(body?.textContent ?? '').length
-        for (const el of body?.querySelectorAll('script,style,noscript') ?? []) {
-          if (!el.parentElement?.closest('script,style,noscript')) {
-            visibleChars -= compactText(el.textContent ?? '').length
+        const clone = (doc as unknown as { cloneNode?: (deep: boolean) => unknown }).cloneNode?.(true) as
+          { querySelectorAll?: (s: string) => ArrayLike<unknown>; body?: { textContent?: string } } | undefined
+        if (clone) {
+          for (const el of Array.from(clone.querySelectorAll?.('script,style') ?? [])) {
+            (el as { remove?: () => void }).remove?.()
           }
+          visibleChars = (clone.body?.textContent ?? '').replace(/\s+/g, '').length
         }
-        visibleChars = Math.max(0, visibleChars)
       } catch {
         visibleChars = 0
       }
 
-      const preferred = await extractWithWebxtract(rawText, page.finalUrl, document, visibleChars)
-      if (preferred) {
-        ({ title, markdown, description, extractor } = preferred)
-      } else {
-        // 保留原有 Defuddle DOM 兼容处理、站点特化与 Markdown 转换。
-        const doc = document as unknown as Record<string, unknown> & { URL: string }
-        if (!doc.styleSheets) doc.styleSheets = []
-        const view = doc.defaultView as { getComputedStyle?: unknown } | undefined
-        if (view && !view.getComputedStyle) view.getComputedStyle = () => ({ display: '' })
-        doc.URL = page.finalUrl
-        const mod = await importEsm<{ Defuddle: (input: unknown, url?: string, options?: Record<string, unknown>) => Promise<Record<string, unknown>> }>('defuddle/node')
-        const result = await mod.Defuddle(doc, page.finalUrl, { markdown: true })
-        markdown = typeof result.contentMarkdown === 'string' && result.contentMarkdown.trim()
-          ? result.contentMarkdown
-          : typeof result.content === 'string' ? result.content : ''
-        title = typeof result.title === 'string' ? result.title : ''
-        description = typeof result.description === 'string' ? result.description : ''
-        extractor = typeof result.extractorType === 'string' ? result.extractorType : 'defuddle'
-      }
+      markdown = typeof result.contentMarkdown === 'string' && result.contentMarkdown.trim()
+        ? result.contentMarkdown
+        : typeof result.content === 'string' ? result.content : ''
+      title = typeof result.title === 'string' ? result.title : ''
+      description = typeof result.description === 'string' ? result.description : ''
+      extractor = typeof result.extractorType === 'string' ? result.extractorType : 'defuddle'
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       return { kind: 'error', error: `正文提取失败: ${msg}`, status: page.status }
