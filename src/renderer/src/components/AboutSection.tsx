@@ -10,7 +10,7 @@ import {
 } from '../hooks/useUpdateState'
 import type { UpdateState } from '../../../shared/types/update'
 
-const RELEASES_URL = 'https://github.com/max-doo/MultiChat-desk/releases'
+const RELEASES_URL = 'https://github.com/max-doo/MultiDeck/releases'
 
 const secondaryActionClass =
   'flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-border-subtle bg-surface-subtle px-3 text-label font-medium text-fg-primary transition-colors hover:border-primary/40 hover:text-primary'
@@ -115,7 +115,7 @@ export default function AboutSection(): JSX.Element {
     isChecking || state.phase === 'installing' || state.phase === 'openingDmg'
 
   return (
-    <div className="mt-3 flex flex-wrap items-center gap-3 rounded-xl glass-panel p-3">
+    <div className="flex flex-wrap items-center gap-3 px-4 py-3.5">
       <AppIcon name="rocket_launch" size={20} className="text-primary shrink-0" />
       <div className="flex min-w-0 flex-1 flex-col">
         <span className="flex items-center gap-2 truncate text-body font-medium text-fg-primary">

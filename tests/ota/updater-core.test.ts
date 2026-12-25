@@ -16,6 +16,7 @@ import { afterAll, describe, expect, it } from 'vitest'
 import {
   compareVersions,
   isLaterVersion,
+  makeReleaseUrl,
   parseLatestRelease,
   parseTagVersion,
   resolveAllowedRedirect,
@@ -24,6 +25,7 @@ import {
 } from '../../src/main/updater/manifest'
 import {
   UpdateHttpError,
+  apiRedirectPolicy,
   assetRedirectPolicy,
   fetchWithValidatedRedirects
 } from '../../src/main/updater/http'
@@ -56,10 +58,10 @@ function testConfig(publicKeyPem: string): UpdateBuildConfig {
     appId: 'com.multichat.app',
     repository: 'max-doo/MultiChat-desk',
     channel: 'stable',
-    apiUrl: 'https://api.github.com/repos/max-doo/MultiChat-desk/releases/latest',
-    latestPageUrl: 'https://github.com/max-doo/MultiChat-desk/releases/latest',
-    releaseDownloadBase: 'https://github.com/max-doo/MultiChat-desk/releases/download',
-    releasePageBase: 'https://github.com/max-doo/MultiChat-desk/releases/tag',
+    apiUrl: 'https://api.github.com/repos/max-doo/MultiDeck/releases/latest',
+    latestPageUrl: 'https://github.com/max-doo/MultiDeck/releases/latest',
+    releaseDownloadBase: 'https://github.com/max-doo/MultiDeck/releases/download',
+    releasePageBase: 'https://github.com/max-doo/MultiDeck/releases/tag',
     allowedApiHosts: ['api.github.com', 'github.com'],
     allowedAssetHosts: ['github.com', 'release-assets.githubusercontent.com'],
     assetProtocol: 'https:',
@@ -255,27 +257,27 @@ describe('S06 manifest and redirect validation', () => {
     const config = testConfig(key.publicPem)
     expect(
       resolveAllowedRedirect(
-        'https://github.com/max-doo/MultiChat-desk/releases/download/v9.8.1/a.exe',
+        'https://github.com/max-doo/MultiDeck/releases/download/v9.8.1/a.exe',
         'https://evil.example/a.exe',
         config
       )
     ).toBeNull()
     expect(
       resolveAllowedRedirect(
-        'https://github.com/max-doo/MultiChat-desk/releases/download/v9.8.1/a.exe',
+        'https://github.com/max-doo/MultiDeck/releases/download/v9.8.1/a.exe',
         'https://release-assets.githubusercontent.com/abc',
         config
       )?.hostname
     ).toBe('release-assets.githubusercontent.com')
     expect(
       resolveAllowedRedirect(
-        'https://github.com/max-doo/MultiChat-desk/releases/download/v9.8.1/a.exe',
+        'https://github.com/max-doo/MultiDeck/releases/download/v9.8.1/a.exe',
         'http://github.com/a.exe',
         config
       )
     ).toBeNull()
 
-    const initial = 'https://github.com/max-doo/MultiChat-desk/releases/download/v9.8.1/a.exe'
+    const initial = 'https://github.com/max-doo/MultiDeck/releases/download/v9.8.1/a.exe'
     await expect(
       fetchWithValidatedRedirects(initial, assetRedirectPolicy(config), {
         fetchImpl: async () =>
@@ -458,7 +460,7 @@ describe('P02 signing script cross-check', () => {
 describe('S05 download integrity and D04 stream faults', () => {
   const key = makeKeyPair()
   const config = testConfig(key.publicPem)
-  const url = 'https://github.com/max-doo/MultiChat-desk/releases/download/v9.8.1/MultiDeck.Setup.9.8.1.exe'
+  const url = 'https://github.com/max-doo/MultiDeck/releases/download/v9.8.1/MultiDeck.Setup.9.8.1.exe'
 
   function streamResponse(bytes: Uint8Array, contentLength?: number) {
     return new Response(
@@ -686,5 +688,80 @@ describe('D03 cache verification and recovery', () => {
     expect(await readReadyRecord(root)).toBeNull()
     await cleanupUpdateTemps(root)
     expect(readFileSync(join(root, 'ready.json'), 'utf8')).toContain('escape')
+  })
+})
+
+describe('repository rename compatibility (MultiChat-desk -> MultiDeck)', () => {
+  const key = makeKeyPair()
+  const config = testConfig(key.publicPem)
+
+  it('allows legacy API 301 redirect to numeric repository id endpoint', async () => {
+    const legacyApi = 'https://api.github.com/repos/max-doo/MultiChat-desk/releases/latest'
+    const idEndpoint = 'https://api.github.com/repositories/1127542789/releases/latest'
+    const { response, finalUrl } = await fetchWithValidatedRedirects(
+      legacyApi,
+      apiRedirectPolicy(config),
+      {
+        fetchImpl: async (input) => {
+          const target = String(input)
+          if (target === legacyApi) {
+            return new Response(null, { status: 301, headers: { location: idEndpoint } })
+          }
+          if (target === idEndpoint) {
+            return new Response('{}', { status: 200 })
+          }
+          throw new Error(`unexpected url: ${target}`)
+        }
+      }
+    )
+    expect(response.status).toBe(200)
+    expect(finalUrl).toBe(idEndpoint)
+  })
+
+  it('follows legacy asset 301 -> new repo 302 -> CDN and verifies package digest', async () => {
+    const bytes = Buffer.alloc(512, 42)
+    const legacyAsset = 'https://github.com/max-doo/MultiChat-desk/releases/download/v9.8.1/MultiDeck.Setup.9.8.1.exe'
+    const newAsset = 'https://github.com/max-doo/MultiDeck/releases/download/v9.8.1/MultiDeck.Setup.9.8.1.exe'
+    const cdnAsset = 'https://release-assets.githubusercontent.com/github-production-release-asset/1127542789/sample'
+    const dest = join(tmpRoot, 'rename-redirect.part')
+    const result = await downloadVerifiedPackage({
+      url: legacyAsset,
+      destinationPath: dest,
+      expectedSize: bytes.length,
+      expectedSha512: sha512(bytes),
+      config,
+      fetchImpl: async (input) => {
+        const target = String(input)
+        if (target === legacyAsset) {
+          return new Response(null, { status: 301, headers: { location: newAsset } })
+        }
+        if (target === newAsset) {
+          return new Response(null, { status: 302, headers: { location: cdnAsset } })
+        }
+        if (target === cdnAsset) {
+          return new Response(bytes, {
+            status: 200,
+            headers: { 'content-length': String(bytes.length) }
+          })
+        }
+        throw new Error(`unexpected url: ${target}`)
+      }
+    })
+    expect(result.ok).toBe(true)
+    rmSync(dest, { force: true })
+  })
+
+  it('accepts frozen manifest repository under renamed client URLs', () => {
+    const { raw, signature } = signed(makeManifest(), key.privateKey)
+    const validated = validateSignedManifest(raw, signature, key.publicPem, {
+      tag: 'v9.8.1',
+      version: '9.8.1'
+    })
+    expect(validated.ok).toBe(true)
+    if (validated.ok) {
+      expect(validated.manifest.repository).toBe('max-doo/MultiChat-desk')
+    }
+    expect(makeReleaseUrl('v9.8.1', config)).toBe('https://github.com/max-doo/MultiDeck/releases/tag/v9.8.1')
+    expect(makeReleaseUrl('v9.8.1')).toBe('https://github.com/max-doo/MultiDeck/releases/tag/v9.8.1')
   })
 })

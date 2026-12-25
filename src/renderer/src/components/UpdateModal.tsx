@@ -18,7 +18,7 @@ import {
 } from '../hooks/useUpdateState'
 import type { UpdatePhase, UpdateState } from '../../../shared/types/update'
 
-const RELEASES_URL = 'https://github.com/max-doo/MultiChat-desk/releases'
+const RELEASES_URL = 'https://github.com/max-doo/MultiDeck/releases'
 
 const primaryActionClass =
   'inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-primary-fill px-4 text-label font-medium text-on-fill transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50'
@@ -32,9 +32,12 @@ function isAllowedGitHubUrl(value: string): boolean {
     const url = new URL(value)
     if (url.origin !== 'https://github.com') return false
     if (url.username || url.password) return false
+    const pathname = url.pathname.toLowerCase()
     return (
-      url.pathname === '/max-doo/MultiChat-desk' ||
-      url.pathname.startsWith('/max-doo/MultiChat-desk/')
+      pathname === '/max-doo/multideck' ||
+      pathname.startsWith('/max-doo/multideck/') ||
+      pathname === '/max-doo/multichat-desk' ||
+      pathname.startsWith('/max-doo/multichat-desk/')
     )
   } catch {
     return false

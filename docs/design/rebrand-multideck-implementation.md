@@ -9,6 +9,7 @@
 已确认的四个决策：
 
 1. **GitHub 仓库不改名**（`max-doo/MultiChat-desk` 保持）。OTA 检测链路零风险，老版本永远能发现新版本。
+   > **[SUPERSEDED — 2026-12-25]** 已按 [repo-rename-implementation.md](repo-rename-implementation.md) 在同账号下原位更名为 `max-doo/MultiDeck`（永久不复用旧名占位仓）；仅签名清单 `multideck-update.json` 的 `repository` 字段永久冻结为 `'max-doo/MultiChat-desk'`，以兼容存量 `v1.3.9`/`v1.3.10` OTA 验签。
 2. **`appId` 冻结为 `com.multichat.app`，永久不动**。它是 electron-builder 升级检测的卸载注册表键（`HKLM/HKCU ...\Uninstall\150ef91d-2e36-5271-b3c1-8cfbdc80ffa3` = UUID v5 派生）与 macOS bundleId、Windows AppUserModelID 的来源，用户基本不可见。改动它会导致升级用户双版本并存、数据分裂，且需要在 NSIS 里手写高风险的老版本清理逻辑，收益仅为内部洁癖。
 3. **CLI 命令只留新名 `multideck`，不做 `multichat` 兼容 shim**。已复制到用户各项目里的旧 skill 副本中的 `multichat` 调用会失败，缓解靠 SKILL.md 内的迁移提示 + 应用内一键重装入口（见 §8）。
 4. **Agent skill 目录改名 `multideck-cli`**，与 `multichat-cli` 切割。

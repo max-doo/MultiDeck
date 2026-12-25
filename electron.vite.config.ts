@@ -31,9 +31,10 @@ function createUpdateBuildConfig(): Record<string, unknown> {
     return {
       mode,
       appId: 'com.multichat.app',
+      // repository 字段作为 Ed25519 签名清单域隔离标识永久冻结为旧名，不参与网络寻址
       repository: 'max-doo/MultiChat-desk',
       channel: 'stable',
-      apiUrl: 'http://127.0.0.1:18761/repos/max-doo/MultiChat-desk/releases/latest',
+      apiUrl: 'http://127.0.0.1:18761/repos/max-doo/MultiDeck/releases/latest',
       latestPageUrl: 'http://127.0.0.1:18761/releases/latest',
       releaseDownloadBase: 'http://127.0.0.1:18761/releases/download',
       releasePageBase: 'http://127.0.0.1:18761/releases/tag',
@@ -54,12 +55,13 @@ function createUpdateBuildConfig(): Record<string, unknown> {
   return {
     mode: 'production',
     appId: 'com.multichat.app',
+    // repository 字段作为 Ed25519 签名清单域隔离标识永久冻结为旧名，不参与网络寻址
     repository: 'max-doo/MultiChat-desk',
     channel: 'stable',
-    apiUrl: 'https://api.github.com/repos/max-doo/MultiChat-desk/releases/latest',
-    latestPageUrl: 'https://github.com/max-doo/MultiChat-desk/releases/latest',
-    releaseDownloadBase: 'https://github.com/max-doo/MultiChat-desk/releases/download',
-    releasePageBase: 'https://github.com/max-doo/MultiChat-desk/releases/tag',
+    apiUrl: 'https://api.github.com/repos/max-doo/MultiDeck/releases/latest',
+    latestPageUrl: 'https://github.com/max-doo/MultiDeck/releases/latest',
+    releaseDownloadBase: 'https://github.com/max-doo/MultiDeck/releases/download',
+    releasePageBase: 'https://github.com/max-doo/MultiDeck/releases/tag',
     allowedApiHosts: ['api.github.com', 'github.com'],
     allowedAssetHosts: ['github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com'],
     assetProtocol: 'https:',

@@ -57,7 +57,7 @@ function makeConfig(publicKeyPem: string): UpdateBuildConfig {
     appId: 'com.multichat.app',
     repository: 'max-doo/MultiChat-desk',
     channel: 'stable',
-    apiUrl: 'http://127.0.0.1:18761/repos/max-doo/MultiChat-desk/releases/latest',
+    apiUrl: 'http://127.0.0.1:18761/repos/max-doo/MultiDeck/releases/latest',
     latestPageUrl: 'http://127.0.0.1:18761/releases/latest',
     releaseDownloadBase: 'http://127.0.0.1:18761/releases/download',
     releasePageBase: 'http://127.0.0.1:18761/releases/tag',

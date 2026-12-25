@@ -2,7 +2,7 @@
 
 > Created: 2026-12-16 10:22 (+08:00)
 
-[打开交互原型](../prototypes/in-app-update.html) · [开发交接](#开发交接) · [本地验收手册](in-app-update-acceptance.md) · [当前公开发布页](https://github.com/max-doo/MultiChat-desk/releases)
+[打开交互原型](../prototypes/in-app-update.html) · [开发交接](#开发交接) · [本地验收手册](in-app-update-acceptance.md) · [当前公开发布页](https://github.com/max-doo/MultiDeck/releases)
 
 ## 交付目标
 
@@ -28,9 +28,9 @@ MultiDeck 继续通过 GitHub Releases 分发，保留 electron-builder、NSIS �
 
 ### 数据从哪里来
 
-[现有检查器](../../src/main/updater/checker.ts) 已访问 [最新正式版接口](https://api.github.com/repos/max-doo/MultiChat-desk/releases/latest)，只保留了版本号和链接。扩展这一次请求的解析即可，无需抓取网页、调用模型或要求维护者按固定格式写发布说明。根据 [GitHub REST 文档](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)，公开仓库可匿名读取，latest 排除草稿和预发布。原型可借助 [GitHub 的跨域支持](https://docs.github.com/en/rest/using-the-rest-api/using-cors-and-jsonp-to-make-cross-origin-requests) 直接 fetch，正式应用仍由主进程统一请求。
+[现有检查器](../../src/main/updater/checker.ts) 已访问 [最新正式版接口](https://api.github.com/repos/max-doo/MultiDeck/releases/latest)，只保留了版本号和链接。扩展这一次请求的解析即可，无需抓取网页、调用模型或要求维护者按固定格式写发布说明。根据 [GitHub REST 文档](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)，公开仓库可匿名读取，latest 排除草稿和预发布。原型可借助 [GitHub 的跨域支持](https://docs.github.com/en/rest/using-the-rest-api/using-cors-and-jsonp-to-make-cross-origin-requests) 直接 fetch，正式应用仍由主进程统一请求。
 
-实测最新正式版接口匿名返回 HTTP 200，包含以下字段。核对 [v1.3.8](https://github.com/max-doo/MultiChat-desk/releases/tag/v1.3.8)、[v1.3.7](https://github.com/max-doo/MultiChat-desk/releases/tag/v1.3.7) 和 [v1.3.1](https://github.com/max-doo/MultiChat-desk/releases/tag/v1.3.1) 可见，真实内容分别有分组长列表、开场说明和多层嵌套列表。每次按正文结构排版，不预设固定栏目或条数。
+实测最新正式版接口匿名返回 HTTP 200，包含以下字段。核对 [v1.3.8](https://github.com/max-doo/MultiDeck/releases/tag/v1.3.8)、[v1.3.7](https://github.com/max-doo/MultiDeck/releases/tag/v1.3.7) 和 [v1.3.1](https://github.com/max-doo/MultiDeck/releases/tag/v1.3.1) 可见，真实内容分别有分组长列表、开场说明和多层嵌套列表。每次按正文结构排版，不预设固定栏目或条数。
 
 | 字段 | 使用规则 |
 | --- | --- |
@@ -49,7 +49,7 @@ MultiDeck 继续通过 GitHub Releases 分发，保留 electron-builder、NSIS �
 
 ## 界面与状态
 
-1. 标题栏沿用红色上箭头「更新」，点击打开应用级唯一弹窗。设置 → 关于与反馈 → 关于与更新，将「前往下载」换成蓝色「更新」，左侧常驻较弱的 [GitHub Releases ↗](https://github.com/max-doo/MultiChat-desk/releases)。即使没有新版或检查失败，发布列表也能打开。历史抽屉的 NEW 复用同一入口。
+1. 标题栏沿用红色上箭头「更新」，点击打开应用级唯一弹窗。设置 → 关于与反馈 → 关于与更新，将「前往下载」换成蓝色「更新」，左侧常驻较弱的 [GitHub Releases ↗](https://github.com/max-doo/MultiDeck/releases)。即使没有新版或检查失败，发布列表也能打开。历史抽屉的 NEW 复用同一入口。
 2. 复用 [Modal](../../src/renderer/src/components/ui/Modal.tsx) 的 lg、glass 和 85vh 最大高度，遵循 [DESIGN.md](../../DESIGN.md)。固定头部展示图标、目标版本、当前版本、日期、平台和包大小。中间只有正文滚动，底部固定 GitHub Release 链接、平台动作和必要后果提示。关闭、Esc 或点空白只收起，不中断下载。
 3. Windows 点「下载更新」只下载和校验。可查看进度或切到后台；就绪后显示「立即重启」和「稍后安装」，后者保留已核验的安装包，不退出应用。macOS 提示“下载完成后将打开 DMG，请手动替换应用”，不出现重启按钮或任务阻塞演示。
 4. 标题栏保留 `no-drag` 与窗口控制间距，下载数字等宽，未知总量只显示「下载中」。键盘焦点留在弹窗，退出回到触发点。屏幕阅读器只播报阶段变化。应用内所有入口共享同一个任务和同一份状态。
@@ -93,6 +93,8 @@ MultiDeck 继续通过 GitHub Releases 分发，保留 electron-builder、NSIS �
   ]
 }
 ```
+
+> **永久冻结说明（2026-12-25）**：仓库已原位更名为 `max-doo/MultiDeck`（见 [repo-rename-implementation.md](repo-rename-implementation.md)），但清单 JSON 中的 `repository` 字段与 `appId` 同理，作为 Ed25519 签名域隔离标识永久冻结为 `"max-doo/MultiChat-desk"`，不参与网络寻址，以确保已发版的 `v1.3.9`/`v1.3.10` 客户端仍能验签并升级。
 
 1. 发布端为最终文件生成 SHA-512，输出 UTF-8 JSON。用 [Node.js crypto 的 Ed25519](https://nodejs.org/api/crypto.html#cryptosignalgorithm-data-key-callback) 对文件原始字节做分离签名，`.sig` 保存 Base64 编码的签名。签名之后不再改换行、文件名或包内容。私钥由维护者离线保存或放在隔离的受保护签名环境，不进入仓库、应用、构建输出或日志。发布权限与签名权限分开。
 2. 客户端内置可信公钥，仅从固定仓库该 tag 获取限长清单和签名。先用公钥验证原始字节，再解析 JSON。拒绝未知格式、错误应用身份、非正式渠道、版本或 tag 不一致、同版和降级。每个系统和架构只允许一个匹配项，文件名只接受安全的单段名称及对应扩展名，拒绝路径和外部 URL。对照 Release 资产名称、大小，按固定仓库与 tag 构造下载地址。跳转只允许 GitHub 的 HTTPS 资产分发域，不转发凭据。

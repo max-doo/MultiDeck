@@ -17,7 +17,7 @@
 
 ## 0. 原型与公开数据
 
-1. 打开原型，等待底部出现“GitHub 实时数据”。在同一网络打开 [最新版 API](https://api.github.com/repos/max-doo/MultiChat-desk/releases/latest)，比对 tag、发布时间、正文首尾和对应架构的资产大小。刷新按钮应获取新响应。切换历史版本后确认 GitHub Release 链接也变更，正文回到顶部。
+1. 打开原型，等待底部出现“GitHub 实时数据”。在同一网络打开 [最新版 API](https://api.github.com/repos/max-doo/MultiDeck/releases/latest)，比对 tag、发布时间、正文首尾和对应架构的资产大小。刷新按钮应获取新响应。切换历史版本后确认 GitHub Release 链接也变更，正文回到顶部。
 2. 切换 v1.3.8、v1.3.7 和 v1.3.1，分别查看长分组、首段说明和嵌套列表。断网刷新时底部应标注快照。关闭后点击标题栏和设置的「更新」，切换 Apple 芯片与 Intel，对照不同按钮和包大小。
 3. 测试下载、稍后安装、签名无效、任务阻塞和两种主题。确认没有触发真实下载或退出。通过此层后继续在 Electron 中复测，浏览器截图只能作为界面参考。
 
@@ -33,7 +33,7 @@
 | `MULTIDECK_OTA_BUILD=dev-test` | 仅开发态允许；固定 API 和资产根为 `http://127.0.0.1:18761`，只允许该主机和端口。构建时读取 `scratch/ota-lab/test-public.pem`。复用完整签名、下载、退出守卫，唯一替代点是安装器启动或 DMG 打开。记录一次 would-install 或 would-open，然后解除冻结，不退出、不运行文件。 |
 | `MULTIDECK_OTA_BUILD=package-test` | 仅隔离系统的显式测试构建。相同测试源、公钥、真实系统交接，仅允许版本 9.8.0 与 9.8.1。构建物标识为本地测试，输出到 scratch 下独立路径，发布任务拒收。仍保留真实 appId 以验证覆盖升级。 |
 
-本地源复用正式端点路径 `/repos/max-doo/MultiChat-desk/releases/latest` 和 `/releases/download/<tag>/<name>`。如有 403 重定向兜底，测试模式也收敛到本地并允许返回 404，不接触真实 GitHub。不要把 127.0.0.1 加入正式白名单。不要在测试模式跳过签名、哈希、架构、版本、IPC 发送者检查或数据保护。仅在 dev-test 可以用纯函数输入覆盖平台矩阵。验证正式包时还要确认主进程产物没有回环地址、测试公钥或可选任意更新源的分支。
+本地源复用正式端点路径 `/repos/max-doo/MultiDeck/releases/latest` 和 `/releases/download/<tag>/<name>`。如有 403 重定向兜底，测试模式也收敛到本地并允许返回 404，不接触真实 GitHub。不要把 127.0.0.1 加入正式白名单。不要在测试模式跳过签名、哈希、架构、版本、IPC 发送者检查或数据保护。仅在 dev-test 可以用纯函数输入覆盖平台矩阵。验证正式包时还要确认主进程产物没有回环地址、测试公钥或可选任意更新源的分支。
 
 **隔离要求。** [dev:instance](../../scripts/dev-instance.mjs) 只隔离开发态。[instanceContext.ts](../../src/main/instanceContext.ts) 对打包版直接返回空实例 ID。正式 appId、卸载注册项、PATH、托盘、旧数据迁移都可能影响日常安装。实包必须在独立 Windows 虚拟机或可回滚的干净测试系统进行，Mac 使用隔离 Mac 环境。测试源在同一台来宾系统中运行，不能把服务暴露到局域网。禁止在日用系统用 `MULTIDECK_INSTANCE` 冒充实包隔离。
 
@@ -62,7 +62,7 @@ node scratch/ota-lab/server.mjs
 在另一个终端做一次连通性检查，然后启动隔离客户端。切换模式示例中的 `bad-signature` 可以替换为表中的其他名称。切换后手动检查，等待当前请求结束再切换。已下载包可能命中缓存，下载类负例用新的实例 ID 或恢复干净快照，避免测到旧包。
 
 ```powershell
-$api = 'http://127.0.0.1:18761/repos/max-doo/MultiChat-desk/releases/latest'
+$api = 'http://127.0.0.1:18761/repos/max-doo/MultiDeck/releases/latest'
 (Invoke-RestMethod $api).assets | Select-Object name,size
 $env:MULTIDECK_OTA_BUILD = 'dev-test'
 pnpm run dev:instance ota-preview
@@ -268,7 +268,7 @@ const server = createServer(async (req, res) => {
     const path = req.url.split('?')[0]
     console.log(mode, path)
     res.setHeader('Cache-Control', 'no-store')
-    if (path === '/repos/max-doo/MultiChat-desk/releases/latest') {
+    if (path === '/repos/max-doo/MultiDeck/releases/latest') {
       if (mode === 'limited') { res.writeHead(403).end(); return }
       const body = mode === 'empty' ? '' : '## 本地验收\n\n' +
         '- **测试版本** ' + tag + '\n- 记录一条进度\n'.repeat(30) +
@@ -276,7 +276,7 @@ const server = createServer(async (req, res) => {
       res.setHeader('Content-Type', 'application/json')
       res.end(JSON.stringify({ id: 981, tag_name: tag, name: 'MultiDeck ' + tag,
         draft: false, prerelease: mode === 'pre', published_at: new Date().toISOString(),
-        html_url: 'https://github.com/max-doo/MultiChat-desk/releases/tag/' + tag,
+        html_url: 'https://github.com/max-doo/MultiDeck/releases/tag/' + tag,
         body, assets: [...assets].map(([name, data], i) => ({
           id: i + 1, name, size: data.length, browser_download_url: root + prefix + name
         })) }))

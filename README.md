@@ -4,9 +4,9 @@
 </h1>
 
 <p align="center">
-  <a href="https://github.com/max-doo/MultiChat-desk/releases"><img src="https://img.shields.io/github/v/release/max-doo/MultiChat-desk?style=flat-square&color=3b82f6" alt="Latest release" /></a>
-  <a href="https://github.com/max-doo/MultiChat-desk/releases"><img src="https://img.shields.io/github/downloads/max-doo/MultiChat-desk/total?style=flat-square&color=22c55e&amp;v=2" alt="Downloads" /></a>
-  <a href="https://github.com/max-doo/MultiChat-desk/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-64748b?style=flat-square" alt="Apache 2.0 license" /></a>
+  <a href="https://github.com/max-doo/MultiDeck/releases"><img src="https://img.shields.io/github/v/release/max-doo/MultiDeck?style=flat-square&color=3b82f6" alt="Latest release" /></a>
+  <a href="https://github.com/max-doo/MultiDeck/releases"><img src="https://img.shields.io/github/downloads/max-doo/MultiDeck/total?style=flat-square&color=22c55e&amp;v=2" alt="Downloads" /></a>
+  <a href="https://github.com/max-doo/MultiDeck/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-64748b?style=flat-square" alt="Apache 2.0 license" /></a>
   <a href="https://www.electronjs.org/"><img src="https://img.shields.io/badge/Electron-42-47848F?style=flat-square&logo=electron" alt="Electron 42" /></a>
 </p>
 
@@ -37,7 +37,7 @@
   <img src="docs/readme/landing-cover.png" alt="MultiDeck 产品封面：自由组合工作台中的网页研究、思维导图、文档编辑与 ChatGPT 同屏协作" width="100%" />
 </p>
 
-> MultiDeck 是面向深度 AI 工作流的桌面工作台（前身为 MultiChat Desk）。它不再只是把多个聊天框摆在一起，而是围绕**本地文件资产与 Agent 执行力**，将网页 AI、本地 Agent、文档工作台与内置浏览器整合为可自由切分的面板空间，配合全局快捷窗口，打通从阅读、伴读、思考到文档产出的完整链路。
+> MultiDeck 是面向深度 AI 工作流的桌面工作台（前身为 MultiChat Desk；GitHub 仓库已由 `MultiChat-desk` 原位更名为 `MultiDeck`，旧链接自动跳转，应用内更新与本地数据无缝衔接）。它不再只是把多个聊天框摆在一起，而是围绕**本地文件资产与 Agent 执行力**，将网页 AI、本地 Agent、文档工作台与内置浏览器整合为可自由切分的面板空间，配合全局快捷窗口，打通从阅读、伴读、思考到文档产出的完整链路。
 
 <a id="product"></a>
 ## ✨ 产品理念与核心入口
@@ -233,7 +233,7 @@ multideck platforms
 
 ### 下载
 
-- **Windows**：前往 [GitHub Releases](https://github.com/max-doo/MultiChat-desk/releases) 下载 Windows 安装包。
+- **Windows**：前往 [GitHub Releases](https://github.com/max-doo/MultiDeck/releases) 下载 Windows 安装包。
 - **macOS**：同一 Release 页提供 dmg 安装包——文件名含 `arm64` 的适用于 Apple 芯片（M 系列），含 `x64` 的适用于 Intel 芯片。安装包未做 Apple 签名与公证，首次打开请右键 → 打开（详见包内 `FIRST_OPEN_ON_MACOS.md`）。
 - **Linux**：仓库提供 `pnpm run build:linux` 构建脚本，暂无正式发布物。
 - **产品介绍**：访问 [产品落地页](https://multichat.top)。
@@ -269,8 +269,8 @@ multideck platforms
 ### 安装与开发
 
 ```bash
-git clone https://github.com/max-doo/MultiChat-desk.git
-cd MultiChat-desk
+git clone https://github.com/max-doo/MultiDeck.git
+cd MultiDeck
 pnpm install
 pnpm run dev
 ```
@@ -343,10 +343,10 @@ pnpm run clean:store
 <a id="links"></a>
 ## 🔗 项目链接
 
-- [GitHub 仓库](https://github.com/max-doo/MultiChat-desk)
-- [Releases 下载](https://github.com/max-doo/MultiChat-desk/releases)
-- [Issues](https://github.com/max-doo/MultiChat-desk/issues)
-- [Discussions](https://github.com/max-doo/MultiChat-desk/discussions)
+- [GitHub 仓库](https://github.com/max-doo/MultiDeck)
+- [Releases 下载](https://github.com/max-doo/MultiDeck/releases)
+- [Issues](https://github.com/max-doo/MultiDeck/issues)
+- [Discussions](https://github.com/max-doo/MultiDeck/discussions)
 - [产品落地页项目](https://github.com/max-doo/MultiChat-LP)
 
 ## 📄 许可证

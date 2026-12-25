@@ -148,7 +148,7 @@ export function targetPlatformArch(target: UpdateTarget): { platform: UpdatePlat
 }
 
 export function makeReleaseUrl(tag: string, config?: UpdateBuildConfig): string {
-  const base = config?.releasePageBase ?? 'https://github.com/max-doo/MultiChat-desk/releases/tag'
+  const base = config?.releasePageBase ?? 'https://github.com/max-doo/MultiDeck/releases/tag'
   return `${base}/${encodeURIComponent(tag)}`
 }
 
@@ -296,6 +296,8 @@ export function validateSignedManifest(
   if (parsed.appId !== 'com.multichat.app') {
     return { ok: false, code: 'BAD_MANIFEST', reason: '更新清单应用标识不匹配' }
   }
+  // 仓库已原位更名为 max-doo/MultiDeck；此字段作为 Ed25519 签名域隔离标识永久冻结为旧名，
+  // 确保已发版的 v1.3.9/v1.3.10 客户端仍可通过清单验签并完成应用内更新。
   if (parsed.repository !== 'max-doo/MultiChat-desk') {
     return { ok: false, code: 'BAD_MANIFEST', reason: '更新清单仓库不匹配' }
   }

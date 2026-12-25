@@ -30,10 +30,10 @@ const config: UpdateBuildConfig = {
   appId: 'com.multichat.app',
   repository: 'max-doo/MultiChat-desk',
   channel: 'stable',
-  apiUrl: 'https://api.github.com/repos/max-doo/MultiChat-desk/releases/latest',
-  latestPageUrl: 'https://github.com/max-doo/MultiChat-desk/releases/latest',
-  releaseDownloadBase: 'https://github.com/max-doo/MultiChat-desk/releases/download',
-  releasePageBase: 'https://github.com/max-doo/MultiChat-desk/releases/tag',
+  apiUrl: 'https://api.github.com/repos/max-doo/MultiDeck/releases/latest',
+  latestPageUrl: 'https://github.com/max-doo/MultiDeck/releases/latest',
+  releaseDownloadBase: 'https://github.com/max-doo/MultiDeck/releases/download',
+  releasePageBase: 'https://github.com/max-doo/MultiDeck/releases/tag',
   allowedApiHosts: ['api.github.com', 'github.com'],
   allowedAssetHosts: ['github.com'],
   assetProtocol: 'https:',
@@ -45,7 +45,7 @@ describe('D04 disk full', () => {
     const bytes = Buffer.alloc(1024, 5)
     const destinationPath = join(tmpRoot, enospcPathSuffix)
     const result = await downloadVerifiedPackage({
-      url: 'https://github.com/max-doo/MultiChat-desk/releases/download/v9.8.1/MultiDeck.Setup.9.8.1.exe',
+      url: 'https://github.com/max-doo/MultiDeck/releases/download/v9.8.1/MultiDeck.Setup.9.8.1.exe',
       destinationPath,
       expectedSize: bytes.length,
       expectedSha512: createHash('sha512').update(bytes).digest('base64'),
