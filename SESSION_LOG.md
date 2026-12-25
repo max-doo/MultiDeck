@@ -2,6 +2,66 @@
 
 ## 2026-12-25
 
+### 14:20 | Codex
+
+- done: 提交前复核并分组暂存 Computer Use 受管 CLI 插件改造与 Webxtract 撤回，随后重建 Windows 安装包
+- modified:
+  - `SESSION_LOG.md`
+
+### 13:33 | Codex
+
+- done: 按用户确认撤回 Webxtract 接入，恢复原 Defuddle 单引擎，移除新增依赖、测试封装及许可文件。七项原功能集成测试与主进程类型检查、定向 lint 通过。
+- decision: 仅反向撤回 842f4411 的四个文件，移除本次未跟踪的测试和许可证；研究数据留 scratch，其他并行任务改动保留；未提交或发布。
+- modified:
+  - `package.json`
+  - `pnpm-lock.yaml`
+  - `src/main/services/webClipCapture.ts`
+- removed:
+  - `src/main/services/webClipCapture.test.ts`
+  - `src/main/services/webClipCapture.node-test.ts`
+  - `assets/licenses/webxtract.txt`
+
+### 13:28 | Codex
+
+- done: 将 computer-use 插件调整到插件注册表与发现页第一位
+- modified:
+  - `src/main/services/plugins/pluginRegistry.ts`
+  - `src/main/services/plugins/pluginRegistry.test.ts`
+
+### 13:24 | Codex
+
+- done: Computer Use 改为内置 CLI 插件：上游官方包按需下载、目录级安全解包、流式进度/取消/停滞超时、插件生命周期驱动私有 daemon 与 PATH 热更新，并适配插件设置 UI 一步安装
+- context: 用户确认采用 Gemini 方案：直接从 trycua 官方 Release 下载，免维护；不改 cua-driver 二进制，保留宿主层全部定制
+- decision: 版本/URL/SHA-256 钉死在 pluginRegistry.ts；目录包安装到 agentDir/plugins/computer-use/<version>/，不再复用系统 PATH 同名命令；卸载/停用先停 daemon 再清目录
+- added:
+  - `build/skills/plugin-assets/computer-use`
+  - `src/main/services/cuaDriverRuntime.ts`
+  - `src/main/services/plugins/pluginCliRuntime.test.ts`
+- modified:
+  - `build/skills/plugin-assets/computer-use/skills/computer-use/SKILL.md`
+  - `build/skills/plugin-assets/computer-use/skills/computer-use/ORIGIN.md`
+  - `docs/agent/computer-use-skill-design.md`
+  - `scripts/prepare-runtime.mjs`
+  - `src/main/ipcHandlers.ts`
+  - `src/main/services/AgentSessionService.ts`
+  - `src/main/services/CuaDriverHost.ts`
+  - `src/main/services/PluginService.ts`
+  - `src/main/services/PluginService.test.ts`
+  - `src/main/services/agentRuntimeEnv.ts`
+  - `src/main/services/agentRuntimeEnv.test.ts`
+  - `src/main/services/plugins/pluginCliRuntime.ts`
+  - `src/main/services/plugins/pluginRegistry.ts`
+  - `src/main/services/plugins/pluginRegistry.test.ts`
+  - `src/renderer/src/components/workbench/agent/AgentPluginsSettings.tsx`
+  - `src/renderer/src/components/workbench/agent/plugins/PluginSetupModal.tsx`
+  - `src/renderer/src/components/workbench/agent/plugins/pluginUi.tsx`
+  - `src/shared/types/plugin.ts`
+- removed:
+  - `build/skills/internal/computer-use`
+- lesson(promoted): 目录包 CLI 解包要处理归档自带的顶层目录条目（roots 只有 1 个但目录项本身不含 /），剥离根目录时应同时丢弃等于根名的目录条目
+- lesson(promoted): Windows 下卸载/重装受管 CLI 目录前必须先 stop 私有 daemon，否则可执行文件被占用导致删除或重命名失败；CuaDriverHost.stop 应可重入且允许之后再次 start
+- unresolved: Windows 桌面端尚未实测插件下载安装/取消/停用重装与安装包体积回归；macOS 目录解包仅单测覆盖，需签名构建做 TCC 与安装验收
+
 ### 12:11 | Antigravity
 
 - done: 撤回移除 3D 拖拽惯性的修改（恢复 enableDamping=true 与 DAMPING_FACTOR=0.08 平滑阻尼），重建并重新发布 1.0.0 扩展包到 GitHub Release preview-extensions

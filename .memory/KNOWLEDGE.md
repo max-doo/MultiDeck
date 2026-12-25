@@ -1298,6 +1298,10 @@ ormalizeFiles 会把对象条目（{from,to}）后连续的字符串条目折叠
 
 - **MCP 停用要在现有会话立即生效且不破坏前缀缓存（2026-12-24 插件停用实证）**：pi 的 MCP 扩展只在 session_start 读取 mcp.json，插件/自定义 MCP 的 setServerEnabled 只改文件，已打开会话仍持有旧工具定义与连接。不要用 session.reload() 或即改工具声明来做停用，那会重载扩展并改变请求前缀、破坏 prompt cache；在扩展里注册隐藏的 tool_call 守卫，解析 `mcp__<server>__<tool>` 后读取实时配置，服务器已停用或已移除时返回 `{block:true, reason}` 即可在工具执行前撤销，不消耗远端额度且前缀不变。新会话再自然按最新 mcp.json 加载，启用时旧会话因守卫放行立即恢复。
 
+### 插件受管 CLI 与 Computer Use 按需运行时
+
+- **插件受管 CLI 目录包（computer-use）的安装、激活与卸载顺序**：Computer Use 是内置 CLI 插件，清单在 `pluginRegistry.ts` 钉死上游 `trycua/cua` 版本、URL 与 SHA-256，运行期由 `PluginCliRuntime` 流式下载并解包到 `agentDir/plugins/computer-use/<version>/`，不再随安装包分发。目录包与单文件二进制包（飞书）的关键差异：①归档根目录剥离要看条目首段集合——JSZip/bsdtar 可能带一个只含根名的目录条目（自身不含 `/`），单看 `every(path.includes('/'))` 会误判为无统一根目录而导致文件全部落进根目录子层，正确做法是只在存在 `root/` 前缀条目时剥离，并丢弃等于 `root` 的目录项；②Windows 卸载/重装前必须先 `CuaDriverHost.stop()` 停私有 daemon，否则 `cua-driver.exe` 被占用导致目录删除/重命名失败，`stop()` 需可重入且允许同会话内再次 `start()`，退出期才用一次性 `dispose()`；③受管目录包不复用系统 PATH 同名命令，安装/启用时由插件生命周期热前置 PATH 并设置活动目录，停用/卸载时先停 daemon 再移出 PATH、删目录与 Skill 副本；④启动时由 `PluginService.init()` 对账已安装且启用的插件状态，而不是在 `agentRuntimeEnv` 启动阶段静态绑定二进制路径。
+
 ### 终端 PTY 与 ConPTY
 - **xterm.js 吞 ctrl 键冒泡——window 级快捷键必须挂捕获阶段（2026-12-01 终端槽位接入实证）**：xterm 的 keydown 处理会 stopPropagation ctrl 组合键，window/document 冒泡监听永远收不到 Ctrl+T/W；正确姿势是 window.addEventListener(keydown, fn, true) 捕获阶段拦截，命中后 preventDefault + stopPropagation 双重消费，否则控制字符会泄漏进 shell。CDP 真实键盘验收用 Input.dispatchKeyEvent（modifiers: 2=Ctrl）；合成 KeyboardEvent 的 target 是只读属性无法伪造，xterm 吞键场景必须用真实输入链路验收。
 - **终端槽位宿主适配模式（webTabStoreContext 同款）**：复用 free 面板组件进知识库槽位时，把 store 直连点（updateXxxPane/closePane/toggleMaximize/cwd 回退/工作区清单）抽取为注入式 host context，缺省实现即 free 现状——free 调用点零改动；槽位侧提供 adapter（状态落 workbenchStore 槽位切片+持久化快照）。末标签关闭等 destructive 语义在槽位要映射为非摧毁形式（重置新会话而非关槽位——槽位是用户不动产布局）。
