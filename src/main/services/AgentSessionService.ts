@@ -1,10 +1,32 @@
-import { mkdir, readFile, rename, rm, stat, writeFile, unlink } from 'fs/promises'
+import { mkdir, readFile, rm } from 'fs/promises'
 import { existsSync } from 'fs'
-import { join, dirname, basename, resolve } from 'path'
+import { join, dirname, basename } from 'path'
 import { homedir } from 'os'
 import { BrowserWindow, Notification, shell, type WebContents } from 'electron'
 import type Store from 'electron-store'
 import { showAndFocusWindow } from '../webviewManager'
+import {
+  extractRawUserText,
+  extractImageParts,
+  extractTextParts,
+  extractUserText,
+  loadRawUserInputsFromSession,
+  resolveOriginalUserText,
+  resolveQueuedText,
+  type PendingRawUserInput,
+  type QueuedShadowMessage,
+  sanitizeMessagesForDisplay
+} from './agent/sessionMessages'
+import {
+  AgentModelCatalog,
+  type ProviderListItem,
+  type ResolvedModelCandidate,
+  type ScopedModelPair
+} from './agent/AgentModelCatalog'
+import { AgentProviderService } from './agent/AgentProviderService'
+import { AgentFileTransactions } from './agent/AgentFileTransactions'
+import type { FileChangeSessionState, PreparedWrite } from './agent/AgentTurnFileTracker'
+import { AgentSessionEvents } from './agent/AgentSessionEvents'
 import { AgentNotificationManager } from './agent/AgentNotificationManager'
 import { AgentWorkspaceConfigService, type SkillListItem } from './agent/AgentWorkspaceConfigService'
 import { AgentSessionNamingService } from './agent/AgentSessionNamingService'
@@ -21,7 +43,6 @@ import {
   FORK_ORIGIN_CUSTOM_TYPE,
   USER_RAW_INPUT_CUSTOM_TYPE,
   WORKER_ORIGIN_CUSTOM_TYPE,
-  collapseExpandedSkillBlocks,
   type ForkOriginCustomData,
   type SessionListItem,
   type UserRawInputCustomData,
@@ -39,10 +60,9 @@ import type {
   SessionManager as SessionManagerType,
   SettingsManager as SettingsManagerType,
   AgentSession,
-  AgentSessionEvent,
-  ProviderModelConfig
+  AgentSessionEvent
 } from '@earendil-works/pi-coding-agent'
-import type { AnyModel, Model, Api, ThinkingLevel, OAuthCredentials } from '@earendil-works/pi-ai'
+import type { AnyModel, Model, Api, ThinkingLevel } from '@earendil-works/pi-ai'
 import { PermissionEngine, type PermissionMode, type ApprovalRequest, type ApprovalAttribution, type ApprovalSettledEvent } from './PermissionEngine'
 import { parseMode, registerMcpToolResolver } from './permissionPolicy'
 import { AgentResourceLoader } from './AgentResourceLoader'
@@ -60,19 +80,7 @@ import { createImageGenTool } from './imageGenTool'
 import { createWebAiTools } from './webAiTools'
 import { archiveNormalizedBrowserScreenshots, createBrowserUseTools, getBrowserUseService } from './browserUse'
 import { ShellTool } from './ShellTool'
-import { CustomGatewayProvider, MAGPIE_PROVIDER, classifyGatewayFetchError } from './customGatewayProvider'
-import {
-  WORKBUDDY_SITES,
-  workBuddySite,
-  buildProviderConfig as buildWorkBuddyProviderConfig,
-  accountInfoFromCredential,
-  fetchCatalog as fetchWorkBuddyCatalog,
-  loadStoredCatalog as loadWorkBuddyStoredCatalog,
-  persistCatalog as persistWorkBuddyCatalog,
-  type WorkBuddySite,
-  type WorkBuddyAccountInfo
-} from './workbuddyProvider'
-import { ModelCatalogEnricher } from './modelCatalogEnricher'
+import { MAGPIE_PROVIDER } from './customGatewayProvider'
 import { formatModelListing, type ModelListingParams } from './modelListing'
 import {
   type ModelApprovalConfig,
@@ -86,10 +94,7 @@ import {
   type SessionNamingTestResult,
   type SessionNamingBatchResult
 } from '../../shared/types/sessionNaming'
-import { ProviderQuotaService, type QuotaTargetProvider } from './ProviderQuotaService'
 import { ModelConnectivityService } from './modelConnectivityService'
-import { ProviderAuthController } from './ProviderAuthController'
-import { safeError, redactCredential } from './redact'
 import { createContextCompressionExtension, DEFAULT_COMPRESSION_CONFIG, type CompressionConfig } from '../extensions/contextCompression'
 import { createDeferredToolsCatalogExtension } from '../extensions/deferredToolsCatalog'
 import { createMcpEnabledGuardExtension } from '../extensions/mcpEnabledGuard'
@@ -129,52 +134,19 @@ import type {
   AgentModelConnectivityRunInfo,
   AgentModelConnectivityState,
   AgentModelConnectivityTarget,
-  AgentProvider,
-  AgentProviderModel,
   AgentProviderQuota,
   AgentRuntimeSnapshot,
   AgentSessionStats,
   AgentSessionStatus,
   AgentThinkingLevel
 } from '../../shared/types/agentRuntime'
-import type {
-  AgentFileChangeStatus,
-  AgentFileSnapshot,
-  AgentTurnFileChanges
-} from '../../shared/types/agentRuntime'
+import type { AgentTurnFileChanges } from '../../shared/types/agentRuntime'
 import {
   AGENT_NO_AVAILABLE_MODEL_MESSAGE,
   type AgentFavoriteModel
 } from '../../shared/types/agentRuntime'
-import { createHash } from 'crypto'
-import {
-  FILE_MUTATION_TOOLS,
-  SHELL_TOOLS,
-  UNKNOWN_SHELL_BASELINE_SHA1,
-  canTrackShellFile,
-  captureBaselineWithContent,
-  computeLineDiffCounts,
-  diffWorkspaceMetadata,
-  notifyDiffReviewBaselineCapture,
-  normalizeTrackedFilePath,
-  resolveTrackedAbsolutePath,
-  scanWorkspaceMetadata,
-  type WorkspaceFileMeta
-} from './agentFileChangeTracker'
-
-import {
-  AgentWriteCoordinator, absoluteToolPath, fileRevision, gitResource, pathKey, resourceKey,
-  type ScanWindow, type ShellWrites
-} from './agentWriteCoordinator'
-
-type FileChangeMeta = AgentTurnFileChanges & { cwd?: string; blobs?: Record<string, string>; updatedAt?: number }
-
-interface PreparedWrite {
-  files: Array<{ path: string; key: string; revision: string }>
-  writeHash?: string
-  gitKeys: string[]
-  scan: boolean
-}
+import { FILE_MUTATION_TOOLS, SHELL_TOOLS } from './agentFileChangeTracker'
+import type { ShellWrites } from './agentWriteCoordinator'
 
 const importEsm = new Function('s', 'return import(s)') as <T>(s: string) => Promise<T>
 
@@ -188,7 +160,7 @@ interface PiModule {
   SettingsManager: typeof SettingsManagerType
 }
 
-export interface ActiveSessionEntry {
+export interface ActiveSessionEntry extends FileChangeSessionState {
   session: AgentSession
   cwd: string
   permissionMode: PermissionMode
@@ -215,31 +187,7 @@ export interface ActiveSessionEntry {
   /** Short-lived approval verdict cache for identical low-risk checks. */
   modelApprovalCache?: Map<string, { allowed: boolean; at: number }>
   unsubscribe: () => void
-  turnFileChanges?: AgentTurnFileChanges
-  /** 会话生命周期内累计变更过的文件路径集合（跨回合去重并集）。
-   *  Worker 完成通知的 <files_changed> 计数来源；shell 写入经
-   *  finalizeAndPersistFileChanges 同一漏斗合并，天然覆盖。 */
-  filesChangedPaths?: Set<string>
-  fileChangeKeyMap?: Map<string, string>
-  baselineContents?: Map<string, Buffer | null | undefined>
-  /** Canonical displayPath → capture timestamp (ms) of the corresponding baseline,
-   * used to order it against the pre-shell workspace scan. */
-  baselineCapturedAt?: Map<string, number>
-  fileRevisions?: Map<string, string>
   waitingWrites?: Map<string, string>
-  scanWindow?: ScanWindow
-  shellScan?: Promise<Map<string, WorkspaceFileMeta> | null>
-  /** Lightweight workspace metadata snapshot taken before the first non-read-only shell command in this user turn.
-   * `undefined` = no non-read-only shell command yet; `null` = scan hit circuit breaker and was skipped. */
-  preShellWorkspaceSnapshot?: Map<string, WorkspaceFileMeta> | null
-  preShellScanStartedAt?: number
-  shellWriteExecuted?: boolean
-  /** Persist is async (blob writes); the renderer may query before it lands.
-   * Track the in-flight write so getFileChanges can wait instead of returning null. */
-  pendingFileChangePersist?: Promise<void>
-  /** 1-based user-turn index (count of user messages in live transcript); persisted with the
-   * file-change record so the renderer can pin the card to the right turn. */
-  turnCounter?: number
   /** Active workbench file snapshot staged by prompt() and consumed on before_agent_start. */
   pendingEditorContext?: AgentEditorContext | null
   /** Last workbench context injected into this session's LLM transcript (for diff-only append). */
@@ -311,69 +259,14 @@ interface WorkerWireContext {
   workerMeta: WorkerMeta
 }
 
-interface QueuedShadowMessage {
-  text: string
-  images?: Array<{ data: string; mimeType: string }>
-}
-
-type LocalAgentEvent =
-  | {
-      type: 'queue_cleared'
-      texts: string[]
-      /** 与 texts 按位对应的图片附件（内核队列不保留图片，由影子队列找回）。 */
-      images?: Array<Array<{ data: string; mimeType: string }> | undefined>
-    }
-  | {
-      type: 'queue_update'
-      steering: readonly string[]
-      followUp: readonly string[]
-      reason?: 'cancelled'
-    }
-
-export interface ProviderListItem {
-  providerId: string
-  displayName: string
-  configured: boolean
-  authStatus?: { ok: boolean; error?: string }
-  models: string[]
-}
-
-const STATUS_EVENTS = new Set([
-  'message_end',
-  'agent_end',
-  'agent_settled',
-  'compaction_start',
-  'compaction_end',
-  'thinking_level_changed',
-  'model_select'
-])
+export type { ProviderListItem }
 
 const COMPRESSION_STORE_KEY = 'agent_compression'
 
-const CUSTOM_GATEWAYS_STORE_KEY = 'agent_custom_gateways'
-
-const DISABLED_PROVIDERS_STORE_KEY = 'agent_disabled_providers'
-
-const FAVORITE_MODELS_STORE_KEY = 'agent_favorite_models'
-
-const RECENT_MODELS_STORE_KEY = 'agent_recent_models'
-
-const RECENT_MODELS_LIMIT = 8
 const MAX_IDLE_ACTIVE_SESSIONS = 4
-const MESSAGE_UPDATE_THROTTLE_MS = 36
 const MODEL_FALLBACK_NOTICE_TTL_MS = 30_000
 
-interface ScopedModelPair {
-  providerId: string
-  modelId: string
-}
-
 type ModelPrefLayer = 'session' | 'pane' | 'legacy'
-
-interface ResolvedModelCandidate extends ScopedModelPair {
-  name: string
-  model: Model<Api>
-}
 
 interface ResolvedActiveModel extends ScopedModelPair {
   modelName: string
@@ -383,11 +276,6 @@ interface ResolvedActiveModel extends ScopedModelPair {
 interface PendingModelFallbackNotice {
   fallback: AgentModelFallback
   queuedAt: number
-}
-
-interface PendingRawUserInput {
-  rawInput: string
-  matchesExpanded: (expanded: string) => boolean
 }
 
 /** 压缩进行期间收到的用户消息：pi 此时会硬拒绝 prompt()，
@@ -417,46 +305,6 @@ export interface SubagentHostApi {
 
 export type CustomGatewaySpec = AgentCustomGatewaySpec
 
-interface ProviderCatalogRefreshState {
-  lastSuccessAt: number
-  failureCount: number
-  nextRetryAt: number
-  signature?: string
-  inFlight?: Promise<AgentRuntimeSnapshot>
-}
-
-const EMPTY_ACTIVE_MODEL: AgentActiveModel = {
-  providerId: '',
-  modelId: '',
-  modelName: '',
-  thinkingLevel: 'off',
-  availableThinkingLevels: [],
-  supportsThinking: false
-}
-
-function canonicalCatalogValue(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(canonicalCatalogValue)
-  if (!value || typeof value !== 'object') return value
-  const record = value as Record<string, unknown>
-  const normalized: Record<string, unknown> = {}
-  for (const key of Object.keys(record).sort()) {
-    const entry = record[key]
-    if (entry !== undefined && typeof entry !== 'function') {
-      normalized[key] = canonicalCatalogValue(entry)
-    }
-  }
-  return normalized
-}
-
-function catalogSignature(models: readonly unknown[]): string {
-  try {
-    return JSON.stringify(canonicalCatalogValue(models))
-  } catch {
-    // 目录含不可序列化结构时退化为“始终视为已变化”，保留原有每次刷新的行为。
-    return `unserializable:${Date.now()}`
-  }
-}
-
 export class AgentSessionService {
   private sessionsDir: string
   private readonly sessionAssets: AgentSessionAssets
@@ -468,9 +316,8 @@ export class AgentSessionService {
   private sessionNamingService: AgentSessionNamingService
   private modelApprovalCoordinator: AgentModelApprovalCoordinator
   private historyService: AgentSessionHistoryService
-  private authController: ProviderAuthController
-  private catalogEnricher: ModelCatalogEnricher
-  private quotaService: ProviderQuotaService
+  private readonly providers: AgentProviderService
+  private readonly catalog: AgentModelCatalog
   private connectivityService: ModelConnectivityService
   private mcpConfigService: McpConfigService
   private cuaDriverHost: CuaDriverHost
@@ -478,8 +325,6 @@ export class AgentSessionService {
   private mcpCredentialStore: KernelMcpCredentialStore | null = null
   private mcpBridgeError: string | null = null
   private defaultBaseUrls = new Map<string, string>()
-  private providerCatalogRefreshStates = new Map<string, ProviderCatalogRefreshState>()
-  private magpieBaseUrl = MAGPIE_PROVIDER.baseUrl
   private pi: PiModule | null = null
   private modelRuntime: ModelRuntimeType | null = null
   private modelRegistry: ModelRegistryType | null = null
@@ -487,14 +332,8 @@ export class AgentSessionService {
   private modelMutationChains = new Map<string, Promise<void>>()
   /** 模型失效自动回退的一次性提示：按作用域暂存，由下一次带作用域的快照/状态读取交付给 UI。 */
   private pendingModelFallbackNotices = new Map<string, PendingModelFallbackNotice>()
-  private pendingMessageUpdates = new Map<
-    string,
-    {
-      event: AgentSessionEvent | LocalAgentEvent
-      timer: ReturnType<typeof setTimeout>
-      routing?: { emitSessionId: string; attribution: { workerId: string; workerSessionId: string; workerMeta: WorkerMeta } }
-    }
-  >()
+  private readonly fileTransactions: AgentFileTransactions
+  private readonly events: AgentSessionEvents
   /** UI 挂载中（pinned）的会话：不被 MAX_IDLE_ACTIVE_SESSIONS 空闲淘汰。 */
   private pinnedSessions = new Set<string>()
   private readonly HISTORY_PINNED_SESSIONS_KEY = 'agent_pinned_history_session_ids'
@@ -750,7 +589,7 @@ export class AgentSessionService {
     if (!runtime) return 'Agent 运行时尚未初始化，无法查询模型清单。'
     const parentOwner = this.ownerOfSession(parentSessionId)
     const active = this.getActiveModelObject(parentSessionId, parentOwner) as unknown as Model<Api> | undefined
-    const disabled = this.getDisabledProviderIds()
+    const disabled = this.catalog.getDisabledProviderIds()
     const models = runtime.getAvailableSnapshot().filter((model) => !disabled.has(model.provider))
     return formatModelListing(
       {
@@ -758,7 +597,7 @@ export class AgentSessionService {
         activeProviderId: active?.provider ?? '',
         models,
         favorites: this.getFavoriteModels(),
-        recent: this.getRecentModels()
+        recent: this.catalog.getRecentModels()
       },
       params
     )
@@ -830,9 +669,9 @@ export class AgentSessionService {
     for (const workerSessionId of candidates) {
       const entry = this.activeSessions.get(workerSessionId)
       if (!entry) continue
-      this.clearPendingMessageUpdate(workerSessionId)
-      this.writes.endScan(entry.scanWindow)
-      this.writes.cancelSession(workerSessionId)
+      this.events.clearPendingMessageUpdate(workerSessionId)
+      this.fileTransactions.endScan(entry.scanWindow)
+      this.fileTransactions.cancelSession(workerSessionId)
       // pi dispose 不会关闭 MCP transport，需在释放 worker 前显式关闭。
       void closeMcpTransports(workerSessionId)
       try {
@@ -939,7 +778,7 @@ export class AgentSessionService {
     const liveHandle = workerEntry.session
     if (liveHandle && !workerEntry.sessionReleased) {
       const active = this.activeSessions.get(liveHandle.workerSessionId)
-      if (active) return this.sanitizeMessagesForDisplay(active)
+      if (active) return sanitizeMessagesForDisplay(active)
     }
 
     const outputFile = workerEntry.outputFile
@@ -1046,8 +885,6 @@ export class AgentSessionService {
     return parseMode(stored)
   }
 
-  private readonly writes = new AgentWriteCoordinator()
-
   private reportWaiting(sessionId: string, active: ActiveSessionEntry, id: string, name: string, waiting: boolean): void {
     active.waitingWrites ??= new Map()
     if (waiting) active.waitingWrites.set(id, name)
@@ -1062,176 +899,6 @@ export class AgentSessionService {
     } catch {
       // 关闭窗口时通知可能失败，不影响资源交接。
     }
-  }
-
-  private async prepareWrite(
-    cwd: string, tool: string, args: Record<string, unknown>, shell?: ShellWrites
-  ): Promise<PreparedWrite> {
-    let paths: string[] = []
-    if (tool === 'write_memory') {
-      paths = [args.target === 'global' ? join(this.agentDir, 'MEMORY.md')
-        : join(args.target === 'rules' ? this.agentDir : cwd, 'AGENTS.md')]
-      if (args.target === 'project' && typeof args.key === 'string' && /^[a-z0-9-]{1,64}$/.test(args.key)) {
-        paths.push(join(cwd, '.multideck', 'memory', args.key + '.md'))
-      }
-    } else if (SHELL_TOOLS.has(tool)) {
-      paths = (shell?.files ?? []).map(path => absoluteToolPath(cwd, path))
-    } else {
-      const raw = args.path ?? args.filePath ?? args.file_path
-      if (typeof raw === 'string' && raw) {
-        const path = raw.replace(/^@/, '').replace(/[\u00a0\u2000-\u200a\u202f\u205f\u3000]/g, ' ')
-        paths.push(absoluteToolPath(cwd, path))
-      }
-    }
-    const files = await Promise.all([...new Set(paths)].map(async path => {
-      const [key, revision] = await Promise.all([resourceKey(path), fileRevision(path)])
-      return { path, key, revision }
-    }))
-    const gitKeys = await Promise.all((shell?.gitDirs ?? []).map(dir => gitResource(absoluteToolPath(cwd, dir))))
-    const writeHash = tool === 'write' && typeof args.content === 'string'
-      ? createHash('sha1').update(args.content).digest('hex') : undefined
-    return { files, gitKeys, writeHash, scan: SHELL_TOOLS.has(tool) && !shell?.complete }
-  }
-
-  private async executeTrackedTool<T extends { isError?: boolean }>(
-    sessionId: string, active: ActiveSessionEntry, id: string, name: string,
-    plan: PreparedWrite, signal: AbortSignal | undefined, execute: () => Promise<T>
-  ): Promise<T> {
-    const { files, gitKeys, scan } = plan
-    const { cwd } = active
-    const revisions = active.fileRevisions ??= new Map<string, string>()
-    if (name === 'read') {
-      const result = await execute()
-      if (!result.isError) for (const file of files) revisions.set(file.key, file.revision)
-      return result
-    }
-    const keys = [...files.map(file => file.key), ...gitKeys]
-    return this.writes.run(sessionId, keys, signal,
-      waiting => this.reportWaiting(sessionId, active, id, name, waiting), async () => {
-        if (this.activeSessions.get(sessionId) !== active) throw new Error('会话已结束')
-        const tfc = this.ensureTurnFileChangeState(active)
-        if (scan) {
-          // 同批并发 Shell 共用一次扫描；不让第二条命令在基线完成前先落盘。
-          if (!active.shellScan) {
-            active.scanWindow = this.writes.beginScan(cwd, sessionId)
-            active.preShellScanStartedAt = Date.now()
-            active.shellScan = active.scanWindow.ambiguous
-              ? Promise.resolve(null) : scanWorkspaceMetadata(cwd, { signal })
-          }
-          active.preShellWorkspaceSnapshot = await active.shellScan
-          active.shellWriteExecuted = true
-        }
-        const tracked = name === 'write_memory' ? [] : files.filter(file =>
-          !SHELL_TOOLS.has(name) || canTrackShellFile(cwd, file.path))
-        const captures = await Promise.all(tracked.map(async file => ({
-          norm: normalizeTrackedFilePath(cwd, file.path),
-          before: await captureBaselineWithContent(file.path),
-          capturedAt: Date.now()
-        })))
-        for (const file of files) {
-          const current = await fileRevision(file.path)
-          const expected = revisions.get(file.key) ?? file.revision
-          if (name !== 'write_memory' && current !== expected) {
-            throw new Error(`文件已被修改，请重新读取后再写入：${basename(file.path)}`)
-          }
-        }
-        signal?.throwIfAborted()
-        // 工具开始时登记，等待中的调用如果被取消不会污染其他扫描窗口。
-        this.writes.exclude(files.flatMap(file => [file.key, pathKey(file.path)]), sessionId)
-        const result = await execute()
-        if (result.isError && !SHELL_TOOLS.has(name)) return result
-        for (const file of files) revisions.set(file.key, await fileRevision(file.path))
-        // 锁内记录实际结果，防止后一位写者的内容被当成本次写入的撤销目标。
-        for (const { norm, before, capturedAt } of captures) {
-          const target = await this.captureFileSnapshot(norm.absPath)
-          if (before.snapshot.sha1 === target.sha1) continue
-          // 无法预判路径的外部脚本可绕过文件队列，不能把其结果登记为本次 write。
-          if (plan.writeHash && target.sha1 !== plan.writeHash) continue
-          const display = active.fileChangeKeyMap?.get(norm.key) ?? norm.displayPath
-          const previous = tfc.target[display]
-          if (!tfc.baseline[display] || (previous && previous.sha1 !== before.snapshot.sha1)) {
-            // 重新读取并接受其他写者的新版本后，撤销基线也必须从这个版本开始。
-            active.fileChangeKeyMap?.set(norm.key, display)
-            tfc.baseline[display] = before.snapshot
-            active.baselineContents?.set(display, before.content)
-            active.baselineCapturedAt?.set(display, capturedAt)
-            tfc.files = tfc.files.filter(entry => entry.path !== display)
-            tfc.files.push({
-              path: display, name: norm.name, isNew: before.snapshot.sha1 === null,
-              ...(before.tooLarge ? { noBaselineBlob: true } : {}), added: 0, deleted: 0
-            })
-            notifyDiffReviewBaselineCapture(cwd, norm, before.content, sessionId)
-          }
-          tfc.target[display] = target
-        }
-        return result
-      })
-  }
-
-  // 跨会话文件写入时间线（回滚阻断用）：按 absKey 记录最近写入者；
-  // 内存级、有界（2000 键 × 32 条），重启丢失后由内容校验兜底。
-  private workspaceWriteTimeline = new Map<string, Array<{ sessionId: string; at: number; sha1: string | null }>>()
-
-  private recordWorkspaceWrites(sessionId: string, cwd: string, paths: Array<{ path: string; sha1: string | null }>): void {
-    const resolvedCwd = resolve(cwd)
-    const now = Date.now()
-    for (const item of paths) {
-      const abs = resolveTrackedAbsolutePath(resolvedCwd, item.path)
-      const posix = abs.replace(/\\/g, '/')
-      const key = process.platform === 'win32' ? posix.toLowerCase() : posix
-      let list = this.workspaceWriteTimeline.get(key)
-      if (!list) {
-        list = []
-        this.workspaceWriteTimeline.set(key, list)
-      }
-      // 同会话同 sha 的连续重复记录折叠，保留时间线紧凑
-      const last = list[list.length - 1]
-      if (!last || last.sha1 !== item.sha1 || last.sessionId !== sessionId) {
-        list.push({ sessionId, at: now, sha1: item.sha1 })
-      } else {
-        last.at = now
-      }
-      if (list.length > 32) list.splice(0, list.length - 32)
-      if (this.workspaceWriteTimeline.size > 2000) {
-        const oldest = this.workspaceWriteTimeline.keys().next().value
-        if (oldest !== undefined) this.workspaceWriteTimeline.delete(oldest)
-      }
-    }
-  }
-
-  /**
-   * 回滚前跨会话冲突检查：目标文件在本回合定稿（referenceAt）之后被其他会话
-   * 写入过，且最新外部写入结果与当前文件内容不一致时，阻断静态覆盖。
-   * 返回冲突文件清单（displayPath）；空数组表示无阻断。
-   */
-  private findForeignWriteConflicts(
-    sessionId: string,
-    cwd: string,
-    referenceAt: number,
-    files: Array<{ path: string; abs: string; currentSha1: string | null }>
-  ): string[] {
-    const resolvedCwd = resolve(cwd)
-    const conflicts: string[] = []
-    for (const file of files) {
-      const abs = resolveTrackedAbsolutePath(resolvedCwd, file.path)
-      const posix = abs.replace(/\\/g, '/')
-      const key = process.platform === 'win32' ? posix.toLowerCase() : posix
-      const list = this.workspaceWriteTimeline.get(key)
-      if (!list) continue
-      // 从最新往回找：参考时间之后、由其他会话写入的记录
-      for (let i = list.length - 1; i >= 0; i--) {
-        const entry = list[i]
-        if (entry.at <= referenceAt) break
-        if (entry.sessionId === sessionId) continue
-        // 外部写入产物的 sha 与当前文件一致：说明那次外部写入就是现状，
-        // 现状不匹配 target 时已被内容校验拦截；sha 一致且内容校验通过
-        // （即外部写回等于 target）时不构成额外破坏，跳过。
-        if (entry.sha1 !== null && entry.sha1 === file.currentSha1) break
-        conflicts.push(file.path)
-        break
-      }
-    }
-    return conflicts
   }
 
   constructor(
@@ -1257,6 +924,24 @@ export class AgentSessionService {
       join(homedir(), '.pi', 'agent', 'skills')
     ]
 
+    this.fileTransactions = new AgentFileTransactions(this.sessionsDir, this.agentDir, (id) => this.activeSessions.get(id))
+    this.events = new AgentSessionEvents({
+      sessionsDir: this.sessionsDir,
+      getWebContents,
+      getSessionStatus: (id) => this.getSessionStatus(id),
+      getQueue: (id) => this.activeSessions.get(id)
+    })
+
+    this.catalog = new AgentModelCatalog({
+      store,
+      getRuntime: () => this.modelRuntime,
+      getRegistry: () => this.modelRegistry,
+      listCustomGateways: () => this.listCustomGateways(),
+      defaultBaseUrls: this.defaultBaseUrls,
+      getRuntimeSnapshot: () => this.getRuntimeSnapshot(),
+      onChanged: () => this.sendRuntimeChanged('refresh')
+    })
+
     this.workspaceConfigService = new AgentWorkspaceConfigService({
       store,
       agentDir: this.agentDir,
@@ -1274,8 +959,8 @@ export class AgentSessionService {
       getPendingApprovalCount: (sessionId) => this.permissionEngine.getPendingApprovalCount(sessionId),
       readHistoryPinnedSessionIds: () => this.readHistoryPinnedSessionIds(),
       readNextMessageModel: (sessionId) => this.readNextMessageModel(sessionId),
-      extractUserText: (content) => this.extractUserText(content),
-      loadRawUserInputsFromSession: (sessionManager) => this.loadRawUserInputsFromSession(sessionManager)
+      extractUserText,
+      loadRawUserInputsFromSession
     })
 
     this.sessionNamingService = new AgentSessionNamingService({
@@ -1284,12 +969,12 @@ export class AgentSessionService {
       getPi: () => this.getPi(),
       getModelRegistry: () => this.modelRegistry,
       findConfiguredModel: (ref) => this.findConfiguredModel(ref),
-      levelsForModel: (model) => this.levelsForModel(model),
+      levelsForModel: (model) => this.catalog.levelsForModel(model),
       resolveThinkingLevelForModel: (model, configured, preferred) =>
         this.resolveThinkingLevelForModel(model, configured, preferred),
       withTimeout: (promise, ms, label) => this.withTimeout(promise, ms, label),
       getActiveSession: (sessionId) => this.activeSessions.get(sessionId),
-      extractUserText: (content) => this.extractUserText(content),
+      extractUserText,
       findSessionFile: (sessionId) => this.findSessionFile(sessionId),
       listSessions: () => this.listSessions()
     })
@@ -1298,12 +983,12 @@ export class AgentSessionService {
       store,
       getModelRegistry: () => this.modelRegistry,
       findConfiguredModel: (ref) => this.findConfiguredModel(ref),
-      levelsForModel: (model) => this.levelsForModel(model),
+      levelsForModel: (model) => this.catalog.levelsForModel(model),
       resolveThinkingLevelForModel: (model, configured, preferred) =>
         this.resolveThinkingLevelForModel(model, configured, preferred),
       withTimeout: (promise, ms, label) => this.withTimeout(promise, ms, label),
       getActiveSession: (sessionId) => this.activeSessions.get(sessionId),
-      extractUserText: (content) => this.extractUserText(content)
+      extractUserText
     })
 
     this.notificationManager = new AgentNotificationManager({
@@ -1315,7 +1000,7 @@ export class AgentSessionService {
         const active = this.activeSessions.get(sessionId)
         return active ? this.resolveLiveSessionTitle(sessionId, active) : '新会话'
       },
-      extractTextParts: (content) => this.extractTextParts(content),
+      extractTextParts,
       isNotificationSupported: () => Notification.isSupported(),
       createNotification: (options) => new Notification(options),
       windowFromWebContents: (wc) => BrowserWindow.fromWebContents(wc)
@@ -1361,17 +1046,6 @@ export class AgentSessionService {
         this.sendApprovalSettled(event)
       }
     )
-    this.authController = new ProviderAuthController(
-      () => this.modelRuntime,
-      (operation: AgentAuthOperation) => this.handleAuthOperationChanged(operation),
-      (url) => shell.openExternal(url)
-    )
-    this.catalogEnricher = new ModelCatalogEnricher(this.agentDir)
-    this.quotaService = new ProviderQuotaService(
-      this.agentDir,
-      () => this.modelRuntime,
-      (quota) => this.sendProviderQuotaUpdated(quota)
-    )
     this.connectivityService = new ModelConnectivityService({
       findModel: (providerId, modelId) =>
         this.modelRegistry?.find(providerId, modelId) as Model<Api> | undefined,
@@ -1386,6 +1060,21 @@ export class AgentSessionService {
         return this.modelRegistry.streamSimple(model, context, options)
       },
       onEvent: (event) => this.sendModelConnectivityUpdated(event)
+    })
+    this.providers = new AgentProviderService({
+      store,
+      agentDir: this.agentDir,
+      getRuntime: () => this.modelRuntime,
+      getRegistry: () => this.modelRegistry,
+      catalog: this.catalog,
+      defaultBaseUrls: this.defaultBaseUrls,
+      refreshActiveSessionModels: (providerId, skipRunning) => this.refreshActiveSessionModels(providerId, skipRunning),
+      clearConnectivityResults: (providerId) => this.connectivityService.clearResults(providerId),
+      getRuntimeSnapshot: () => this.getRuntimeSnapshot(),
+      onRuntimeChanged: (reason) => this.sendRuntimeChanged(reason),
+      onAuthOperation: (operation) => this.sendAuthOperation(operation),
+      onQuotaUpdated: (quota) => this.sendProviderQuotaUpdated(quota),
+      openExternalUrl: (url) => shell.openExternal(url)
     })
     this.mcpConfigService = new McpConfigService(this.agentDir, store)
     this.cuaDriverHost = new CuaDriverHost(
@@ -1748,7 +1437,7 @@ export class AgentSessionService {
     await mkdir(this.sessionsDir, { recursive: true })
     void this.sessionAssets.purgeStaleStaging().catch(() => undefined)
 
-    this.seedDefaultDisabledProviders()
+    this.catalog.seedDefaultDisabledProviders()
 
     // MCP 桥接失败只禁用 MCP，不阻断 Agent 服务；错误留给设置页诊断。
     try {
@@ -1791,113 +1480,22 @@ export class AgentSessionService {
     })
     this.modelRegistry = new ModelRegistry(this.modelRuntime)
 
-    this.defaultBaseUrls.clear()
-    for (const provider of this.modelRuntime.getProviders()) {
-      if (provider.baseUrl) {
-        this.defaultBaseUrls.set(provider.id, provider.baseUrl)
-      }
-    }
-    this.defaultBaseUrls.set(MAGPIE_PROVIDER.providerId, MAGPIE_PROVIDER.baseUrl)
-
-    await this.ensureMagpieProvider()
-
-    await this.ensureWorkBuddyProviders()
-
-    for (const spec of this.listCustomGateways()) {
-      await this.registerCustomGateway(spec).catch(() => undefined)
-    }
+    await this.providers.initialize()
   }
 
   public listCustomGateways(): CustomGatewaySpec[] {
-    const raw = this.store.get(CUSTOM_GATEWAYS_STORE_KEY)
-    if (!Array.isArray(raw)) return []
-    return raw
-      .filter(
-        (item): item is CustomGatewaySpec =>
-          Boolean(item) &&
-          typeof item === 'object' &&
-          typeof (item as CustomGatewaySpec).providerId === 'string' &&
-          typeof (item as CustomGatewaySpec).baseUrl === 'string'
-      )
-      .map((item) => {
-        if (item.apiKey) redactCredential(item.apiKey)
-        return item
-      })
+    return this.providers.listCustomGateways()
   }
 
-  private createCustomGateway(spec: CustomGatewaySpec): CustomGatewayProvider {
-    return new CustomGatewayProvider({
-      providerId: spec.providerId,
-      name: spec.name || spec.providerId,
-      baseUrl: spec.baseUrl,
-      api: spec.api ?? 'openai-completions',
-      apiKey: spec.apiKey
-    })
+  public addCustomGateway(spec: CustomGatewaySpec): Promise<void> {
+    return this.providers.addCustomGateway(spec)
   }
 
-  /**
-   * Register or update a user-supplied gateway. Persists the spec so
-   * the provider comes back on next launch. If `apiKey` is omitted (`undefined`)
-   * when updating an existing custom gateway, the existing stored key is preserved.
-   */
-  public async addCustomGateway(spec: CustomGatewaySpec): Promise<void> {
-    const id = spec.providerId.trim()
-    if (!id) throw new Error('providerId 不能为空')
-    if (id === MAGPIE_PROVIDER.providerId) throw new Error('该 providerId 已被内置占用')
-    const existingList = this.listCustomGateways()
-    const previous = existingList.find((item) => item.providerId === id)
-    if (!previous && this.modelRuntime?.getProvider(id)) {
-      throw new Error(`供应商 ID "${id}" 与内置供应商冲突，请换一个 ID`)
-    }
-    const resolvedKey = spec.apiKey === undefined ? previous?.apiKey : spec.apiKey.trim() || undefined
-    if (resolvedKey) redactCredential(resolvedKey)
-    const nextSpec: CustomGatewaySpec = {
-      providerId: id,
-      name: spec.name.trim() || id,
-      baseUrl: spec.baseUrl.trim(),
-      apiKey: resolvedKey,
-      api: spec.api ?? previous?.api ?? 'openai-completions',
-      presetId: spec.presetId ?? previous?.presetId,
-      balanceUrl: spec.balanceUrl === undefined ? previous?.balanceUrl : spec.balanceUrl.trim() || undefined,
-      balancePath: spec.balancePath === undefined ? previous?.balancePath : spec.balancePath.trim() || undefined
-    }
-    const list = existingList.filter((item) => item.providerId !== id)
-    list.push(nextSpec)
-    this.store.set(CUSTOM_GATEWAYS_STORE_KEY, list)
-    this.quotaService.invalidate(id)
-    this.connectivityService.clearResults(id)
-    this.providerCatalogRefreshStates.delete(id)
-    await this.registerCustomGateway(nextSpec, { syncRemoteCatalog: true })
-    this.sendRuntimeChanged('refresh')
+  public removeCustomGateway(providerId: string): Promise<void> {
+    return this.providers.removeCustomGateway(providerId)
   }
 
-  public async removeCustomGateway(providerId: string): Promise<void> {
-    const list = this.listCustomGateways().filter((item) => item.providerId !== providerId)
-    this.store.set(CUSTOM_GATEWAYS_STORE_KEY, list)
-    this.quotaService.invalidate(providerId)
-    this.connectivityService.clearResults(providerId)
-    this.providerCatalogRefreshStates.delete(providerId)
-    try {
-      this.modelRegistry?.unregisterProvider(providerId)
-    } catch {
-      // ignore if already removed
-    }
-    const disabled = this.getDisabledProviderIds()
-    if (disabled.delete(providerId)) {
-      this.store.set(DISABLED_PROVIDERS_STORE_KEY, [...disabled])
-    }
-    this.store.set(
-      FAVORITE_MODELS_STORE_KEY,
-      [...this.getFavoriteModelKeys()].filter((k) => !k.startsWith(`${providerId}:`))
-    )
-    this.store.set(
-      RECENT_MODELS_STORE_KEY,
-      this.getRecentModelKeys().filter((k) => !k.startsWith(`${providerId}:`))
-    )
-    this.sendRuntimeChanged('refresh')
-  }
-
-  public async testGatewayConnection(spec: {
+  public testGatewayConnection(spec: {
     providerId?: string
     name?: string
     baseUrl: string
@@ -1906,246 +1504,7 @@ export class AgentSessionService {
     balanceUrl?: string
     balancePath?: string
   }): Promise<AgentGatewayTestResult> {
-    const baseUrl = spec.baseUrl.trim()
-    if (!baseUrl || !/^https?:\/\//i.test(baseUrl)) {
-      return {
-        ok: false,
-        modelCount: 0,
-        enrichedCount: 0,
-        sampleModels: [],
-        error: 'Base URL 需要以 http:// 或 https:// 开头'
-      }
-    }
-    const providerId = spec.providerId?.trim() || 'preview-gateway'
-    const previous = this.listCustomGateways().find((item) => item.providerId === providerId)
-    const effectiveKey = spec.apiKey === undefined ? previous?.apiKey : spec.apiKey.trim() || undefined
-    if (effectiveKey) redactCredential(effectiveKey)
-
-    const gateway = new CustomGatewayProvider({
-      providerId,
-      name: spec.name?.trim() || providerId,
-      baseUrl,
-      api: spec.api ?? 'openai-completions',
-      apiKey: effectiveKey
-    })
-
-    try {
-      const rawModels = await gateway.fetchModels()
-      const { models, enrichedCount } = await this.catalogEnricher.enrichModels(rawModels, {
-        syncRemote: true
-      })
-
-      let quota: AgentProviderQuota | undefined
-      if (effectiveKey || spec.balanceUrl) {
-        quota = await this.quotaService
-          .fetchForProvider(
-            {
-              id: providerId,
-              name: spec.name?.trim() || providerId,
-              baseUrl,
-              configured: true,
-              isCustom: true,
-              customSpec: {
-                providerId,
-                name: spec.name?.trim() || providerId,
-                baseUrl,
-                apiKey: effectiveKey,
-                api: spec.api,
-                balanceUrl: spec.balanceUrl,
-                balancePath: spec.balancePath
-              }
-            },
-            { force: true }
-          )
-          .catch(() => undefined)
-      }
-
-      return {
-        ok: true,
-        modelCount: models.length,
-        enrichedCount,
-        sampleModels: models.slice(0, 6).map((m) => m.id),
-        quota
-      }
-    } catch (err) {
-      const classified = classifyGatewayFetchError(err, baseUrl)
-      return {
-        ok: false,
-        modelCount: 0,
-        enrichedCount: 0,
-        sampleModels: [],
-        error: classified.message,
-        hint: classified.hint
-      }
-    }
-  }
-
-  private async registerCustomGateway(
-    spec: CustomGatewaySpec,
-    options?: { syncRemoteCatalog?: boolean }
-  ): Promise<void> {
-    if (!this.modelRegistry || !this.modelRuntime) return
-    const gateway = this.createCustomGateway(spec)
-    const stored = await gateway.loadStoredModels(this.agentDir)
-    const { models: enrichedStored } = await this.catalogEnricher.enrichModels(stored)
-    const boundStored = gateway.rebindModelBaseUrls(enrichedStored)
-    this.modelRegistry.registerProvider(spec.providerId, {
-      name: spec.name || spec.providerId,
-      baseUrl: gateway.registrationBaseUrl,
-      apiKey: spec.apiKey ?? 'custom-gateway',
-      api: gateway.api,
-      models: boundStored
-    })
-    this.getProviderCatalogRefreshState(spec.providerId).signature = catalogSignature(boundStored)
-    await this.modelRuntime.refresh({ allowNetwork: false, providers: [spec.providerId] })
-    this.refreshActiveSessionModels(spec.providerId)
-    void this.refreshProviderModels(spec.providerId, {
-      mode: 'stale',
-      syncRemoteCatalog: options?.syncRemoteCatalog
-    }).catch(() => undefined)
-  }
-
-  private createMagpieGateway(): CustomGatewayProvider {
-    return new CustomGatewayProvider({
-      providerId: MAGPIE_PROVIDER.providerId,
-      name: MAGPIE_PROVIDER.name,
-      baseUrl: this.magpieBaseUrl,
-      api: MAGPIE_PROVIDER.api,
-      apiKey: MAGPIE_PROVIDER.apiKey
-    })
-  }
-
-  private isCurrentGateway(provider: CustomGatewayProvider): boolean {
-    if (provider.providerId === MAGPIE_PROVIDER.providerId) {
-      return provider.configVersion === this.createMagpieGateway().configVersion
-    }
-    const spec = this.listCustomGateways().find((item) => item.providerId === provider.providerId)
-    if (!spec) return false
-    return provider.configVersion === this.createCustomGateway(spec).configVersion
-  }
-
-  private async ensureMagpieProvider(): Promise<void> {
-    if (!this.modelRegistry || !this.modelRuntime) return
-    const override = await this.readProviderBaseUrlOverride(MAGPIE_PROVIDER.providerId)
-    this.magpieBaseUrl =
-      override && /^https?:\/\//i.test(override) ? override : MAGPIE_PROVIDER.baseUrl
-    await this.registerMagpieProvider()
-  }
-
-  private async registerMagpieProvider(): Promise<void> {
-    if (!this.modelRegistry || !this.modelRuntime) return
-    const provider = this.createMagpieGateway()
-    const stored = await provider.loadStoredModels(this.agentDir)
-    const { models: enrichedStored } = await this.catalogEnricher.enrichModels(stored)
-    const boundStored = provider.rebindModelBaseUrls(enrichedStored)
-    this.modelRegistry.registerProvider(provider.providerId, {
-      name: provider.name,
-      baseUrl: provider.registrationBaseUrl,
-      apiKey: provider.apiKey,
-      api: provider.api,
-      models: boundStored
-    })
-    this.getProviderCatalogRefreshState(provider.providerId).signature = catalogSignature(boundStored)
-    await this.modelRuntime.refresh({ allowNetwork: false, providers: [provider.providerId] })
-    this.refreshActiveSessionModels(provider.providerId)
-    void this.refreshProviderModels(provider.providerId, { mode: 'stale' }).catch(() => undefined)
-  }
-
-  private async applyGatewayCatalog(
-    provider: CustomGatewayProvider,
-    models: ProviderModelConfig[],
-    syncRemote = false,
-    pruneMissingPreferences = false,
-    deferActiveSessions = false
-  ): Promise<void> {
-    if (!this.modelRegistry || !this.modelRuntime || models.length === 0) return
-    if (!this.isCurrentGateway(provider)) return
-    const { models: enriched } = await this.catalogEnricher.enrichModels(models, {
-      syncRemote
-    })
-    if (!this.isCurrentGateway(provider)) return
-    const boundModels = provider.rebindModelBaseUrls(enriched)
-    const signature = catalogSignature(boundModels)
-    const state = this.getProviderCatalogRefreshState(provider.providerId)
-    const unchanged = state.signature === signature
-    if (unchanged) {
-      state.signature = signature
-      this.recordProviderCatalogSuccess(provider.providerId)
-      if (
-        pruneMissingPreferences &&
-        this.pruneCatalogedKeys(provider.providerId, new Set(enriched.map((m) => m.id)))
-      ) {
-        this.sendRuntimeChanged('refresh')
-      }
-      return
-    }
-    this.modelRegistry.registerProvider(provider.providerId, {
-      name: provider.name,
-      baseUrl: provider.registrationBaseUrl,
-      apiKey: provider.apiKey,
-      api: provider.api,
-      models: boundModels
-    })
-    await this.modelRuntime.refresh({ allowNetwork: false, providers: [provider.providerId] })
-    // 注册后配置仍可能被改（端点/凭据/名称）：此时新配置的重注册链路已接管，
-    // 本次结果作废，不清理偏好、不写缓存、不更新指纹、不广播。
-    if (!this.isCurrentGateway(provider)) return
-    state.signature = signature
-    this.recordProviderCatalogSuccess(provider.providerId)
-    if (pruneMissingPreferences) {
-      this.pruneCatalogedKeys(provider.providerId, new Set(enriched.map((m) => m.id)))
-    }
-    this.refreshActiveSessionModels(provider.providerId, deferActiveSessions)
-    await provider.persistModels(this.agentDir, boundModels).catch(() => undefined)
-    this.sendRuntimeChanged('refresh')
-  }
-
-  private getProviderCatalogRefreshState(providerId: string): ProviderCatalogRefreshState {
-    let state = this.providerCatalogRefreshStates.get(providerId)
-    if (!state) {
-      state = { lastSuccessAt: 0, failureCount: 0, nextRetryAt: 0 }
-      this.providerCatalogRefreshStates.set(providerId, state)
-    }
-    return state
-  }
-
-  private recordProviderCatalogSuccess(providerId: string): void {
-    const state = this.getProviderCatalogRefreshState(providerId)
-    state.lastSuccessAt = Date.now()
-    state.failureCount = 0
-    state.nextRetryAt = 0
-  }
-
-  private recordProviderCatalogFailure(providerId: string): void {
-    const state = this.getProviderCatalogRefreshState(providerId)
-    state.failureCount += 1
-    const exponent = Math.min(Math.max(state.failureCount - 1, 0), 5)
-    state.nextRetryAt = Date.now() + Math.min(30_000 * 2 ** exponent, 10 * 60_000)
-  }
-
-  private isLocalCatalogEndpoint(rawUrl: string | undefined): boolean {
-    if (!rawUrl) return false
-    try {
-      const hostname = new URL(rawUrl).hostname.toLowerCase()
-      return (
-        hostname === 'localhost' ||
-        hostname === '127.0.0.1' ||
-        hostname === '::1' ||
-        hostname === '[::1]' ||
-        hostname.endsWith('.localhost')
-      )
-    } catch {
-      return false
-    }
-  }
-
-  private providerCatalogMaxAgeMs(providerId: string): number {
-    const custom = this.listCustomGateways().find((item) => item.providerId === providerId)
-    const baseUrl =
-      providerId === MAGPIE_PROVIDER.providerId
-        ? this.magpieBaseUrl
-        : custom?.baseUrl ?? this.modelRuntime?.getProvider(providerId)?.baseUrl
-    return this.isLocalCatalogEndpoint(baseUrl) ? 30_000 : 5 * 60_000
+    return this.providers.testGatewayConnection(spec)
   }
 
   private refreshActiveSessionModels(providerId: string, skipRunning = false): void {
@@ -2178,272 +1537,10 @@ export class AgentSessionService {
     }
   }
 
-  /** Worker 事件的路由参数：emit 顶层 sessionId 用父会话 id（渲染层路由键），
-   *  归因字段并入 event 对象（渲染层 dispatcher 据此分流到 worker 切片）。 */
-  private emitEventImmediate(
-    sessionId: string,
-    event: AgentSessionEvent | LocalAgentEvent,
-    routing?: { emitSessionId: string; attribution: { workerId: string; workerSessionId: string; workerMeta: WorkerMeta } }
-  ): void {
-    const wc = this.getWebContents()
-    if (wc && !wc.isDestroyed()) {
-      const emitSessionId = routing?.emitSessionId ?? sessionId
-      const wireEvent = routing
-        ? ({ ...(event as object), ...routing.attribution } as unknown as AgentSessionEvent | LocalAgentEvent)
-        : event
-      wc.send('agent:event', { sessionId: emitSessionId, event: wireEvent })
-      // worker 事件不触发父会话的 session-status 推送——状态语义属于会话本体，
-      // worker 的状态由 worker-changed 通道承担。
-      if (!routing && typeof event.type === 'string' && STATUS_EVENTS.has(event.type)) {
-        if (event.type === 'compaction_end') {
-          setImmediate(() => {
-            const currentWc = this.getWebContents()
-            if (!currentWc || currentWc.isDestroyed()) return
-            const status = this.getSessionStatus(sessionId)
-            if (status) {
-              currentWc.send('agent:session-status', { sessionId, status })
-            }
-          })
-        } else {
-          const status = this.getSessionStatus(sessionId)
-          if (status) {
-            wc.send('agent:session-status', { sessionId, status })
-          }
-        }
-      }
-    }
-  }
-
-  private flushPendingMessageUpdate(sessionId: string): void {
-    const pending = this.pendingMessageUpdates.get(sessionId)
-    if (!pending) return
-    clearTimeout(pending.timer)
-    this.pendingMessageUpdates.delete(sessionId)
-    this.emitEventImmediate(sessionId, pending.event, pending.routing)
-  }
-
-  private clearPendingMessageUpdate(sessionId: string): void {
-    const pending = this.pendingMessageUpdates.get(sessionId)
-    if (!pending) return
-    clearTimeout(pending.timer)
-    this.pendingMessageUpdates.delete(sessionId)
-  }
-
-  private forwardEvent(
-    sessionId: string,
-    event: AgentSessionEvent | LocalAgentEvent,
-    routing?: { emitSessionId: string; attribution: { workerId: string; workerSessionId: string; workerMeta: WorkerMeta } }
-  ): void {
-    this.writeEventTimeline(sessionId, event)
-    if (event.type === 'queue_update') {
-      const active = this.activeSessions.get(sessionId)
-      if (active?.suppressQueueUpdates) return
-      const qEvent = event as AgentSessionEvent & { steering?: string[]; followUp?: string[] }
-      const steeringArr = qEvent.steering ?? []
-      const followUpArr = qEvent.followUp ?? []
-      // 影子队列对齐：内核数组缩短 = 头部被投递（drain 总是取队首）。
-      // 长度不一致时以内核为准收敛，宁可丢影子也不让图片错配到别的消息上。
-      if (active) {
-        if (active.queuedShadowSteer && active.queuedShadowSteer.length > steeringArr.length) {
-          active.queuedShadowSteer = active.queuedShadowSteer.slice(active.queuedShadowSteer.length - steeringArr.length)
-        }
-        if (active.queuedShadowFollowUp && active.queuedShadowFollowUp.length > followUpArr.length) {
-          active.queuedShadowFollowUp = active.queuedShadowFollowUp.slice(active.queuedShadowFollowUp.length - followUpArr.length)
-        }
-      }
-      const sanitized = {
-        ...qEvent,
-        ...this.buildQueueEventPayload(active, steeringArr, followUpArr)
-      }
-      this.flushPendingMessageUpdate(sessionId)
-      this.emitEventImmediate(sessionId, sanitized as AgentSessionEvent, routing)
-      return
-    }
-    if (event.type === 'message_start') {
-      const msg = (event as { message?: { role?: string } }).message
-      if (msg?.role === 'user') {
-        const active = this.activeSessions.get(sessionId)
-        const sanitizedEvent = {
-          ...event,
-          message: this.sanitizeUserMessageForLiveDisplay(active, msg)
-        }
-        this.flushPendingMessageUpdate(sessionId)
-        this.emitEventImmediate(sessionId, sanitizedEvent as AgentSessionEvent, routing)
-        return
-      }
-    }
-    if (event.type === 'message_update') {
-      const existing = this.pendingMessageUpdates.get(sessionId)
-      if (existing) {
-        existing.event = event
-        return
-      }
-      const buffered = {
-        event,
-        routing,
-        timer: setTimeout(() => {
-          const current = this.pendingMessageUpdates.get(sessionId)
-          if (current !== buffered) return
-          this.pendingMessageUpdates.delete(sessionId)
-          this.emitEventImmediate(sessionId, buffered.event, buffered.routing)
-        }, MESSAGE_UPDATE_THROTTLE_MS)
-      }
-      this.pendingMessageUpdates.set(sessionId, buffered)
-      return
-    }
-
-    this.flushPendingMessageUpdate(sessionId)
-    this.emitEventImmediate(sessionId, event, routing)
-  }
-
-  /**
-   * 事件时间线诊断日志：仅在 MM_AGENT_EVENTLOG=1 时启用，追加写入
-   * sessionsDir/<sessionId>/event-timeline.jsonl。用于排查"工具运行中 UI
-   * 却显示成功/停止闪烁"这类 message_end 时序与内容形态问题——重点记录
-   * assistant message_end 是否携带 toolCall、以及 tool 事件的相对顺序。
-   */
-  private writeEventTimeline(sessionId: string, event: AgentSessionEvent | LocalAgentEvent): void {
-    if (process.env.MM_AGENT_EVENTLOG !== '1') return
-    if (event.type === 'message_update') return
-    const entry: Record<string, unknown> = {
-      t: Date.now(),
-      type: event.type
-    }
-    const msg = (event as { message?: { role?: string; content?: unknown } }).message
-    if (msg?.role) {
-      entry.role = msg.role
-      if (Array.isArray(msg.content)) {
-        entry.parts = (msg.content as Array<{ type?: string; id?: string; name?: string }>).map((p) =>
-          p?.type === 'toolCall' ? `toolCall:${p.name}:${p.id ? 'id' : 'noid'}` : String(p?.type)
-        )
-      }
-    }
-    const toolName = (event as { toolName?: string }).toolName
-    if (toolName) entry.tool = toolName
-    if ((event as { isError?: boolean }).isError !== undefined) entry.isError = Boolean((event as { isError?: boolean }).isError)
-    const line = JSON.stringify(entry) + '\n'
-    const filePath = join(this.sessionsDir, sessionId, 'event-timeline.jsonl')
-    void mkdir(dirname(filePath), { recursive: true })
-      .then(() => writeFile(filePath, line, { flag: 'a' }))
-      .catch(() => undefined)
-  }
-
   private sendAuthOperation(operation: AgentAuthOperation): void {
     const wc = this.getWebContents()
     if (wc && !wc.isDestroyed()) {
       wc.send('agent:provider-auth-changed', { operation })
-    }
-  }
-
-  /** WorkBuddy 登录成功后身份字段就绪：重注册注入 X-User-Id/X-Domain/企业头并后台拉取实时目录。 */
-  private handleAuthOperationChanged(operation: AgentAuthOperation): void {
-    this.sendAuthOperation(operation)
-    if (operation.status !== 'success') return
-    this.connectivityService.clearResults(operation.providerId)
-    if (!workBuddySite(operation.providerId)) return
-    void this.refreshWorkBuddyCatalog(operation.providerId).catch((error) => {
-      console.warn(`[workbuddy] ${operation.providerId} 登录后目录刷新失败:`, safeError(error))
-    })
-  }
-
-  /**
-   * 从持久化凭据恢复账号身份（uid/domain/enterpriseId）。直接读 auth.json 文件：
-   * AuthStorage 的 modify 在锁内同步写穿，登录成功事件触发时凭据已落盘。
-   */
-  private async readWorkBuddyAccount(providerId: string): Promise<WorkBuddyAccountInfo | undefined> {
-    try {
-      const raw = await readFile(join(this.agentDir, 'auth.json'), 'utf8')
-      const data = JSON.parse(raw.replace(/^\uFEFF/, '')) as Record<string, unknown>
-      const credential = data[providerId]
-      if (!credential || typeof credential !== 'object') return undefined
-      return accountInfoFromCredential(credential as OAuthCredentials)
-    } catch {
-      return undefined
-    }
-  }
-
-  /** 重注册 WorkBuddy 供应商：每次必传全量 config（validateExtensionProvider 校验裸入参）。 */
-  private async registerWorkBuddyProvider(
-    site: WorkBuddySite,
-    models: ProviderModelConfig[]
-  ): Promise<void> {
-    if (!this.modelRegistry || !this.modelRuntime) return
-    const account = await this.readWorkBuddyAccount(site.id)
-    const config = buildWorkBuddyProviderConfig(site, models, account)
-    this.modelRegistry.registerProvider(site.id, config as never)
-    await this.modelRuntime.refresh({ allowNetwork: false, providers: [site.id] })
-  }
-
-  /**
-   * 拉取 /v3/config 实时目录并重注册。strict 时把错误抛给调用方（手动刷新），
-   * 否则静默回退到既有目录（启动/登录后的后台链路不阻断）。
-   */
-  private async refreshWorkBuddyCatalog(
-    providerId: string,
-    strict = false,
-    pruneMissingPreferences = strict,
-    deferActiveSessions = false
-  ): Promise<void> {
-    const site = workBuddySite(providerId)
-    if (!site || !this.modelRegistry || !this.modelRuntime) return
-    try {
-      const raw = await readFile(join(this.agentDir, 'auth.json'), 'utf8')
-      const data = JSON.parse(raw.replace(/^\uFEFF/, '')) as Record<string, unknown>
-      const credential = data[providerId] as OAuthCredentials | undefined
-      if (!credential || credential.type !== 'oauth') {
-        if (strict) throw new Error('该供应商尚未登录，无法拉取模型目录')
-        return
-      }
-      // getAuth 触发 pi 的续期链路（锁内单次刷新），目录拉取用到的总是最新 access token
-      await this.modelRuntime.getAuth(providerId).catch(() => undefined)
-      const freshRaw = await readFile(join(this.agentDir, 'auth.json'), 'utf8')
-      const fresh = (JSON.parse(freshRaw.replace(/^\uFEFF/, '')) as Record<string, unknown>)[providerId] as
-        | OAuthCredentials
-        | undefined
-      if (!fresh) {
-        if (strict) throw new Error('读取登录凭据失败')
-        return
-      }
-      const models = await fetchWorkBuddyCatalog(site, fresh)
-      if (models.length === 0) {
-        if (strict) throw new Error('模型目录为空')
-        return
-      }
-      const signature = catalogSignature(models)
-      const state = this.getProviderCatalogRefreshState(providerId)
-      const unchanged = state.signature === signature
-      const pruned = pruneMissingPreferences
-        ? this.pruneCatalogedKeys(providerId, new Set(models.map((model) => model.id)))
-        : false
-      state.signature = signature
-      if (unchanged) {
-        if (pruned) this.sendRuntimeChanged('refresh')
-        return
-      }
-      await this.registerWorkBuddyProvider(site, models)
-      this.refreshActiveSessionModels(providerId, deferActiveSessions)
-      await persistWorkBuddyCatalog(this.agentDir, providerId, models).catch(() => undefined)
-      this.sendRuntimeChanged('refresh')
-    } catch (error) {
-      // 目录拉取失败也要把身份头注册进去（登录后必需），用既有目录重注册
-      const existing =
-        (this.modelRuntime.getRegisteredProviderConfig(providerId)?.models as ProviderModelConfig[] | undefined) ?? []
-      await this.registerWorkBuddyProvider(site, existing).catch(() => undefined)
-      if (strict) throw error instanceof Error ? error : new Error(String(error))
-    }
-  }
-
-  private async ensureWorkBuddyProviders(): Promise<void> {
-    if (!this.modelRegistry || !this.modelRuntime) return
-    for (const site of WORKBUDDY_SITES) {
-      const registered = this.modelRuntime.getRegisteredProviderConfig(site.id)
-      if (!registered) {
-        // 冷启动回退持久化缓存；缓存为空即空目录——未登录不展示任何死模型
-        const stored = await loadWorkBuddyStoredCatalog(this.agentDir, site.id)
-        await this.registerWorkBuddyProvider(site, stored)
-      }
-      // 已登录时后台拉实时目录；失败保持持久化缓存，不阻塞启动
-      void this.refreshWorkBuddyCatalog(site.id).catch(() => undefined)
     }
   }
 
@@ -2454,1161 +1551,24 @@ export class AgentSessionService {
     }
   }
 
-  private extractRawUserText(content: unknown): string {
-    if (typeof content === 'string') return content.trim()
-    if (!Array.isArray(content)) return ''
-    return content
-      .filter((part): part is { type: 'text'; text: string } =>
-        !!part && typeof part === 'object' && (part as { type?: string }).type === 'text')
-      .map((part) => part.text)
-      .join('')
-      .trim()
+  public getFileChanges(sessionId: string): Promise<AgentTurnFileChanges | null> {
+    return this.fileTransactions.getFileChanges(sessionId)
   }
 
-  /** 提取消息内容中的图片附件块（rewind 交还输入框用；data 为 base64，缺 mimeType 兜底 png）。 */
-  private extractImageParts(content: unknown): Array<{ data: string; mimeType: string }> {
-    if (!Array.isArray(content)) return []
-    return content
-      .filter(
-        (part): part is { type: 'image'; data: string; mimeType?: string } =>
-          !!part &&
-          typeof part === 'object' &&
-          (part as { type?: string }).type === 'image' &&
-          typeof (part as { data?: unknown }).data === 'string' &&
-          ((part as { data: string }).data.length > 0)
-      )
-      .map((part) => ({ data: part.data, mimeType: part.mimeType ?? 'image/png' }))
-  }
-
-  /** 提取任意消息内容中的可见文本部分（保留 part 顺序，不 trim——
-   *  流式部分内容的完整性比整洁更重要，trim 由打捞包装负责）。 */
-  private extractTextParts(content: unknown): string {
-    if (typeof content === 'string') return content
-    if (!Array.isArray(content)) return ''
-    return content
-      .filter((part): part is { type: 'text'; text: string } =>
-        !!part && typeof part === 'object' && (part as { type?: string }).type === 'text')
-      .map((part) => part.text)
-      .join('')
-  }
-
-  private extractUserText(content: unknown): string {
-    return collapseExpandedSkillBlocks(this.extractRawUserText(content))
-  }
-
-  private loadRawUserInputsFromSession(sessionManager: Pick<HistorySessionManagerLike, 'getEntries'>): Map<string, string> {
-    const map = new Map<string, string>()
-    try {
-      for (const entry of sessionManager.getEntries()) {
-        if (entry.type === 'custom' && entry.customType === USER_RAW_INPUT_CUSTOM_TYPE) {
-          const data = entry.data as UserRawInputCustomData | undefined
-          if (typeof data?.entryId === 'string' && typeof data.rawText === 'string') {
-            map.set(data.entryId, data.rawText)
-          }
-        }
-      }
-    } catch {
-      // Best-effort; collapseExpandedSkillBlocks acts as fallback.
-    }
-    return map
-  }
-
-  private resolveOriginalUserText(
-    active: ActiveSessionEntry,
-    entryId: string,
-    fallbackContent: unknown,
-    resultEditorText?: string
-  ): string {
-    const cached = active.rawUserInputByEntryId?.get(entryId)
-    if (cached !== undefined) return cached
-
-    const fromEntries = this.loadRawUserInputsFromSession(active.session.sessionManager).get(entryId)
-    if (fromEntries !== undefined) {
-      active.rawUserInputByEntryId ??= new Map()
-      active.rawUserInputByEntryId.set(entryId, fromEntries)
-      return fromEntries
-    }
-
-    const rawText = resultEditorText ?? this.extractRawUserText(fallbackContent)
-    return collapseExpandedSkillBlocks(rawText)
-  }
-
-  private resolveQueuedText(active: ActiveSessionEntry | undefined, text: string, consume: boolean): string {
-    const pending = active?.pendingRawUserInputs
-    if (pending && pending.length > 0) {
-      const idx = pending.findIndex((item) => item.matchesExpanded(text))
-      if (idx >= 0) {
-        const match = pending[idx]
-        if (consume) pending.splice(idx, 1)
-        return match.rawInput
-      }
-    }
-    return collapseExpandedSkillBlocks(text)
-  }
-
-  private buildQueueEventPayload(
-    active: ActiveSessionEntry | undefined,
-    steering: readonly string[],
-    followUp: readonly string[]
-  ): {
-    steering: string[]
-    followUp: string[]
-    steeringImages: Array<Array<{ data: string; mimeType: string }> | undefined>
-    followUpImages: Array<Array<{ data: string; mimeType: string }> | undefined>
-  } {
-    return {
-      steering: steering.map((t) => this.resolveQueuedText(active, t, false)),
-      followUp: followUp.map((t) => this.resolveQueuedText(active, t, false)),
-      steeringImages: steering.map((_, i) => active?.queuedShadowSteer?.[i]?.images),
-      followUpImages: followUp.map((_, i) => active?.queuedShadowFollowUp?.[i]?.images)
-    }
-  }
-
-  /**
-   * 实时转发 user message_start 时还原原始用户输入（剥离 skill 展开与中断打捞包装），
-   * 保持 pendingRawUserInputs 不消费，留待紧随其后的 message_end 落盘记录。
-   */
-  private sanitizeUserMessageForLiveDisplay(active: ActiveSessionEntry | undefined, message: unknown): unknown {
-    if (!message || typeof message !== 'object') return message
-    const m = message as { role?: string; content?: unknown }
-    if (m.role !== 'user') return message
-    const rawText = this.extractRawUserText(m.content)
-    const displayText = this.resolveQueuedText(active, rawText, false)
-    if (displayText === rawText) return message
-    if (typeof m.content === 'string') {
-      return { ...m, content: displayText }
-    }
-    if (Array.isArray(m.content)) {
-      const nonTextParts = m.content.filter(
-        (p) => !p || typeof p !== 'object' || (p as { type?: string }).type !== 'text'
-      )
-      return {
-        ...m,
-        content: [...nonTextParts, { type: 'text', text: displayText }]
-      }
-    }
-    return message
-  }
-
-  private sanitizeMessagesForDisplay(active: ActiveSessionEntry): unknown[] {
-    const sessionManager = active.session.sessionManager
-    const rawMap =
-      active.rawUserInputByEntryId && active.rawUserInputByEntryId.size > 0
-        ? active.rawUserInputByEntryId
-        : this.loadRawUserInputsFromSession(sessionManager)
-    if (rawMap.size > 0 && !active.rawUserInputByEntryId) {
-      active.rawUserInputByEntryId = rawMap
-    }
-
-    let contextUserEntryIds: string[] = []
-    try {
-      contextUserEntryIds = sessionManager
-        .buildContextEntries()
-        .filter((e) => e.type === 'message' && e.message.role === 'user')
-        .map((e) => e.id)
-    } catch {
-      contextUserEntryIds = []
-    }
-
-    let userIdx = 0
-    return active.session.agent.state.messages.map((msg) => {
-      const m = msg as { role?: string; content?: unknown }
-      if (m.role !== 'user') return msg
-      const entryId = contextUserEntryIds[userIdx++]
-      const recorded = entryId ? rawMap.get(entryId) : undefined
-      const rawText = this.extractRawUserText(m.content)
-      const displayText = recorded ?? collapseExpandedSkillBlocks(rawText)
-      if (displayText === rawText) return msg
-
-      if (typeof m.content === 'string') {
-        return { ...m, content: displayText }
-      }
-      if (Array.isArray(m.content)) {
-        const nonTextParts = m.content.filter(
-          (p) => !p || typeof p !== 'object' || (p as { type?: string }).type !== 'text'
-        )
-        return {
-          ...m,
-          content: [...nonTextParts, { type: 'text', text: displayText }]
-        }
-      }
-      return msg
-    })
-  }
-
-  private async captureFileSnapshot(absolutePath: string): Promise<AgentFileSnapshot> {
-    try {
-      const info = await stat(absolutePath)
-      const content = await readFile(absolutePath)
-      const sha1 = createHash('sha1').update(content).digest('hex')
-      return { path: absolutePath, mtimeMs: info.mtimeMs, size: info.size, sha1 }
-    } catch {
-      return { path: absolutePath, mtimeMs: null, size: null, sha1: null }
-    }
-  }
-
-  private fileChangesDir(sessionId: string): string {
-    return join(this.sessionsDir, sessionId, 'file-changes')
-  }
-
-  private getLiveUserTurnCount(active: ActiveSessionEntry): number {
-    const msgs = active.session.agent.state.messages as Array<{ role?: string }>
-    return msgs.filter((m) => m.role === 'user').length
-  }
-
-  private resetTurnFileChangeState(active: ActiveSessionEntry, turnCounter?: number): void {
-    active.turnCounter = turnCounter ?? this.getLiveUserTurnCount(active)
-    active.turnFileChanges = { files: [], baseline: {}, target: {}, status: 'applied' }
-    active.fileChangeKeyMap = new Map()
-    active.baselineContents = new Map()
-    active.baselineCapturedAt = new Map()
-    active.shellScan = undefined
-    active.scanWindow = undefined
-    active.preShellWorkspaceSnapshot = undefined
-    active.preShellScanStartedAt = undefined
-    active.shellWriteExecuted = false
-  }
-
-  private ensureTurnFileChangeState(active: ActiveSessionEntry): AgentTurnFileChanges {
-    if (!active.turnFileChanges) {
-      this.resetTurnFileChangeState(active)
-    } else if (!active.turnCounter) {
-      const count = this.getLiveUserTurnCount(active)
-      if (count > 0) active.turnCounter = count
-    }
-    return active.turnFileChanges!
-  }
-
-  /**
-   * Drain the active user-turn accumulator, merge any workspace changes from
-   * non-read-only shell commands, filter out no-op / failed edits, compute
-   * net line diffs, and persist the latest turn's record + blobs.
-   */
-  private scheduleFinalizeTurnFileChanges(sessionId: string, active: ActiveSessionEntry): void {
-    const tfc = active.turnFileChanges
-    const scanWindow = active.scanWindow
-    const keyMap = active.fileChangeKeyMap ?? new Map<string, string>()
-    const baselineContents = active.baselineContents ?? new Map<string, Buffer | null | undefined>()
-    const baselineCapturedAt = active.baselineCapturedAt ?? new Map<string, number>()
-    const preShell = active.preShellWorkspaceSnapshot
-    const preShellScanStartedAt = active.preShellScanStartedAt
-    const shellWriteExecuted = Boolean(active.shellWriteExecuted)
-    const turnIdx = active.turnCounter || this.getLiveUserTurnCount(active)
-    const cwd = active.cwd
-
-    active.turnFileChanges = undefined
-    active.fileChangeKeyMap = undefined
-    active.baselineContents = undefined
-    active.baselineCapturedAt = undefined
-    active.shellScan = undefined
-    active.scanWindow = undefined
-    active.preShellWorkspaceSnapshot = undefined
-    active.preShellScanStartedAt = undefined
-    active.shellWriteExecuted = false
-
-    const hasTrackedWork = Boolean(tfc?.files.length || (shellWriteExecuted && preShell instanceof Map))
-    if (!hasTrackedWork) return this.writes.endScan(scanWindow)
-
-    const finalTfc: AgentTurnFileChanges = tfc ?? {
-      files: [],
-      baseline: {},
-      target: {},
-      status: 'applied'
-    }
-
-    const prevPersist = active.pendingFileChangePersist ?? Promise.resolve()
-    active.pendingFileChangePersist = prevPersist
-      .catch(() => undefined)
-      .then(async () => {
-        await this.finalizeAndPersistFileChanges(
-          sessionId,
-          cwd,
-          finalTfc,
-          keyMap,
-          baselineContents,
-          baselineCapturedAt,
-          shellWriteExecuted ? preShell ?? null : null,
-          preShellScanStartedAt,
-          scanWindow,
-          turnIdx > 0 ? turnIdx : undefined
-        )
-      })
-      .finally(() => this.writes.endScan(scanWindow))
-      .catch(() => undefined)
-  }
-
-  private async finalizeAndPersistFileChanges(
-    sessionId: string,
-    cwd: string,
-    tfc: AgentTurnFileChanges,
-    keyMap: Map<string, string>,
-    baselineContents: Map<string, Buffer | null | undefined>,
-    baselineCapturedAt: Map<string, number>,
-    preShell: Map<string, WorkspaceFileMeta> | null,
-    preShellScanStartedAt: number | undefined,
-    scanWindow: ScanWindow | undefined,
-    turnIndex?: number
-  ): Promise<void> {
-    const resolvedCwd = resolve(cwd)
-
-    if (preShell && scanWindow && !scanWindow.ambiguous) {
-      const postShell = await scanWorkspaceMetadata(resolvedCwd, { captureContent: false })
-      if (postShell && !scanWindow.ambiguous) {
-        const diff = diffWorkspaceMetadata(preShell, postShell)
-
-        // Derive the pre-turn baseline for a scan-relative path from the
-        // pre-shell scan. Returns revertible content when the scan captured
-        // the file bytes; otherwise marks the baseline unknown (never guesses).
-        const scanBaseline = (
-          relPath: string,
-          absPath: string
-        ): { snapshot: AgentFileSnapshot; content: Buffer | null | undefined; revertible: boolean } => {
-          const preMeta = preShell.get(relPath)
-          if (!preMeta) {
-            return {
-              snapshot: { path: absPath, mtimeMs: null, size: null, sha1: null },
-              content: null,
-              revertible: true
-            }
-          }
-          if (preMeta.content instanceof Buffer) {
-            return {
-              snapshot: {
-                path: absPath,
-                mtimeMs: preMeta.mtimeMs,
-                size: preMeta.size,
-                sha1: createHash('sha1').update(preMeta.content).digest('hex')
-              },
-              content: preMeta.content,
-              revertible: true
-            }
-          }
-          return {
-            snapshot: {
-              path: absPath,
-              mtimeMs: preMeta.mtimeMs,
-              size: preMeta.size,
-              sha1: UNKNOWN_SHELL_BASELINE_SHA1
-            },
-            content: undefined,
-            revertible: false
-          }
-        }
-
-        const handleShellPath = async (
-          relPath: string,
-          kind: 'added' | 'modified' | 'deleted'
-        ): Promise<void> => {
-          const norm = normalizeTrackedFilePath(resolvedCwd, relPath)
-          // 包括删除：另一个会话的直接写入、撤销都不能转为本次 Shell 的变更。
-          if (scanWindow.ambiguous || scanWindow.excluded.has(pathKey(norm.absPath))) return
-          const snap = await this.captureFileSnapshot(norm.absPath)
-          if (scanWindow.ambiguous || scanWindow.excluded.has(pathKey(norm.absPath))) return
-          const post = postShell.get(relPath)
-          if (post ? snap.mtimeMs !== post.mtimeMs || snap.size !== post.size : snap.sha1 !== null) return
-          const existingDisplay = keyMap.get(norm.key)
-          if (existingDisplay) {
-            // Already tracked by an explicit file tool in this turn — refresh target snapshot
-            // in case a subsequent shell command modified or deleted the same file.
-            tfc.target[existingDisplay] = snap
-
-            // Decide whether the captured edit baseline predates the shell scan.
-            // Baselines captured before the scan started are by definition the
-            // pre-turn state. Baselines captured after the scan may have read
-            // content already rewritten by a shell command — trusting them
-            // would silently keep shell modifications across a revert, so
-            // fall back to scan content when available, or block the revert.
-            const capturedAt = baselineCapturedAt.get(existingDisplay)
-            const predatesScan =
-              capturedAt !== undefined &&
-              preShellScanStartedAt !== undefined &&
-              capturedAt < preShellScanStartedAt
-            if (!predatesScan && kind !== 'added') {
-              const fromScan = scanBaseline(relPath, norm.absPath)
-              const filesEntry = tfc.files.find((f) => f.path === existingDisplay)
-              if (fromScan.revertible && fromScan.content !== undefined) {
-                tfc.baseline[existingDisplay] = fromScan.snapshot
-                baselineContents.set(existingDisplay, fromScan.content)
-              } else if (filesEntry) {
-                filesEntry.noBaselineBlob = true
-              }
-            }
-            return
-          }
-
-          keyMap.set(norm.key, norm.displayPath)
-          if (kind === 'added') {
-            tfc.baseline[norm.displayPath] = {
-              path: norm.absPath,
-              mtimeMs: null,
-              size: null,
-              sha1: null
-            }
-            baselineContents.set(norm.displayPath, null)
-            tfc.target[norm.displayPath] = snap
-            // Diff Review 审阅基线：shell 新建文件按创建型审阅捕获（null 基线）。
-            notifyDiffReviewBaselineCapture(resolvedCwd, norm, null, sessionId)
-            tfc.files.push({
-              path: norm.displayPath,
-              name: norm.name,
-              isNew: true,
-              added: 0,
-              deleted: 0
-            })
-          } else if (kind === 'deleted') {
-            const fromScan = scanBaseline(relPath, norm.absPath)
-            tfc.baseline[norm.displayPath] = fromScan.snapshot
-            baselineContents.set(norm.displayPath, fromScan.content)
-            tfc.target[norm.displayPath] = {
-              path: norm.absPath,
-              mtimeMs: null,
-              size: null,
-              sha1: null
-            }
-            tfc.files.push({
-              path: norm.displayPath,
-              name: norm.name,
-              isNew: false,
-              isDeleted: true,
-              ...(fromScan.revertible ? {} : { noBaselineBlob: true }),
-              added: 0,
-              deleted: 0
-            })
-          } else {
-            if (snap.sha1 === null) return
-            const fromScan = scanBaseline(relPath, norm.absPath)
-            tfc.baseline[norm.displayPath] = fromScan.snapshot
-            baselineContents.set(norm.displayPath, fromScan.content)
-            tfc.target[norm.displayPath] = snap
-            // Diff Review 审阅基线：shell 修改的 markdown 旁路捕获 pre-shell 扫描快照。
-            // content 为 undefined（扫描预算熔断）时不创建记录（fail-closed）；
-            // deleted 分支不捕获——文件已删除无审阅载体，记录由 list 惰性消亡清理。
-            notifyDiffReviewBaselineCapture(resolvedCwd, norm, fromScan.content, sessionId)
-            tfc.files.push({
-              path: norm.displayPath,
-              name: norm.name,
-              isNew: false,
-              ...(fromScan.revertible ? {} : { noBaselineBlob: true }),
-              added: 0,
-              deleted: 0
-            })
-          }
-        }
-
-        for (const p of diff.added) await handleShellPath(p, 'added')
-        for (const p of diff.modified) await handleShellPath(p, 'modified')
-        for (const p of diff.deleted) await handleShellPath(p, 'deleted')
-      }
-    }
-
-    this.writes.endScan(scanWindow)
-    const finalFiles: AgentTurnFileChanges['files'] = []
-    const finalBaseline: Record<string, AgentFileSnapshot> = {}
-    const finalTarget: Record<string, AgentFileSnapshot> = {}
-    const targetContents = new Map<string, Buffer | null>()
-
-    for (const entry of tfc.files) {
-      const baseSnap = tfc.baseline[entry.path]
-      if (!baseSnap) continue
-      const abs = resolveTrackedAbsolutePath(resolvedCwd, entry.path)
-      const targetSnap = tfc.target[entry.path] ?? (await this.captureFileSnapshot(abs))
-
-      if (baseSnap.sha1 === targetSnap.sha1) continue
-
-      const isNew = baseSnap.sha1 === null && targetSnap.sha1 !== null
-      const isDeleted = baseSnap.sha1 !== null && targetSnap.sha1 === null
-
-      let afterBuf: Buffer | null = null
-      if (!isDeleted) {
-        try {
-          afterBuf = await readFile(abs)
-        } catch {
-          afterBuf = null
-        }
-      }
-      // 读回内容与锁内快照不一致时，不能把后续写者的字节存为重做内容。
-      if (!isDeleted && (!afterBuf || createHash('sha1').update(afterBuf).digest('hex') !== targetSnap.sha1)) continue
-      targetContents.set(entry.path, afterBuf)
-
-      const beforeBuf = baselineContents.get(entry.path)
-      const counts =
-        beforeBuf !== undefined
-          ? computeLineDiffCounts(beforeBuf, afterBuf)
-          : { added: entry.added, deleted: entry.deleted }
-
-      finalBaseline[entry.path] = baseSnap
-      finalTarget[entry.path] = targetSnap
-      finalFiles.push({
-        path: entry.path,
-        name: entry.name,
-        isNew,
-        ...(isDeleted ? { isDeleted: true } : {}),
-        ...(entry.noBaselineBlob ? { noBaselineBlob: true } : {}),
-        added: counts.added,
-        deleted: counts.deleted
-      })
-    }
-
-    if (finalFiles.length === 0) return
-
-    // 生命周期累计（跨回合去重）：完成通知的 files_changed 计数只反映
-    // "动过哪些文件"，不随安全撤销/反向覆盖增减。
-    const activeForCount = this.activeSessions.get(sessionId)
-    if (activeForCount) {
-      if (!activeForCount.filesChangedPaths) activeForCount.filesChangedPaths = new Set()
-      for (const file of finalFiles) activeForCount.filesChangedPaths.add(file.path)
-    }
-
-    const finalRecord: AgentTurnFileChanges = {
-      turnIndex: turnIndex ?? tfc.turnIndex,
-      files: finalFiles,
-      baseline: finalBaseline,
-      target: finalTarget,
-      status: 'applied'
-    }
-
-    // 跨会话写入时间线：本回合实际产生的全部文件变更按目标快照 sha 记账，
-    // 供其他会话回滚前做"之后被外部修改"的阻断检查。
-    this.recordWorkspaceWrites(
-      sessionId,
-      resolvedCwd,
-      finalFiles.map((file) => ({ path: file.path, sha1: finalTarget[file.path]?.sha1 ?? null }))
-    )
-
-    // 同 turnIndex 合并保护：手动暂停或换模型续跑走 sendCustomMessage（不新增 user 条目），
-    // turnIndex 与暂停前相同。若暂停前与续跑后都改过文件，直接覆写目录会丢失首次暂停前的
-    // .before 撤销基线与前置文件条目。
-    // 注意：rewindToUserMessage 在 withFileOpsLock 内等待 pendingFileChangePersist，
-    // 因此本函数绝不能再嵌套调用 withFileOpsLock（避免锁序反转死锁）；本链路本身由
-    // pendingFileChangePersist 严格串行，且与 isRunning 互斥。
-    const existing =
-      finalRecord.turnIndex !== undefined ? await this.loadFileChanges(sessionId) : null
-    if (existing && existing.turnIndex === finalRecord.turnIndex && existing.files.length > 0) {
-      const existingBlobs = existing.blobs ?? {}
-      const existingBaselineContents = new Map<string, Buffer | null | undefined>()
-      const existingTargetContents = new Map<string, Buffer | null>()
-
-      await Promise.all(
-        existing.files.map(async (ef) => {
-          const baseSnap = existing.baseline[ef.path]
-          const beforeBlobName = existingBlobs[`baseline:${ef.path}`]
-          if (beforeBlobName) {
-            const buf = await this.readBlob(sessionId, beforeBlobName)
-            if (buf !== null) existingBaselineContents.set(ef.path, buf)
-          } else if (baseSnap && baseSnap.sha1 === null) {
-            existingBaselineContents.set(ef.path, null)
-          }
-          const afterBlobName = existingBlobs[`target:${ef.path}`]
-          if (afterBlobName) {
-            const buf = await this.readBlob(sessionId, afterBlobName)
-            existingTargetContents.set(ef.path, buf)
-          } else {
-            existingTargetContents.set(ef.path, null)
-          }
-        })
-      )
-
-      const mergedBaseline: Record<string, AgentFileSnapshot> = { ...existing.baseline }
-      const mergedTarget: Record<string, AgentFileSnapshot> = { ...existing.target }
-      const mergedBaselineContents = new Map<string, Buffer | null | undefined>(existingBaselineContents)
-      const mergedTargetContents = new Map<string, Buffer | null>(existingTargetContents)
-      const mergedFileStatus: Record<string, AgentFileChangeStatus> = {}
-      const mergedFilesMap = new Map<string, AgentTurnFileChanges['files'][number]>()
-
-      for (const ef of existing.files) {
-        mergedFilesMap.set(ef.path, ef)
-        mergedFileStatus[ef.path] = existing.fileStatus?.[ef.path] ?? existing.status
-      }
-
-      for (const nf of finalFiles) {
-        const prevFile = mergedFilesMap.get(nf.path)
-        if (!prevFile || mergedTarget[nf.path]?.sha1 !== finalBaseline[nf.path]?.sha1) {
-          mergedFilesMap.set(nf.path, nf)
-          mergedBaseline[nf.path] = finalBaseline[nf.path]
-          mergedTarget[nf.path] = finalTarget[nf.path]
-          mergedBaselineContents.set(nf.path, baselineContents.get(nf.path))
-          mergedTargetContents.set(nf.path, targetContents.get(nf.path) ?? null)
-          mergedFileStatus[nf.path] = 'applied'
-          continue
-        }
-
-        const earliestBaseSnap = mergedBaseline[nf.path] ?? finalBaseline[nf.path]
-        const latestTargetSnap = finalTarget[nf.path]
-        if (earliestBaseSnap && latestTargetSnap && earliestBaseSnap.sha1 === latestTargetSnap.sha1) {
-          // 续跑把文件改回了首次暂停前的原始状态：净变更归零，从记录中移除。
-          mergedFilesMap.delete(nf.path)
-          delete mergedBaseline[nf.path]
-          delete mergedTarget[nf.path]
-          mergedBaselineContents.delete(nf.path)
-          mergedTargetContents.delete(nf.path)
-          delete mergedFileStatus[nf.path]
-          continue
-        }
-
-        const beforeBuf = mergedBaselineContents.get(nf.path)
-        const afterBuf = targetContents.get(nf.path) ?? null
-        mergedTarget[nf.path] = latestTargetSnap
-        mergedTargetContents.set(nf.path, afterBuf)
-        mergedFileStatus[nf.path] = 'applied'
-
-        const isNew = earliestBaseSnap ? earliestBaseSnap.sha1 === null && latestTargetSnap.sha1 !== null : nf.isNew
-        const isDeleted = earliestBaseSnap ? earliestBaseSnap.sha1 !== null && latestTargetSnap.sha1 === null : Boolean(nf.isDeleted)
-        const counts =
-          beforeBuf !== undefined
-            ? computeLineDiffCounts(beforeBuf, afterBuf)
-            : { added: nf.added, deleted: nf.deleted }
-
-        mergedFilesMap.set(nf.path, {
-          path: nf.path,
-          name: nf.name,
-          isNew,
-          ...(isDeleted ? { isDeleted: true } : {}),
-          ...(prevFile.noBaselineBlob ? { noBaselineBlob: true } : {}),
-          added: counts.added,
-          deleted: counts.deleted
-        })
-      }
-
-      const mergedFiles = Array.from(mergedFilesMap.values())
-      if (mergedFiles.length === 0) {
-        await rm(this.fileChangesDir(sessionId), { recursive: true, force: true }).catch(() => undefined)
-        return
-      }
-
-      const allUndone = mergedFiles.every((f) => mergedFileStatus[f.path] === 'undone')
-      const mergedRecord: AgentTurnFileChanges = {
-        turnIndex: finalRecord.turnIndex,
-        files: mergedFiles,
-        baseline: mergedBaseline,
-        target: mergedTarget,
-        fileStatus: mergedFileStatus,
-        status: allUndone ? 'undone' : 'applied'
-      }
-      await this.persistFileChanges(
-        sessionId,
-        resolvedCwd,
-        mergedRecord,
-        mergedBaselineContents,
-        mergedTargetContents,
-        mergedFileStatus
-      )
-      return
-    }
-
-    await this.persistFileChanges(sessionId, resolvedCwd, finalRecord, baselineContents, targetContents)
-  }
-
-  private async persistFileChanges(
-    sessionId: string,
-    cwd: string,
-    tfc: AgentTurnFileChanges,
-    baselineContents: Map<string, Buffer | null | undefined>,
-    targetContents: Map<string, Buffer | null>,
-    fileStatusOverride?: Record<string, AgentFileChangeStatus>
-  ): Promise<void> {
-    const resolvedCwd = resolve(cwd)
-    const dir = this.fileChangesDir(sessionId)
-    // Only keep the latest turn's blobs — clear stale blobs from earlier turns
-    // so an old `.before` file can never be reused for a newer edit.
-    await rm(dir, { recursive: true, force: true }).catch(() => undefined)
-    await mkdir(dir, { recursive: true })
-
-    const blobName = (path: string, kind: 'before' | 'after'): string =>
-      `${createHash('sha1').update(path).digest('hex').slice(0, 16)}.${kind}`
-
-    const blobs: Record<string, string> = {}
-    await Promise.all(
-      tfc.files.map(async (file) => {
-        const beforeBuf = baselineContents.get(file.path)
-        if (beforeBuf instanceof Buffer) {
-          const name = blobName(file.path, 'before')
-          await writeFile(join(dir, name), beforeBuf)
-          blobs[`baseline:${file.path}`] = name
-        }
-
-        const afterBuf = targetContents.get(file.path)
-        if (afterBuf instanceof Buffer) {
-          const name = blobName(file.path, 'after')
-          await writeFile(join(dir, name), afterBuf)
-          blobs[`target:${file.path}`] = name
-        }
-      })
-    )
-
-    const metaPath = join(dir, 'index.json')
-    const resolvedFileStatus: Record<string, AgentFileChangeStatus> =
-      fileStatusOverride ?? Object.fromEntries(tfc.files.map((f) => [f.path, 'applied' as const]))
-    const meta = {
-      cwd: resolvedCwd,
-      turnIndex: tfc.turnIndex,
-      files: tfc.files,
-      baseline: tfc.baseline,
-      target: tfc.target,
-      fileStatus: resolvedFileStatus,
-      status: tfc.status,
-      blobs,
-      updatedAt: Date.now()
-    }
-    // Same atomic-write requirement as persistFileChangeMeta: readers are
-    // lock-free and must never observe a truncated index.json.
-    await this.atomicWriteFile(metaPath, Buffer.from(JSON.stringify(meta, null, 2), 'utf8'))
-  }
-
-  private async loadFileChanges(sessionId: string): Promise<FileChangeMeta | null> {
-    try {
-      const raw = await readFile(join(this.fileChangesDir(sessionId), 'index.json'), 'utf8')
-      return JSON.parse(raw)
-    } catch {
-      return null
-    }
-  }
-
-  private async readBlob(sessionId: string, name: string): Promise<Buffer | null> {
-    try {
-      return await readFile(join(this.fileChangesDir(sessionId), name))
-    } catch {
-      return null
-    }
-  }
-
-  private async snapshotMatches(snapshot: AgentFileSnapshot, absolutePath: string): Promise<boolean> {
-    const current = await this.captureFileSnapshot(absolutePath)
-    if (snapshot.sha1 === null) return current.sha1 === null
-    if (current.sha1 === null) return false
-    return current.sha1 === snapshot.sha1
-  }
-
-  /**
-   * Crash-atomic file write: the content first lands in a sibling temp file,
-   * then a same-directory rename atomically replaces the target. On Windows,
-   * renaming over an existing file is atomic, so a crash mid-operation can
-   * never leave the user's file half-written — it is either fully old or
-   * fully new.
-   */
-  private async atomicWriteFile(absolutePath: string, content: Buffer): Promise<void> {
-    await mkdir(dirname(absolutePath), { recursive: true })
-    const tmp = `${absolutePath}.multideck-revert-${process.pid}-${Date.now()}.tmp`
-    try {
-      await writeFile(tmp, content)
-      await rename(tmp, absolutePath)
-    } catch (err) {
-      await unlink(tmp).catch(() => undefined)
-      throw err
-    }
-  }
-
-  private async waitForFileChangePersist(sessionId: string): Promise<void> {
-    const pending = this.activeSessions.get(sessionId)?.pendingFileChangePersist
-    if (pending) {
-      await Promise.race([pending, new Promise<void>((r) => setTimeout(r, 3000))])
-    }
-  }
-
-  /**
-   * 串行化会话文件操作，包括 file-changes 读改写以及分支复制和删除附件。
-   * 两个侧栏实例可能共享同一记录，row-level busy 无法跨实例协调；
-   * 无锁时并发 revert 会各自读到旧 meta，后写者静默覆盖前写者。
-   * promise 链保证后者看到前者的写入，更新可组合。
-   */
-  private fileOpsChains = new Map<string, Promise<unknown>>()
-
-  private async withFileOpsLock<T>(sessionId: string, fn: () => Promise<T>): Promise<T> {
-    const prev = this.fileOpsChains.get(sessionId) ?? Promise.resolve()
-    const run = prev.catch(() => undefined).then(fn)
-    const tail = run.then(
-      () => undefined,
-      () => undefined
-    )
-    this.fileOpsChains.set(sessionId, tail)
-    try {
-      return await run
-    } finally {
-      if (this.fileOpsChains.get(sessionId) === tail) {
-        this.fileOpsChains.delete(sessionId)
-      }
-    }
-  }
-
-  public async getFileChanges(sessionId: string): Promise<AgentTurnFileChanges | null> {
-    // Persist happens asynchronously after turn_end/agent_end; wait for the
-    // in-flight write before reading, otherwise the renderer's mount-time query
-    // races ahead of the disk write and the card never shows.
-    await this.waitForFileChangePersist(sessionId)
-    const meta = await this.loadFileChanges(sessionId)
-    if (!meta) return null
-    const { blobs: _blobs, ...rest } = meta
-    return rest
-  }
-
-  public async checkFilesStale(
+  public checkFilesStale(
     sessionId: string,
     paths: string[],
     kind: 'baseline' | 'target'
   ): Promise<Record<string, boolean>> {
-    const meta = await this.loadFileChanges(sessionId)
-    const cwd = meta?.cwd ?? this.activeSessions.get(sessionId)?.cwd ?? ''
-    const snapshots = kind === 'baseline' ? meta?.baseline ?? {} : meta?.target ?? {}
-    const otherSnapshots = kind === 'baseline' ? meta?.target ?? {} : meta?.baseline ?? {}
-    const result: Record<string, boolean> = {}
-    for (const p of paths) {
-      const snap = snapshots[p]
-      if (!snap) {
-        result[p] = false
-        continue
-      }
-      const abs = resolveTrackedAbsolutePath(cwd, p)
-      const matches = await this.snapshotMatches(snap, abs)
-      if (matches) {
-        result[p] = false
-        continue
-      }
-      // A file matching the OTHER snapshot end is not "stale" — it is already
-      // at the state the operation would produce. The revert/reapply core
-      // treats that as a satisfied no-op and converges the per-file status,
-      // so blocking it in the UI would lock the user out of the only
-      // recovery path (e.g. they manually restored the original content in
-      // the editor: not-at-target but exactly-at-baseline).
-      const other = otherSnapshots[p]
-      if (other && (await this.snapshotMatches(other, abs))) {
-        result[p] = false
-        continue
-      }
-      result[p] = true
-    }
-    return result
+    return this.fileTransactions.checkFilesStale(sessionId, paths, kind)
   }
 
-  /**
-   * Per-file revert state falls back to the record-level status for records
-   * written before per-file undo existed.
-   */
-  private fileStatusOf(
-    meta: AgentTurnFileChanges,
-    path: string
-  ): 'applied' | 'undone' {
-    return meta.fileStatus?.[path] ?? meta.status
+  public revertFileChanges(sessionId: string, paths?: string[]): Promise<string | null> {
+    return this.fileTransactions.revertFileChanges(sessionId, paths)
   }
 
-  private recomputeRecordStatus(meta: AgentTurnFileChanges): void {
-    const statuses: Record<string, 'applied' | 'undone'> = {}
-    for (const f of meta.files) {
-      statuses[f.path] = this.fileStatusOf(meta, f.path)
-    }
-    meta.fileStatus = statuses
-    meta.status =
-      meta.files.length > 0 && meta.files.every((f) => statuses[f.path] === 'undone')
-        ? 'undone'
-        : 'applied'
-  }
-
-  private async persistFileChangeMeta(
-    sessionId: string,
-    meta: AgentTurnFileChanges & { blobs?: Record<string, string>; cwd?: string; updatedAt?: number }
-  ): Promise<void> {
-    // Atomic write: readers (checkFilesStale/getFileChanges) do not hold the
-    // file-ops lock, so a plain writeFile could be observed mid-truncation as
-    // corrupt JSON. Temp+rename makes every reader see either the complete
-    // old or the complete new record.
-    await this.atomicWriteFile(
-      join(this.fileChangesDir(sessionId), 'index.json'),
-      Buffer.from(JSON.stringify(meta, null, 2), 'utf8')
-    )
-  }
-
-  /**
-   * 回滚本回合文件修改（全部或指定 paths）。已撤销文件视为幂等 no-op，
-   * 其撤销后内容是用户自己的编辑，绝不能再覆盖。
-   * 必须经 `revertFileChanges` 包装器或已持有 `withFileOpsLock` 时调用。
-   */
-  private async revertFileChangesCore(sessionId: string, paths?: string[]): Promise<string | null> {
-    const active = this.activeSessions.get(sessionId)
-    if (active?.isRunning) {
-      return '任务正在运行，无法安全撤销，请先停止'
-    }
-    await this.waitForFileChangePersist(sessionId)
-    const meta = await this.loadFileChanges(sessionId)
-    if (!meta || meta.files.length === 0) return '没有可撤销的文件修改'
-    let scope = meta.files
-    if (paths && paths.length > 0) {
-      const wanted = new Set(paths)
-      scope = meta.files.filter((f) => wanted.has(f.path))
-      if (scope.length === 0) return '所选文件不在本次修改记录中'
-    }
-    const pendingFiles = scope.filter((f) => this.fileStatusOf(meta, f.path) !== 'undone')
-    if (pendingFiles.length === 0) {
-      // Nothing left to revert in scope. Per-file invocations are silent
-      // no-ops (the desired end state already holds); batch keeps the legacy error.
-      return paths && paths.length > 0 ? null : '本次修改已被撤销'
-    }
-    const rawCwd = meta.cwd ?? active?.cwd ?? ''
-    const cwd = rawCwd ? resolve(rawCwd) : ''
-    if (!cwd) return '无法确定工作目录'
-    const keys = await Promise.all(pendingFiles.map(file => resourceKey(resolveTrackedAbsolutePath(cwd, file.path))))
-    return this.writes.run(sessionId, keys, undefined, () => undefined, async () => {
-      if (active?.isRunning) return '任务正在运行，请先停止'
-      this.writes.exclude(keys)
-      const error = await this.revertLocked(sessionId, cwd, meta, pendingFiles)
-      if (!error) for (const key of keys) active?.fileRevisions?.delete(key)
-      return error
-    })
-  }
-
-  private async revertLocked(
-    sessionId: string, cwd: string, meta: FileChangeMeta, pendingFiles: AgentTurnFileChanges['files']
-  ): Promise<string | null> {
-    // Validate every in-scope file first, then apply. Files may legitimately
-    // already match their baseline (user reverted one manually, or a previous
-    // attempt failed partway) — treating that as satisfied instead of a
-    // conflict keeps retries idempotent and prevents a partial failure from
-    // deadlocking the user out of ever completing the revert.
-    interface PlannedWrite {
-      file: (typeof meta.files)[number]
-      abs: string
-      kind: 'write' | 'delete' | 'noop'
-      content?: Buffer
-      currentSha1?: string | null
-    }
-    const plan: PlannedWrite[] = []
-    const blockers: string[] = []
-    for (const file of pendingFiles) {
-      const target = meta.target[file.path]
-      const abs = resolveTrackedAbsolutePath(cwd, file.path)
-      if (!target) {
-        // A file without its post-turn snapshot cannot be validated against
-        // the "unchanged since the turn" invariant — fail closed.
-        blockers.push(`"${file.name}" 缺少修改后快照`)
-        continue
-      }
-      const current = await this.captureFileSnapshot(abs)
-      const baseline = meta.baseline[file.path]
-      const baselineSha = baseline?.sha1 ?? null
-      if (current.sha1 === target.sha1) {
-        if (baselineSha === null) {
-          plan.push({ file, abs, kind: 'delete', currentSha1: current.sha1 })
-        } else {
-          if (file.noBaselineBlob) {
-            blockers.push(`"${file.name}" 缺少修改前基线快照（命令修改或超大文件）`)
-            continue
-          }
-          const blobName = meta.blobs?.[`baseline:${file.path}`]
-          const content = blobName ? await this.readBlob(sessionId, blobName) : null
-          if (content === null) {
-            blockers.push(`缺少 "${file.name}" 的基线快照`)
-            continue
-          }
-          plan.push({ file, abs, kind: 'write', content, currentSha1: current.sha1 })
-        }
-        continue
-      }
-      if (current.sha1 === baselineSha) {
-        plan.push({ file, abs, kind: 'noop' })
-        continue
-      }
-      blockers.push(`文件 "${file.name}" 在此期间被外部修改`)
-    }
-    if (blockers.length > 0) {
-      return `${blockers[0]}${blockers.length > 1 ? ` 等 ${blockers.length} 处问题` : ''}，无法安全撤销`
-    }
-
-    // 跨会话回滚阻断：内容校验通过但文件在本回合定稿后被另一 Agent 会话写入过
-    // （且外部写入结果与当前文件不一致）时，阻断静态覆盖并给出冲突清单，
-    // 保护并发工作成果不被静默回滚。
-    const conflictTargets = plan
-      .filter((item) => item.kind !== 'noop')
-      .map((item) => ({
-        path: item.file.path,
-        abs: item.abs,
-        currentSha1: item.currentSha1 ?? null
-      }))
-    const foreignConflicts = this.findForeignWriteConflicts(
-      sessionId,
-      cwd,
-      meta.updatedAt ?? 0,
-      conflictTargets
-    )
-    if (foreignConflicts.length > 0) {
-      const preview = foreignConflicts.slice(0, 3).map((p) => `"${p}"`).join('、')
-      return `检测到跨会话冲突：${preview}${foreignConflicts.length > 3 ? ` 等 ${foreignConflicts.length} 个文件` : ''} 在本回合后被另一 Agent 会话修改，已阻断撤销以保护并发成果`
-    }
-
-    // Each write is crash-atomic (temp + rename); failures are collected per
-    // file. Successfully written files are still marked undone so the record
-    // reflects the true per-file state; the retry then only revalidates the
-    // remainder instead of deadlocking on files already reverted.
-    const succeeded = new Set<string>()
-    const failures: string[] = []
-    for (const item of plan) {
-      try {
-        if (item.kind === 'noop') continue
-        if (item.kind === 'delete') {
-          await unlink(item.abs).catch((err: unknown) => {
-            // Already gone counts as satisfied (idempotent retry); anything
-            // else (locks, permissions) is a real failure the user must see.
-            if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err
-          })
-          succeeded.add(item.file.path)
-          continue
-        }
-        await this.atomicWriteFile(item.abs, item.content!)
-        succeeded.add(item.file.path)
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err)
-        failures.push(`"${item.file.name}": ${msg}`)
-      }
-    }
-    meta.fileStatus = meta.fileStatus ?? {}
-    for (const item of plan) {
-      if (item.kind === 'noop' || succeeded.has(item.file.path)) {
-        meta.fileStatus[item.file.path] = 'undone'
-      }
-    }
-    this.recomputeRecordStatus(meta)
-    await this.persistFileChangeMeta(sessionId, meta)
-    // 回滚本身也是工作区写入：计入时间线，供其他会话的回滚阻断参考。
-    this.recordWorkspaceWrites(
-      sessionId,
-      cwd,
-      plan
-        .filter((item) => item.kind !== 'noop' && succeeded.has(item.file.path))
-        .map((item) => ({ path: item.file.path, sha1: meta.baseline[item.file.path]?.sha1 ?? null }))
-    )
-    if (failures.length > 0) {
-      return `部分文件撤销失败（${failures[0]}${failures.length > 1 ? ` 等 ${failures.length} 处` : ''}）。已成功的文件保持撤销状态，修复后可重试`
-    }
-    return null
-  }
-
-  public async revertFileChanges(sessionId: string, paths?: string[]): Promise<string | null> {
-    return this.withFileOpsLock(sessionId, () => this.revertFileChangesCore(sessionId, paths))
-  }
-
-  /**
-   * Reapply previously reverted changes — either all undone files, or only
-   * the files given in `paths`. Files already at target are no-ops so partial
-   * retries stay idempotent.
-   */
-  private async reapplyFileChangesCore(sessionId: string, paths?: string[]): Promise<string | null> {
-    const active = this.activeSessions.get(sessionId)
-    if (active?.isRunning) {
-      return '任务正在运行，无法安全恢复，请先停止'
-    }
-    await this.waitForFileChangePersist(sessionId)
-    const meta = await this.loadFileChanges(sessionId)
-    if (!meta || meta.files.length === 0) return '没有可恢复的文件修改'
-    let scope = meta.files
-    if (paths && paths.length > 0) {
-      const wanted = new Set(paths)
-      scope = meta.files.filter((f) => wanted.has(f.path))
-      if (scope.length === 0) return '所选文件不在本次修改记录中'
-    }
-    const undoneFiles = scope.filter((f) => this.fileStatusOf(meta, f.path) === 'undone')
-    if (undoneFiles.length === 0) {
-      return paths && paths.length > 0 ? null : '本次修改尚未撤销'
-    }
-    const rawCwd = meta.cwd ?? active?.cwd ?? ''
-    const cwd = rawCwd ? resolve(rawCwd) : ''
-    if (!cwd) return '无法确定工作目录'
-    const keys = await Promise.all(undoneFiles.map(file => resourceKey(resolveTrackedAbsolutePath(cwd, file.path))))
-    return this.writes.run(sessionId, keys, undefined, () => undefined, async () => {
-      if (active?.isRunning) return '任务正在运行，请先停止'
-      this.writes.exclude(keys)
-      const error = await this.reapplyLocked(sessionId, cwd, meta, undoneFiles)
-      if (!error) for (const key of keys) active?.fileRevisions?.delete(key)
-      return error
-    })
-  }
-
-  private async reapplyLocked(
-    sessionId: string, cwd: string, meta: FileChangeMeta, undoneFiles: AgentTurnFileChanges['files']
-  ): Promise<string | null> {
-    // Validate first, then apply — same idempotent semantics as revert:
-    // files already at target count as satisfied so partial retries complete.
-    interface PlannedWrite {
-      file: (typeof meta.files)[number]
-      abs: string
-      kind: 'write' | 'delete' | 'noop'
-      content?: Buffer
-    }
-    const plan: PlannedWrite[] = []
-    const blockers: string[] = []
-    for (const file of undoneFiles) {
-      const baseline = meta.baseline[file.path]
-      const abs = resolveTrackedAbsolutePath(cwd, file.path)
-      const current = await this.captureFileSnapshot(abs)
-      const baselineSha = baseline?.sha1 ?? null
-      const target = meta.target[file.path]
-      if (!target) {
-        blockers.push(`"${file.name}" 缺少修改后快照`)
-        continue
-      }
-      if (current.sha1 === baselineSha) {
-        if (target.sha1 === null) {
-          plan.push({ file, abs, kind: 'delete' })
-        } else {
-          const blobName = meta.blobs?.[`target:${file.path}`]
-          const content = blobName ? await this.readBlob(sessionId, blobName) : null
-          if (content === null) {
-            blockers.push(`缺少 "${file.name}" 的目标快照`)
-            continue
-          }
-          plan.push({ file, abs, kind: 'write', content })
-        }
-        continue
-      }
-      const targetSha = target?.sha1 ?? null
-      if (current.sha1 === targetSha) {
-        plan.push({ file, abs, kind: 'noop' })
-        continue
-      }
-      blockers.push(`文件 "${file.name}" 在撤销后被外部修改`)
-    }
-    if (blockers.length > 0) {
-      return `${blockers[0]}${blockers.length > 1 ? ` 等 ${blockers.length} 处问题` : ''}，无法安全恢复`
-    }
-
-    const succeeded = new Set<string>()
-    const failures: string[] = []
-    for (const item of plan) {
-      try {
-        if (item.kind === 'noop') continue
-        if (item.kind === 'delete') {
-          await unlink(item.abs).catch((err: unknown) => {
-            if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err
-          })
-          succeeded.add(item.file.path)
-          continue
-        }
-        await this.atomicWriteFile(item.abs, item.content!)
-        succeeded.add(item.file.path)
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err)
-        failures.push(`"${item.file.name}": ${msg}`)
-      }
-    }
-    meta.fileStatus = meta.fileStatus ?? {}
-    for (const item of plan) {
-      if (item.kind === 'noop' || succeeded.has(item.file.path)) {
-        meta.fileStatus[item.file.path] = 'applied'
-      }
-    }
-    this.recomputeRecordStatus(meta)
-    await this.persistFileChangeMeta(sessionId, meta)
-    // 恢复（reapply）同样计入时间线：静态覆盖写入对其他会话的回滚阻断可见。
-    this.recordWorkspaceWrites(
-      sessionId,
-      cwd,
-      plan
-        .filter((item) => item.kind !== 'noop' && succeeded.has(item.file.path))
-        .map((item) => ({ path: item.file.path, sha1: meta.target[item.file.path]?.sha1 ?? null }))
-    )
-    if (failures.length > 0) {
-      return `部分文件恢复失败（${failures[0]}${failures.length > 1 ? ` 等 ${failures.length} 处` : ''}）。已成功的文件保持恢复状态，修复后可重试`
-    }
-    return null
-  }
-
-  public async reapplyFileChanges(sessionId: string, paths?: string[]): Promise<string | null> {
-    return this.withFileOpsLock(sessionId, () => this.reapplyFileChangesCore(sessionId, paths))
+  public reapplyFileChanges(sessionId: string, paths?: string[]): Promise<string | null> {
+    return this.fileTransactions.reapplyFileChanges(sessionId, paths)
   }
 
   /** 会话 -> 归属面板（owner）映射：未声明 ownerId 的旧路径无记录，读取自动回落全局。 */
@@ -3650,18 +1610,6 @@ export class AgentSessionService {
 
   private getActiveModelObject(sessionId?: string, ownerId?: string): Model<Api> | undefined {
     return this.resolveActiveModelSelection(sessionId, ownerId).model
-  }
-
-  /** 当前启用供应商中真正可用（已配置凭证且未被停用）的模型键集合；与 Picker 的 available 口径一致。 */
-  private getAvailableModelKeys(): Set<string> {
-    const runtime = this.modelRuntime
-    if (!runtime) return new Set()
-    const disabled = this.getDisabledProviderIds()
-    const keys = new Set<string>()
-    for (const model of runtime.getAvailableSnapshot()) {
-      if (!disabled.has(model.provider)) keys.add(`${model.provider}:${model.id}`)
-    }
-    return keys
   }
 
   private readModelPrefPair(prefix: string): ScopedModelPair | null {
@@ -3792,7 +1740,7 @@ export class AgentSessionService {
   private async applyNextMessageModelLocked(sessionId: string, active: ActiveSessionEntry): Promise<void> {
     const target = this.readNextMessageModel(sessionId)
     if (!target) return
-    const hit = this.pickAvailableModel(target.providerId, target.modelId, this.getAvailableModelKeys())
+    const hit = this.catalog.pickAvailableModel(target.providerId, target.modelId, this.catalog.getAvailableModelKeys())
     if (!hit) {
       if (this.readNextMessageThinkingLevel(sessionId)) {
         this.writeConfigPref(
@@ -3826,74 +1774,6 @@ export class AgentSessionService {
     this.writeSessionPref('modelId', sessionId, hit.modelId)
     this.clearNextMessageModel(sessionId, active)
     this.sendRuntimeChanged('model')
-  }
-
-  private modelDisplayName(providerId: string, modelId: string, preferred?: string): string {
-    if (preferred) return preferred
-    try {
-      const model = this.modelRuntime?.getModel(providerId, modelId)
-      if (model?.name) return model.name
-    } catch {
-      // 目录已无该模型时回落 ID，避免展示名解析影响回退本身
-    }
-    return modelId || providerId
-  }
-
-  private pickAvailableModel(
-    providerId: string | undefined,
-    modelId: string | undefined,
-    availableKeys: Set<string>
-  ): ResolvedModelCandidate | null {
-    if (!providerId || !modelId || !availableKeys.has(`${providerId}:${modelId}`)) return null
-    const model = this.modelRuntime?.getModel(providerId, modelId)
-    if (!model) return null
-    return {
-      providerId: model.provider,
-      modelId: model.id,
-      name: model.name || model.id,
-      model
-    }
-  }
-
-  /**
-   * 回退优先级：同供应商最近使用/收藏 → 同供应商目录顺序首选 → 跨供应商最近使用
-   * → 跨供应商收藏 → 第一个可用模型。只要原供应商仍有可用模型，就不直接跳到别家。
-   */
-  private pickFallbackModel(
-    stale: ScopedModelPair | null,
-    availableKeys: Set<string>
-  ): ResolvedModelCandidate | null {
-    if (stale?.providerId) {
-      const recentSameProvider = this.getRecentModels().filter(
-        (model) => model.providerId === stale.providerId
-      )
-      for (const recent of recentSameProvider) {
-        const hit = this.pickAvailableModel(recent.providerId, recent.modelId, availableKeys)
-        if (hit) return hit
-      }
-      const favoriteSameProvider = this.getFavoriteModels().filter(
-        (model) => model.providerId === stale.providerId
-      )
-      for (const favorite of favoriteSameProvider) {
-        const hit = this.pickAvailableModel(favorite.providerId, favorite.modelId, availableKeys)
-        if (hit) return hit
-      }
-      for (const model of this.modelRuntime?.getAvailableSnapshot() ?? []) {
-        if (model.provider !== stale.providerId) continue
-        const hit = this.pickAvailableModel(model.provider, model.id, availableKeys)
-        if (hit) return hit
-      }
-    }
-    for (const recent of this.getRecentModels()) {
-      const hit = this.pickAvailableModel(recent.providerId, recent.modelId, availableKeys)
-      if (hit) return hit
-    }
-    for (const favorite of this.getFavoriteModels()) {
-      const hit = this.pickAvailableModel(favorite.providerId, favorite.modelId, availableKeys)
-      if (hit) return hit
-    }
-    const first = this.firstEnabledModel()
-    return first ? this.pickAvailableModel(first.providerId, first.modelId, availableKeys) : null
   }
 
   private findActiveSessionId(session: AgentSession): string | undefined {
@@ -3960,7 +1840,7 @@ export class AgentSessionService {
     const session = this.resolveSession(sessionId)
     const effectiveSessionId = sessionId ?? (session ? this.findActiveSessionId(session) : undefined)
     const resolvedOwner = ownerId ?? (effectiveSessionId ? this.ownerOfSession(effectiveSessionId) : undefined)
-    const availableKeys = this.getAvailableModelKeys()
+    const availableKeys = this.catalog.getAvailableModelKeys()
     const prefs = this.readModelPrefLayers(effectiveSessionId, resolvedOwner)
 
     const toActiveModel = (hit: ResolvedModelCandidate): ResolvedActiveModel => ({
@@ -3978,7 +1858,7 @@ export class AgentSessionService {
         this.queueModelFallbackNotice(effectiveSessionId, resolvedOwner, {
           fromProviderId: stale.providerId,
           fromModelId: stale.modelId,
-          fromModelName: this.modelDisplayName(stale.providerId, stale.modelId, staleName),
+          fromModelName: this.catalog.modelDisplayName(stale.providerId, stale.modelId, staleName),
           toProviderId: hit.providerId,
           toModelId: hit.modelId,
           toModelName: hit.name
@@ -3991,13 +1871,13 @@ export class AgentSessionService {
     const activeModel = session?.model as (Model<Api> & { name?: string }) | undefined
     if (activeModel?.provider && activeModel.id) {
       const activePair: ScopedModelPair = { providerId: activeModel.provider, modelId: activeModel.id }
-      const activeAvailable = this.pickAvailableModel(activePair.providerId, activePair.modelId, availableKeys)
+      const activeAvailable = this.catalog.pickAvailableModel(activePair.providerId, activePair.modelId, availableKeys)
       if (activeAvailable) {
         const sessionPref = prefs.session
         if (
           persistFallback &&
           effectiveSessionId &&
-          (!sessionPref || !this.pickAvailableModel(sessionPref.providerId, sessionPref.modelId, availableKeys))
+          (!sessionPref || !this.catalog.pickAvailableModel(sessionPref.providerId, sessionPref.modelId, availableKeys))
         ) {
           this.writeModelPref('session', activePair, effectiveSessionId, resolvedOwner)
         }
@@ -4006,14 +1886,14 @@ export class AgentSessionService {
 
       // 上一次解析可能已经把目标写进会话偏好，但尚未异步应用到活动会话对象。
       // 此时直接沿用该有效目标，避免同一次回退在后续读取中被重复提示。
-      const resolvedSessionTarget = this.pickAvailableModel(
+      const resolvedSessionTarget = this.catalog.pickAvailableModel(
         prefs.session?.providerId,
         prefs.session?.modelId,
         availableKeys
       )
       if (resolvedSessionTarget) return toActiveModel(resolvedSessionTarget)
 
-      const fallbackHit = this.pickFallbackModel(activePair, availableKeys)
+      const fallbackHit = this.catalog.pickFallbackModel(activePair, availableKeys)
       if (!fallbackHit) return empty
       if (!persistFallback) return toActiveModel(fallbackHit)
       const target: ScopedModelPair = { providerId: fallbackHit.providerId, modelId: fallbackHit.modelId }
@@ -4040,17 +1920,17 @@ export class AgentSessionService {
     )
     const authoritative = storedLayers[0]
     if (!authoritative) {
-      const first = this.pickFallbackModel(null, availableKeys)
+      const first = this.catalog.pickFallbackModel(null, availableKeys)
       return first ? toActiveModel(first) : empty
     }
-    const authoritativeAvailable = this.pickAvailableModel(
+    const authoritativeAvailable = this.catalog.pickAvailableModel(
       authoritative.pair.providerId,
       authoritative.pair.modelId,
       availableKeys
     )
     if (authoritativeAvailable) return toActiveModel(authoritativeAvailable)
 
-    const fallbackHit = this.pickFallbackModel(authoritative.pair, availableKeys)
+    const fallbackHit = this.catalog.pickFallbackModel(authoritative.pair, availableKeys)
     if (!fallbackHit) return empty
     if (!persistFallback) return toActiveModel(fallbackHit)
     const target: ScopedModelPair = { providerId: fallbackHit.providerId, modelId: fallbackHit.modelId }
@@ -4214,7 +2094,7 @@ export class AgentSessionService {
           (SHELL_TOOLS.has(toolName) && !check.readOnlyCommand)) {
         const tool = context.context.tools?.find(item => item.name === context.toolCall.name)
         if (!tool) return { block: true, reason: '找不到待执行工具' }
-        const plan = await this.prepareWrite(cwd, toolName, args, shellWrites)
+        const plan = await this.fileTransactions.tracker.prepareWrite(cwd, toolName, args, shellWrites)
         prepared.set(context.toolCall.id, plan)
         if (!wrapped.has(tool)) {
           const execute = tool.execute.bind(tool)
@@ -4226,7 +2106,8 @@ export class AgentSessionService {
               throw new Error('缺少写入上下文，请重试')
             }
             prepared.delete(id)
-            return this.executeTrackedTool(sessionId, active, id, toolName, pending, abort, run)
+            return this.fileTransactions.tracker.executeTrackedTool(sessionId, active, toolName, pending, abort, run,
+              waiting => this.reportWaiting(sessionId, active, id, toolName, waiting))
           }
           wrapped.add(tool)
         }
@@ -4250,7 +2131,7 @@ export class AgentSessionService {
           }
         } else if (event.type === 'message_update') {
           if (active.agentPhase === 'llm') {
-            active.latestPartialText = this.extractTextParts(
+            active.latestPartialText = extractTextParts(
               (event.message as { content?: unknown } | undefined)?.content
             )
           }
@@ -4270,8 +2151,8 @@ export class AgentSessionService {
           // Flush any leftover accumulator from a previous abnormal run, then start fresh
           // for this user prompt run. Individual LLM tool loops (`turn_start`/`turn_end`)
           // accumulate into this same record instead of overwriting it.
-          this.scheduleFinalizeTurnFileChanges(sessionId, active)
-          this.resetTurnFileChangeState(active)
+          this.fileTransactions.tracker.scheduleFinalizeTurnFileChanges(sessionId, active)
+          this.fileTransactions.tracker.resetTurnFileChangeState(active)
           active.runLastErrorMessage = undefined
         } else if (event.type === 'agent_end' || event.type === 'agent_settled') {
           const willRetry =
@@ -4279,13 +2160,13 @@ export class AgentSessionService {
           if (!willRetry) {
             active.isRunning = false
             prepared.clear()
-            this.writes.cancelSession(sessionId)
+            this.fileTransactions.cancelSession(sessionId)
             this.computerUseIndicator.end(sessionId)
             getBrowserUseService()?.endControlSession(sessionId)
-            this.scheduleFinalizeTurnFileChanges(sessionId, active)
+            this.fileTransactions.tracker.scheduleFinalizeTurnFileChanges(sessionId, active)
           }
           if (event.type === 'agent_end' && active.providerId) {
-            this.quotaService.invalidate(active.providerId)
+            this.providers.invalidateQuota(active.providerId)
             void this.refreshProviderQuota(active.providerId, false).catch(() => undefined)
           }
           if (event.type === 'agent_settled') {
@@ -4323,7 +2204,7 @@ export class AgentSessionService {
         if (event.type === 'message_end' && event.message.role === 'user') {
           let resolvedUserText: string | undefined
           if (active.pendingRawUserInputs && active.pendingRawUserInputs.length > 0) {
-            const msgText = this.extractRawUserText(event.message.content)
+            const msgText = extractRawUserText(event.message.content)
             const idx = active.pendingRawUserInputs.findIndex((item) => item.matchesExpanded(msgText))
             if (idx >= 0) {
               const [matched] = active.pendingRawUserInputs.splice(idx, 1)
@@ -4344,7 +2225,7 @@ export class AgentSessionService {
                 if (!leafId) return
                 const leafEntry = deferredActive.session.sessionManager.getEntry(leafId)
                 if (!leafEntry || leafEntry.type !== 'message' || leafEntry.message.role !== 'user') return
-                const leafText = this.extractRawUserText(leafEntry.message.content)
+                const leafText = extractRawUserText(leafEntry.message.content)
                 if (leafText !== deferredText) return
                 deferredActive.rawUserInputByEntryId ??= new Map()
                 deferredActive.rawUserInputByEntryId.set(leafId, deferredRaw)
@@ -4360,7 +2241,7 @@ export class AgentSessionService {
             }
           }
           if (!active.title) {
-            const text = resolvedUserText ?? this.extractUserText(event.message.content)
+            const text = resolvedUserText ?? extractUserText(event.message.content)
             if (text) {
               active.title = text
               // 截断标题先行落位（失败兜底），随后异步尝试 AI 命名覆盖。
@@ -4371,13 +2252,13 @@ export class AgentSessionService {
           // Keep turnCounter aligned with live user messages. If a steering/follow-up
           // user message arrives mid-run after files were already mutated, finalize the
           // previous user turn first so each user prompt owns its own change set.
-          const userCount = this.getLiveUserTurnCount(active)
+          const userCount = this.fileTransactions.tracker.getLiveUserTurnCount(active)
           const hasWork =
             Boolean(active.turnFileChanges && active.turnFileChanges.files.length > 0) ||
             Boolean(active.shellWriteExecuted)
           if (hasWork && active.turnCounter && userCount > active.turnCounter) {
-            this.scheduleFinalizeTurnFileChanges(sessionId, active)
-            this.resetTurnFileChangeState(active, userCount)
+            this.fileTransactions.tracker.scheduleFinalizeTurnFileChanges(sessionId, active)
+            this.fileTransactions.tracker.resetTurnFileChangeState(active, userCount)
           } else if (userCount > 0) {
             active.turnCounter = userCount
           }
@@ -4387,7 +2268,7 @@ export class AgentSessionService {
           // Do NOT reset `turnFileChanges` on `turn_start`: a single user prompt often
           // spans many LLM tool-call turns (`turn_start` → `turn_end`), and all edits
           // across those sub-turns belong to the same user-visible reply.
-          this.ensureTurnFileChangeState(active)
+          this.fileTransactions.tracker.ensureTurnFileChangeState(active)
         } else if (event.type === 'tool_execution_end') {
           prepared.delete(event.toolCallId)
         }
@@ -4406,7 +2287,7 @@ export class AgentSessionService {
       }
 
       if (worker) {
-        this.forwardEvent(sessionId, event, {
+        this.events.forward(sessionId, event, {
           emitSessionId: worker.parentSessionId,
           attribution: {
             workerId: worker.workerId,
@@ -4415,7 +2296,7 @@ export class AgentSessionService {
           }
         })
       } else {
-        this.forwardEvent(sessionId, event)
+        this.events.forward(sessionId, event)
       }
     })
 
@@ -4430,7 +2311,7 @@ export class AgentSessionService {
       createdAt: Date.now(),
       updatedAt: Date.now(),
       unsubscribe,
-      rawUserInputByEntryId: this.loadRawUserInputsFromSession(session.sessionManager)
+      rawUserInputByEntryId: loadRawUserInputsFromSession(session.sessionManager)
     }
     if (worker) {
       entry.workerOwned = { workerId: worker.workerId }
@@ -4492,9 +2373,9 @@ export class AgentSessionService {
       if (entry.workerOwned) continue
       const busy = this.isSessionBusyEntry(entry, id)
       if (busy) continue
-      this.clearPendingMessageUpdate(id)
-      this.writes.endScan(entry.scanWindow)
-      this.writes.cancelSession(id)
+      this.events.clearPendingMessageUpdate(id)
+      this.fileTransactions.endScan(entry.scanWindow)
+      this.fileTransactions.cancelSession(id)
       try {
         entry.unsubscribe()
       } catch {
@@ -4611,7 +2492,7 @@ export class AgentSessionService {
       }
       return {
         sessionId,
-        messages: this.sanitizeMessagesForDisplay(existing),
+        messages: sanitizeMessagesForDisplay(existing),
         permissionMode: existing.permissionMode,
         model: activeModel.modelId,
         provider: activeModel.providerId,
@@ -4625,11 +2506,11 @@ export class AgentSessionService {
         pendingApprovals: this.permissionEngine.getPendingApprovals(sessionId),
         forkOrigin,
         queuedSteering: liveSteering.map((t, i) => ({
-          text: this.resolveQueuedText(existing, t, false),
+          text: resolveQueuedText(existing, t, false),
           images: existing.queuedShadowSteer?.[i]?.images
         })),
         queuedFollowUp: liveFollowUp.map((t, i) => ({
-          text: this.resolveQueuedText(existing, t, false),
+          text: resolveQueuedText(existing, t, false),
           images: existing.queuedShadowFollowUp?.[i]?.images
         }))
       }
@@ -4700,7 +2581,7 @@ export class AgentSessionService {
 
     return {
       sessionId,
-      messages: this.sanitizeMessagesForDisplay(entry),
+      messages: sanitizeMessagesForDisplay(entry),
       permissionMode: entry.permissionMode,
       model: entry.modelId,
       provider: entry.providerId,
@@ -5015,7 +2896,7 @@ export class AgentSessionService {
       console.error(`[AgentSessionService] Error during prompt for session ${sessionId}:`, err)
       const errorText = err instanceof Error ? err.message : String(err)
       this.maybeNotifyRunFailed(sessionId, errorText)
-      this.forwardEvent(sessionId, {
+      this.events.forward(sessionId, {
         type: 'agent_end',
         messages: active!.session.agent.state.messages,
         willRetry: false,
@@ -5219,7 +3100,7 @@ export class AgentSessionService {
       )
       submission.catch((err: Error) => {
         console.error(`[AgentSessionService] continueSession failed for session ${sessionId}:`, err)
-        this.forwardEvent(sessionId, {
+        this.events.forward(sessionId, {
           type: 'agent_end',
           messages: active.session.agent.state.messages,
           willRetry: false,
@@ -5378,7 +3259,7 @@ export class AgentSessionService {
         const idx = entry.pendingRawUserInputs?.indexOf(pendingEntry) ?? -1
         if (idx >= 0) entry.pendingRawUserInputs?.splice(idx, 1)
         console.error(`[AgentSessionService] interrupt-steer reprompt failed for session ${sessionId}:`, err)
-        this.forwardEvent(sessionId, {
+        this.events.forward(sessionId, {
           type: 'agent_end',
           messages: entry.session.agent.state.messages,
           willRetry: false,
@@ -5429,9 +3310,9 @@ export class AgentSessionService {
           }
         }
         if (failed.length > 0) {
-          this.forwardEvent(sessionId, {
+          this.events.forward(sessionId, {
             type: 'queue_cleared',
-            texts: failed.map((f) => this.resolveQueuedText(entry, f.text, false)),
+            texts: failed.map((f) => resolveQueuedText(entry, f.text, false)),
             images: failed.map((f) => f.images)
           })
         }
@@ -5479,7 +3360,7 @@ export class AgentSessionService {
       }
 
       const cancelledRaw = sourceArr[index]
-      const cancelledText = this.resolveQueuedText(active, cancelledRaw, true)
+      const cancelledText = resolveQueuedText(active, cancelledRaw, true)
       const cancelledImages = (kind === 'steer' ? shadowSteer[index] : shadowFollowUp[index])?.images
 
       // 影子队列按位同步丢弃；clearQueue 后影子整体清空，按新队列重建。
@@ -5522,7 +3403,7 @@ export class AgentSessionService {
     } finally {
       active.suppressQueueUpdates = false
       if (this.activeSessions.get(sessionId) === active) {
-        this.forwardEvent(sessionId, {
+        this.events.forward(sessionId, {
           type: 'queue_update',
           steering: [...active.session.getSteeringMessages()],
           followUp: [...active.session.getFollowUpMessages()],
@@ -5583,9 +3464,9 @@ export class AgentSessionService {
         }
       }
       // 只移除等待项，执行中的资源由 execute 的 finally 在实际停写后释放。
-      this.writes.cancelSession(sessionId)
+      this.fileTransactions.cancelSession(sessionId)
       await active.session.abort()
-      this.scheduleFinalizeTurnFileChanges(sessionId, active)
+      this.fileTransactions.tracker.scheduleFinalizeTurnFileChanges(sessionId, active)
 
       // Recover queued (not yet delivered) steering/follow-up texts back to
       // the composer AFTER abort succeeded, so a failed abort doesn't lose them.
@@ -5600,13 +3481,13 @@ export class AgentSessionService {
         active.queuedShadowFollowUp = []
         const texts = [...queued.followUp, ...queued.steering]
           .filter(Boolean)
-          .map((t) => this.resolveQueuedText(active, t, true))
+          .map((t) => resolveQueuedText(active, t, true))
         const images: Array<Array<{ data: string; mimeType: string }> | undefined> = [
           ...queued.followUp.map((_, i) => shadowFollowUp[i]?.images),
           ...queued.steering.map((_, i) => shadowSteer[i]?.images)
         ]
         if (texts.length > 0) {
-          this.forwardEvent(sessionId, {
+          this.events.forward(sessionId, {
             type: 'queue_cleared',
             texts,
             images
@@ -5677,9 +3558,9 @@ export class AgentSessionService {
 
     // 记录读取、可选回滚和最终判定都在 file-ops 锁内完成：既等待刚结束
     // 回合的异步落账，也避免与用户触发的 row-level revert 交叉。
-    const recordMatchesAbandonedTurn = await this.withFileOpsLock(sessionId, async () => {
-      await this.waitForFileChangePersist(sessionId)
-      const record = await this.loadFileChanges(sessionId)
+    const recordMatchesAbandonedTurn = await this.fileTransactions.withFileOpsLock(sessionId, async () => {
+      await this.fileTransactions.snapshots.waitForFileChangePersist(sessionId)
+      const record = await this.fileTransactions.snapshots.loadFileChanges(sessionId)
       const matches =
         record !== null &&
         record.files.length > 0 &&
@@ -5690,7 +3571,7 @@ export class AgentSessionService {
       }
       // 已撤销文件是满足态 no-op：撤销后写入属于用户编辑，不能再覆盖；
       // 整轮都已撤销时无需校验，目标状态已经成立。
-      const revertError = await this.revertFileChangesCore(sessionId)
+      const revertError = await this.fileTransactions.revertFileChangesCore(sessionId)
       if (revertError && revertError !== '本次修改已被撤销') {
         throw new Error(`文件回滚失败，已取消撤回：${revertError}`)
       }
@@ -5724,9 +3605,7 @@ export class AgentSessionService {
       // 旧回合已离开可见时间线，新回合会复用 turn index，因此无论是否回滚
       // 文件都要 retire 记录。通过 file-ops 链删除目录，保证在排队的
       // row-level revert 之后执行，避免并发 meta 写入命中 ENOENT。
-      await this.withFileOpsLock(sessionId, async () => {
-        await rm(this.fileChangesDir(sessionId), { recursive: true, force: true }).catch(() => undefined)
-      })
+      await this.fileTransactions.retireRecord(sessionId)
     }
 
     if (abandonedTurnIndex === 1) {
@@ -5736,7 +3615,7 @@ export class AgentSessionService {
       active.titleGenerationAttempted = false
     }
 
-    const editorText = this.resolveOriginalUserText(
+    const editorText = resolveOriginalUserText(
       active,
       targetId,
       (targetEntry as { message: { content: unknown } }).message.content,
@@ -5744,7 +3623,7 @@ export class AgentSessionService {
     )
     // 图片附件随消息内容块完整保留在 transcript 中，撤回时与文本一并交还，
     // 与 cancelQueuedMessage 的恢复语义保持一致。
-    const images = this.extractImageParts(
+    const images = extractImageParts(
       (targetEntry as { message: { content: unknown } }).message.content
     )
     return { editorText, images: images.length > 0 ? images : undefined }
@@ -5769,7 +3648,7 @@ export class AgentSessionService {
     const { SessionManager, createAgentSession } = await this.getPi()
     const cwd = active.cwd
 
-    const { forkedManager, targetLeafId } = await this.withFileOpsLock(sessionId, async () => {
+    const { forkedManager, targetLeafId } = await this.fileTransactions.withFileOpsLock(sessionId, async () => {
       const liveManager = active.session.sessionManager
       const sourceFile = liveManager.getSessionFile()
       const forkImagePaths = new Map<string, string>()
@@ -5869,17 +3748,7 @@ export class AgentSessionService {
 
     // Carry over the parent's file-change record so the fork can undo/redo
     // work that happened before the fork point.
-    try {
-      const parentDir = this.fileChangesDir(sessionId)
-      const childDir = this.fileChangesDir(newSessionId)
-      if (existsSync(parentDir)) {
-        await mkdir(childDir, { recursive: true })
-        const { cp } = await import('fs/promises')
-        await cp(parentDir, childDir, { recursive: true })
-      }
-    } catch {
-      // Best-effort; fork still succeeds without file-change history.
-    }
+    await this.fileTransactions.copyRecord(sessionId, newSessionId)
 
     // Keep the forked session title clean (do not append a "分支" suffix that
     // gets clipped by narrow headers/48-char truncation); lineage is tracked via
@@ -5923,7 +3792,7 @@ export class AgentSessionService {
     for (const entry of branch) {
       if (entry.type === 'message' && entry.message.role === 'user') {
         const text =
-          active.rawUserInputByEntryId?.get(entry.id) ?? this.extractUserText(entry.message.content)
+          active.rawUserInputByEntryId?.get(entry.id) ?? extractUserText(entry.message.content)
         if (text) result.push({ entryId: entry.id, text })
       }
     }
@@ -5931,8 +3800,8 @@ export class AgentSessionService {
   }
 
   public async deleteSession(sessionId: string): Promise<void> {
-    this.clearPendingMessageUpdate(sessionId)
-    this.writes.cancelSession(sessionId)
+    this.events.clearPendingMessageUpdate(sessionId)
+    this.fileTransactions.cancelSession(sessionId)
     this.pinnedSessions.delete(sessionId)
     this.sessionOwners.delete(sessionId)
     // 会话删除后未读标记失去意义，一并清除（幂等：不在集合时不发广播）。
@@ -5957,7 +3826,7 @@ export class AgentSessionService {
       } catch {
         // intentionally ignored
       }
-      this.writes.endScan(active.scanWindow)
+      this.fileTransactions.endScan(active.scanWindow)
       active.unsubscribe()
       // dispose 不会关闭 MCP transport。
       void closeMcpTransports(sessionId)
@@ -5971,7 +3840,7 @@ export class AgentSessionService {
       getBrowserUseService()?.endControlSession(sessionId)
     }
 
-    const sessionFile = await this.withFileOpsLock(sessionId, async () => {
+    const sessionFile = await this.fileTransactions.withFileOpsLock(sessionId, async () => {
       const file = await this.findSessionFile(sessionId)
       if (file) {
         this.historyService.invalidateSessionCache({ filePath: file })
@@ -6103,16 +3972,16 @@ export class AgentSessionService {
       providerId ||
       this.readScoped<string>('providerId', sessionId, effectiveOwner) ||
       (this.store.get('agent_active_provider') as string) ||
-      this.firstEnabledModel()?.providerId ||
+      this.catalog.firstEnabledModel()?.providerId ||
       ''
-    if (this.isProviderDisabled(prov)) {
+    if (this.catalog.isProviderDisabled(prov)) {
       throw new Error(`供应商 ${prov} 已停用`)
     }
     const modelObj = runtime.getModel(prov, modelId)
     if (!modelObj) {
       throw new Error(`找不到模型 ${prov}:${modelId}`)
     }
-    if (!this.getAvailableModelKeys().has(`${prov}:${modelId}`)) {
+    if (!this.catalog.getAvailableModelKeys().has(`${prov}:${modelId}`)) {
       throw new Error(`模型 ${modelObj.name || modelId} 当前不可用，请检查该供应商的登录状态或刷新模型目录`)
     }
 
@@ -6131,7 +4000,7 @@ export class AgentSessionService {
         this.clearNextMessageModel(sessionId, active)
         this.writeConfigPref('providerId', prov, sessionId, effectiveOwner)
         this.writeConfigPref('modelId', modelId, sessionId, effectiveOwner)
-        this.pushRecentModel(prov, modelId)
+        this.catalog.pushRecentModel(prov, modelId)
         this.sendRuntimeChanged('model')
         return { appliedTiming: 'immediate' }
       }
@@ -6144,7 +4013,7 @@ export class AgentSessionService {
         this.writeNextMessageModel(sessionId, active, { providerId: prov, modelId })
         this.writeConfigPref('providerId', prov, sessionId, effectiveOwner)
         this.writeConfigPref('modelId', modelId, sessionId, effectiveOwner)
-        this.pushRecentModel(prov, modelId)
+        this.catalog.pushRecentModel(prov, modelId)
         this.sendRuntimeChanged('model')
         return { appliedTiming: 'next_message' }
       }
@@ -6156,19 +4025,19 @@ export class AgentSessionService {
       this.clearNextMessageModel(sessionId, active)
       this.writeConfigPref('providerId', prov, sessionId, effectiveOwner)
       this.writeConfigPref('modelId', modelId, sessionId, effectiveOwner)
-      this.pushRecentModel(prov, modelId)
+      this.catalog.pushRecentModel(prov, modelId)
     } else {
       if (sessionId) this.clearNextMessageModel(sessionId)
       this.writeConfigPref('providerId', prov, sessionId, effectiveOwner)
       this.writeConfigPref('modelId', modelId, sessionId, effectiveOwner)
-      this.pushRecentModel(prov, modelId)
+      this.catalog.pushRecentModel(prov, modelId)
     }
     this.sendRuntimeChanged('model')
     return { appliedTiming: 'immediate' }
   }
 
   public getRuntimeSnapshot(sessionId?: string, ownerId?: string): AgentRuntimeSnapshot {
-    const providers = this.buildProviders()
+    const providers = this.catalog.buildProviders()
     const status = this.getSessionStatus(sessionId, ownerId)
     const active = status?.active ?? this.getActiveModelInfo(sessionId, ownerId)
     return {
@@ -6176,26 +4045,9 @@ export class AgentSessionService {
       active,
       modelFallback: status?.modelFallback ?? null,
       favorites: this.getFavoriteModels(),
-      recent: this.getRecentModels(),
+      recent: this.catalog.getRecentModels(),
       context: status?.context ?? null,
       stats: status?.stats ?? null
-    }
-  }
-
-  /**
-   * 目录刷新专用的被动快照：只投影供应商目录与偏好，不解析活动模型。
-   * 自动刷新可能被窗口聚焦、选择器打开高频触发，不能借这些读取顺带
-   * 改写模型偏好或入队“模型失效回退”提示。
-   */
-  private getCatalogSnapshot(): AgentRuntimeSnapshot {
-    return {
-      providers: this.buildProviders(),
-      active: EMPTY_ACTIVE_MODEL,
-      modelFallback: null,
-      favorites: this.getFavoriteModels(),
-      recent: this.getRecentModels(),
-      context: null,
-      stats: null
     }
   }
 
@@ -6515,7 +4367,7 @@ export class AgentSessionService {
     configured: AgentThinkingLevel | null,
     preferred: AgentThinkingLevel
   ): AgentThinkingLevel {
-    const levels = this.levelsForModel(model)
+    const levels = this.catalog.levelsForModel(model)
     if (configured && levels.includes(configured)) return configured
     if (levels.includes(preferred)) return preferred
     if (levels.includes('off')) return 'off'
@@ -6575,11 +4427,11 @@ export class AgentSessionService {
     const active = this.activeSessions.get(sessionId)
     const pendingTarget = active ? this.readNextMessageModel(sessionId) : null
     const pendingTargetHit = pendingTarget
-      ? this.pickAvailableModel(pendingTarget.providerId, pendingTarget.modelId, this.getAvailableModelKeys())
+      ? this.catalog.pickAvailableModel(pendingTarget.providerId, pendingTarget.modelId, this.catalog.getAvailableModelKeys())
       : null
     if (active && pendingTargetHit) {
       // 待生效模型已接管下一次请求的配置，思考强度也只能随它保存，不能改写旧 session。
-      const normalized = this.clampThinkingLevelForModel(level, this.levelsForModel(pendingTargetHit.model))
+      const normalized = this.clampThinkingLevelForModel(level, this.catalog.levelsForModel(pendingTargetHit.model))
       this.writeNextMessageThinkingLevel(sessionId, active, normalized)
       this.writeConfigPref('thinkingLevel', normalized, sessionId, effectiveOwner)
       return this.getActiveModelInfo(sessionId, effectiveOwner)
@@ -6598,223 +4450,41 @@ export class AgentSessionService {
   }
 
   public startProviderLogin(providerId: string, type: AgentAuthType): AgentAuthOperation {
-    const operation = this.authController.start(providerId, type)
-    this.sendRuntimeChanged('login')
-    return operation
+    return this.providers.startProviderLogin(providerId, type)
   }
 
   public respondProviderAuth(operationId: string, value: string): AgentAuthOperation {
-    const operation = this.authController.respond(operationId, value)
-    this.sendRuntimeChanged('login')
-    return operation
+    return this.providers.respondProviderAuth(operationId, value)
   }
 
   public cancelProviderAuth(operationId: string): AgentAuthOperation {
-    return this.authController.cancel(operationId)
+    return this.providers.cancelProviderAuth(operationId)
   }
 
   public listAuthOperations(): AgentAuthOperation[] {
-    return this.authController.list()
+    return this.providers.listAuthOperations()
   }
 
-  public async logoutProvider(providerId: string): Promise<AgentRuntimeSnapshot> {
-    const runtime = this.modelRuntime
-    if (!runtime) throw new Error('Agent 运行时尚未初始化')
-    await runtime.logout(providerId)
-    // WorkBuddy 的身份头随凭据注入：登出后重注册去掉 X-User-Id/X-Domain/企业头
-    const wbSite = workBuddySite(providerId)
-    if (wbSite) {
-      const models =
-        (runtime.getRegisteredProviderConfig(providerId)?.models as ProviderModelConfig[] | undefined) ?? []
-      await this.registerWorkBuddyProvider(wbSite, models)
-    }
-    await runtime.refresh({ allowNetwork: false, providers: [providerId] })
-    this.connectivityService.clearResults(providerId)
-    this.sendRuntimeChanged('logout')
-    return this.getRuntimeSnapshot()
+  public logoutProvider(providerId: string): Promise<AgentRuntimeSnapshot> {
+    return this.providers.logoutProvider(providerId)
   }
 
-  public async refreshProviderModels(
+  public refreshProviderModels(
     providerId: string,
     options: { mode?: 'force' | 'stale'; syncRemoteCatalog?: boolean } = {}
   ): Promise<AgentRuntimeSnapshot> {
-    const runtime = this.modelRuntime
-    if (!runtime) throw new Error('Agent 运行时尚未初始化')
-    let state = this.getProviderCatalogRefreshState(providerId)
-    if (state.inFlight) {
-      if (options.mode === 'stale') return state.inFlight
-      // 强制刷新不能被后台刷新降级：等在途请求收敛后重新读取状态再完整执行一次。
-      await state.inFlight.catch(() => undefined)
-      state = this.getProviderCatalogRefreshState(providerId)
-      if (state.inFlight) return state.inFlight
-    }
-
-    if (options.mode === 'stale') {
-      // 自动刷新只覆盖网关目录（Magpie 与自定义网关）：它们是纯 /v1/models 拉取，
-      // 不触发凭据续期。内置供应商与 WorkBuddy 的目录刷新会续期 OAuth 并同步远端
-      // 元数据，只在用户明确刷新时执行。
-      if (!this.isGatewayCatalogProvider(providerId)) return this.getCatalogSnapshot()
-      const now = Date.now()
-      if (state.nextRetryAt > now) return this.getCatalogSnapshot()
-      if (
-        state.lastSuccessAt > 0 &&
-        now - state.lastSuccessAt < this.providerCatalogMaxAgeMs(providerId)
-      ) {
-        return this.getCatalogSnapshot()
-      }
-    }
-
-    const task = this.performProviderModelsRefresh(
-      providerId,
-      runtime,
-      options.mode !== 'stale',
-      options.syncRemoteCatalog ?? options.mode !== 'stale',
-      options.mode === 'stale'
-    )
-      .then((snapshot) => {
-        this.recordProviderCatalogSuccess(providerId)
-        return snapshot
-      })
-      .catch((err: unknown) => {
-        this.recordProviderCatalogFailure(providerId)
-        throw err
-      })
-    state.inFlight = task
-    const clearInFlight = (): void => {
-      const current = this.providerCatalogRefreshStates.get(providerId)
-      if (current?.inFlight === task) current.inFlight = undefined
-    }
-    void task.then(clearInFlight, clearInFlight)
-    return task
+    return this.providers.refreshProviderModels(providerId, options)
   }
 
-  private isGatewayCatalogProvider(providerId: string): boolean {
-    return (
-      providerId === MAGPIE_PROVIDER.providerId ||
-      this.listCustomGateways().some((item) => item.providerId === providerId)
-    )
-  }
-
-  private async performProviderModelsRefresh(
-    providerId: string,
-    runtime: ModelRuntimeType,
-    pruneMissingPreferences: boolean,
-    syncRemoteCatalog: boolean,
-    deferActiveSessions: boolean
-  ): Promise<AgentRuntimeSnapshot> {
-    if (providerId === MAGPIE_PROVIDER.providerId) {
-      const gateway = this.createMagpieGateway()
-      const models = await gateway.fetchModels()
-      if (models.length === 0) {
-        throw new Error('刷新 magpie 模型失败：未获取到任何模型')
-      }
-      await this.applyGatewayCatalog(
-        gateway,
-        models,
-        syncRemoteCatalog,
-        pruneMissingPreferences,
-        deferActiveSessions
-      )
-      return this.getCatalogSnapshot()
-    }
-    if (workBuddySite(providerId)) {
-      await this.refreshWorkBuddyCatalog(providerId, true, pruneMissingPreferences, deferActiveSessions)
-      return this.getCatalogSnapshot()
-    }
-    // User-defined gateways go through the same catalog flow as the built-in
-    // magpie provider so /models results get enriched and persisted.
-    const custom = this.listCustomGateways().find((item) => item.providerId === providerId)
-    if (custom) {
-      const gateway = this.createCustomGateway(custom)
-      const models = await gateway.fetchModels()
-      if (models.length === 0) {
-        throw new Error(`刷新 ${providerId} 模型失败：未获取到任何模型`)
-      }
-      await this.applyGatewayCatalog(
-        gateway,
-        models,
-        syncRemoteCatalog,
-        pruneMissingPreferences,
-        deferActiveSessions
-      )
-      return this.getCatalogSnapshot()
-    }
-    const beforeSignature = catalogSignature(runtime.getModels(providerId))
-    const result = await runtime.refresh({ allowNetwork: true, force: true, providers: [providerId] })
-    const error = result.errors.get(providerId)
-    if (error) throw new Error(`刷新 ${providerId} 模型失败：${safeError(error)}`)
-    const afterModels = runtime.getModels(providerId)
-    const pruned =
-      pruneMissingPreferences &&
-      // 内置供应商强制刷新成功后，目录同样视为权威。
-      // 空目录不作为权威：未配置或被上游静默跳过的供应商不能据此清空用户偏好。
-      afterModels.length > 0 &&
-      this.pruneCatalogedKeys(providerId, new Set(afterModels.map((m) => m.id)))
-    if (catalogSignature(afterModels) !== beforeSignature) {
-      this.refreshActiveSessionModels(providerId, deferActiveSessions)
-      this.sendRuntimeChanged('refresh')
-    } else if (pruned) {
-      this.sendRuntimeChanged('refresh')
-    }
-    return this.getCatalogSnapshot()
-  }
-
-  public async getProviderQuotas(
+  public getProviderQuotas(
     providerIds?: string[],
     force = false
   ): Promise<Record<string, AgentProviderQuota>> {
-    const targets = this.buildQuotaTargets(providerIds)
-    return this.quotaService.fetchAll(targets, { force })
+    return this.providers.getProviderQuotas(providerIds, force)
   }
 
-  public async refreshProviderQuota(
-    providerId: string,
-    force = true
-  ): Promise<AgentProviderQuota | null> {
-    const [target] = this.buildQuotaTargets([providerId])
-    if (!target) return null
-    return this.quotaService.fetchForProvider(target, { force })
-  }
-
-  private buildQuotaTargets(filterIds?: string[]): QuotaTargetProvider[] {
-    const runtime = this.modelRuntime
-    if (!runtime) return []
-    const filter = filterIds ? new Set(filterIds) : null
-    const customMap = new Map(this.listCustomGateways().map((c) => [c.providerId, c]))
-    const disabledSet = this.getDisabledProviderIds()
-    const targets: QuotaTargetProvider[] = []
-
-    for (const provider of runtime.getProviders()) {
-      // Magpie is a local pass-through gateway: upstream account quotas are
-      // managed inside the gateway itself, so there is nothing meaningful to query here.
-      if (provider.id === MAGPIE_PROVIDER.providerId) continue
-      // WorkBuddy 有专用额度通道（ProviderQuotaService.fetchWorkBuddyProviderQuota → /billing/meter/*），
-      // 不再排除；它会命中 doFetch 的 oauth 分支，不会落入通用中继探测。
-      if (filter && !filter.has(provider.id)) continue
-      if (disabledSet.has(provider.id)) continue
-      const status = runtime.getProviderAuthStatus(provider.id)
-      const isCustom = customMap.has(provider.id)
-      const configured =
-        status.configured ||
-        isCustom ||
-        runtime.getModels(provider.id).length > 0
-      const authType = status.configured
-        ? runtime.isUsingOAuth(provider.id)
-          ? 'oauth'
-          : 'api_key'
-        : undefined
-      targets.push({
-        id: provider.id,
-        name: provider.name || provider.id,
-        baseUrl: provider.baseUrl,
-        configured,
-        isCustom,
-        isSubscription: Boolean(provider.auth.oauth?.isSubscription),
-        authType,
-        customSpec: customMap.get(provider.id)
-      })
-    }
-    return targets
+  public refreshProviderQuota(providerId: string, force = true): Promise<AgentProviderQuota | null> {
+    return this.providers.refreshProviderQuota(providerId, force)
   }
 
   private sendProviderQuotaUpdated(quota: AgentProviderQuota): void {
@@ -6847,88 +4517,8 @@ export class AgentSessionService {
     }
   }
 
-  public async setProviderBaseUrl(providerId: string, baseUrl: string | null): Promise<AgentRuntimeSnapshot> {
-    const runtime = this.modelRuntime
-    if (!runtime) throw new Error('Agent 运行时尚未初始化')
-    const provider = runtime.getProvider(providerId)
-    if (!provider) throw new Error(`供应商不存在：${providerId}`)
-
-    const customList = this.listCustomGateways()
-    const isCustom = customList.some((item) => item.providerId === providerId)
-    const isMagpie = providerId === MAGPIE_PROVIDER.providerId
-    const canEdit = isCustom || isMagpie || Boolean(provider.auth.apiKey)
-    if (!canEdit) {
-      throw new Error('该供应商不支持修改端点')
-    }
-
-    const trimmed = (baseUrl ?? '').trim().replace(/\/+$/, '')
-    if (trimmed && !/^https?:\/\//i.test(trimmed)) {
-      throw new Error('baseUrl 需要以 http:// 或 https:// 开头')
-    }
-    this.providerCatalogRefreshStates.delete(providerId)
-
-    if (isCustom) {
-      const list = customList.map((item) =>
-        item.providerId === providerId ? { ...item, baseUrl: trimmed || item.baseUrl } : item
-      )
-      this.store.set(CUSTOM_GATEWAYS_STORE_KEY, list)
-      const updated = list.find((item) => item.providerId === providerId)
-      if (updated) {
-        await this.registerCustomGateway(updated, { syncRemoteCatalog: false })
-      }
-    }
-
-    if (isMagpie) {
-      await this.writeProviderBaseUrlOverride(providerId, trimmed || null)
-      this.magpieBaseUrl = trimmed || MAGPIE_PROVIDER.baseUrl
-      await this.registerMagpieProvider()
-    } else {
-      await this.writeProviderBaseUrlOverride(providerId, trimmed || null)
-    }
-    this.quotaService.invalidate(providerId)
-    this.connectivityService.clearResults(providerId)
-    await runtime.refresh({ allowNetwork: false, force: true, providers: [providerId] })
-    this.refreshActiveSessionModels(providerId)
-    this.sendRuntimeChanged('refresh')
-    return this.getRuntimeSnapshot()
-  }
-
-  private async readProviderBaseUrlOverride(providerId: string): Promise<string | null> {
-    try {
-      const raw = await readFile(join(this.agentDir, 'models.json'), 'utf8')
-      const parsed = JSON.parse(raw) as { providers?: Record<string, { baseUrl?: unknown }> }
-      const baseUrl = parsed?.providers?.[providerId]?.baseUrl
-      if (typeof baseUrl !== 'string') return null
-      const trimmed = baseUrl.trim().replace(/\/+$/, '')
-      return trimmed || null
-    } catch {
-      return null
-    }
-  }
-
-  /**
-   * Merge `{ providers: { [id]: { baseUrl } } }` into models.json. A null
-   * baseUrl removes the override (and the provider block if it becomes
-   * empty). Preserves every other provider/model entry untouched.
-   */
-  private async writeProviderBaseUrlOverride(providerId: string, baseUrl: string | null): Promise<void> {
-    const path = join(this.agentDir, 'models.json')
-    let doc: { providers?: Record<string, Record<string, unknown>> } & Record<string, unknown> = {}
-    try {
-      const parsed = JSON.parse(await readFile(path, 'utf8')) as typeof doc
-      if (parsed && typeof parsed === 'object') doc = parsed
-    } catch {
-      doc = {}
-    }
-    const providers = { ...(doc.providers ?? {}) }
-    const entry = { ...(providers[providerId] ?? {}) }
-    if (baseUrl) entry.baseUrl = baseUrl
-    else delete entry.baseUrl
-    if (Object.keys(entry).length > 0) providers[providerId] = entry
-    else delete providers[providerId]
-    doc.providers = providers
-    await mkdir(dirname(path), { recursive: true })
-    await writeFile(path, JSON.stringify(doc, null, 2), 'utf8')
+  public setProviderBaseUrl(providerId: string, baseUrl: string | null): Promise<AgentRuntimeSnapshot> {
+    return this.providers.setProviderBaseUrl(providerId, baseUrl)
   }
 
   public async dispose(): Promise<void> {
@@ -6945,10 +4535,7 @@ export class AgentSessionService {
         })
       ])
     await withTimeout(this.subagentService.shutdown().catch(() => undefined))
-    for (const timer of this.pendingMessageUpdates.values()) {
-      clearTimeout(timer.timer)
-    }
-    this.pendingMessageUpdates.clear()
+    this.events.dispose()
     const transportCloses = [...this.activeSessions.keys()].map((sessionId) =>
       closeMcpTransports(sessionId).catch(() => undefined)
     )
@@ -6974,7 +4561,7 @@ export class AgentSessionService {
     this.historyService.clearCaches()
     await withTimeout(this.computerUseIndicator.dispose())
     await withTimeout(this.cuaDriverHost.dispose())
-    this.authController.dispose()
+    this.providers.dispose()
     this.connectivityService.dispose()
     this.permissionEngine.dispose()
     void this.modelRuntime?.settleCredentialWrites().catch(() => undefined)
@@ -6999,7 +4586,7 @@ export class AgentSessionService {
     const session = this.resolveSession(sessionId)
     const nextMessage = this.readNextMessageModel(sessionId)
     const nextMessageHit = nextMessage
-      ? this.pickAvailableModel(nextMessage.providerId, nextMessage.modelId, this.getAvailableModelKeys())
+      ? this.catalog.pickAvailableModel(nextMessage.providerId, nextMessage.modelId, this.catalog.getAvailableModelKeys())
       : null
     const resolved = nextMessageHit
       ? {
@@ -7028,7 +4615,7 @@ export class AgentSessionService {
       }
     }
     if (!availableThinkingLevels.length) {
-      availableThinkingLevels = this.levelsForModel(model)
+      availableThinkingLevels = this.catalog.levelsForModel(model)
       supportsThinking = availableThinkingLevels.length > 1 || Boolean(model?.reasoning)
       thinkingLevel = this.clampThinkingLevelForModel(thinkingLevel, availableThinkingLevels)
     }
@@ -7043,262 +4630,24 @@ export class AgentSessionService {
     }
   }
 
-  private buildProviders(): AgentProvider[] {
-    const runtime = this.modelRuntime
-    if (!runtime) return []
-    const disabledSet = this.getDisabledProviderIds()
-    const availableKeys = new Set(runtime.getAvailableSnapshot().map((model) => `${model.provider}:${model.id}`))
-    const customMap = new Map(this.listCustomGateways().map((c) => [c.providerId, c]))
-
-    return runtime.getProviders().map((provider) => {
-      const disabled = disabledSet.has(provider.id)
-      const status = runtime.getProviderAuthStatus(provider.id)
-      const custom = customMap.get(provider.id)
-      const isCustom = Boolean(custom)
-      const models: AgentProviderModel[] = runtime.getModels(provider.id).map((model) => {
-        return {
-          providerId: model.provider,
-          id: model.id,
-          name: model.name || model.id,
-          available: !disabled && availableKeys.has(`${model.provider}:${model.id}`),
-          reasoning: model.reasoning,
-          input: model.input.filter((value): value is 'text' | 'image' => value === 'text' || value === 'image'),
-          contextWindow: model.contextWindow,
-          maxTokens: model.maxTokens,
-          thinkingLevels: this.levelsForModel(model)
-        }
-      })
-      const configured = status.configured || models.some((model) => model.available)
-      const authType: AgentAuthType | undefined = configured
-        ? runtime.isUsingOAuth(provider.id)
-          ? 'oauth'
-          : 'api_key'
-        : undefined
-      const defaultBaseUrl = this.defaultBaseUrls.get(provider.id)
-      const effectiveBaseUrl = custom?.baseUrl ?? provider.baseUrl
-      const endpointEditable =
-        isCustom || provider.id === MAGPIE_PROVIDER.providerId || Boolean(provider.auth.apiKey)
-      return {
-        id: provider.id,
-        name: provider.name || provider.id,
-        ...(effectiveBaseUrl ? { baseUrl: effectiveBaseUrl } : {}),
-        ...(defaultBaseUrl ? { defaultBaseUrl } : {}),
-        ...(custom?.api ? { api: custom.api } : {}),
-        ...(isCustom ? { isCustom: true } : {}),
-        ...(custom?.presetId ? { presetId: custom.presetId } : {}),
-        ...(endpointEditable ? { endpointEditable: true } : {}),
-        ...(custom?.balanceUrl ? { balanceUrl: custom.balanceUrl } : {}),
-        ...(custom?.balancePath ? { balancePath: custom.balancePath } : {}),
-        ...(custom?.apiKey && custom.apiKey !== 'custom-gateway' ? { hasStoredApiKey: true } : {}),
-        configured,
-        ...(authType ? { authType } : {}),
-        ...(status.source ? { authSource: status.source } : {}),
-        ...(status.label ? { authLabel: status.label } : {}),
-        apiKeyAvailable: Boolean(provider.auth.apiKey?.login),
-        oauthAvailable: Boolean(provider.auth.oauth),
-        ...(provider.auth.oauth?.name ? { oauthName: provider.auth.oauth.name } : {}),
-        ...(provider.auth.oauth?.loginLabel ? { oauthLoginLabel: provider.auth.oauth.loginLabel } : {}),
-        ...(provider.auth.oauth?.isSubscription ? { isSubscription: true } : {}),
-        modelCount: models.length,
-        availableModelCount: models.filter((model) => model.available).length,
-        models,
-        disabled
-      }
-    })
-  }
-
-  /** Compute the thinking levels a model actually accepts, mirroring pi's
-   * getSupportedThinkingLevels: reasoning models get all levels through high
-   * unless thinkingLevelMap marks a level null; xhigh/max are opt-in. */
-  private levelsForModel(model: Model<Api> | undefined): AgentThinkingLevel[] {
-    if (!model?.reasoning) return ['off']
-    const order: AgentThinkingLevel[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
-    const map = model.thinkingLevelMap as Partial<Record<AgentThinkingLevel, string | null>> | undefined
-    return order.filter((level) => {
-      const mapped = map?.[level]
-      if (mapped === null) return false
-      if (level === 'xhigh' || level === 'max') return mapped !== undefined
-      return true
-    })
-  }
-
-  private getDisabledProviderIds(): Set<string> {
-    const raw = this.store.get(DISABLED_PROVIDERS_STORE_KEY)
-    if (!Array.isArray(raw)) return new Set()
-    return new Set(raw.filter((value): value is string => typeof value === 'string'))
-  }
-
-  /**
-   * magpie 默认不开启：它是本地网关的透传供应商，未显式启用前不参与选模与轮询。
-   * 只在停用列表从未初始化过时播种（数组键缺失即视为「未初始化」，老用户也走默认停用）；
-   * 键一旦存在（含用户清空后的空数组），完全以用户操作结果为准。
-   */
-  private seedDefaultDisabledProviders(): void {
-    const raw = this.store.get(DISABLED_PROVIDERS_STORE_KEY)
-    if (Array.isArray(raw)) return
-    this.store.set(DISABLED_PROVIDERS_STORE_KEY, [MAGPIE_PROVIDER.providerId])
-  }
-
-  private isProviderDisabled(providerId: string): boolean {
-    return this.getDisabledProviderIds().has(providerId)
-  }
-
-  private firstEnabledModel(): { providerId: string; modelId: string } | null {
-    const runtime = this.modelRuntime
-    if (!runtime) return null
-    const disabled = this.getDisabledProviderIds()
-    for (const model of runtime.getAvailableSnapshot()) {
-      if (!disabled.has(model.provider)) return { providerId: model.provider, modelId: model.id }
-    }
-    return null
-  }
-
-  private getFavoriteModelKeys(): Set<string> {
-    const raw = this.store.get(FAVORITE_MODELS_STORE_KEY)
-    if (!Array.isArray(raw)) return new Set()
-    return new Set(
-      raw.filter((value): value is string => typeof value === 'string' && value.includes(':'))
-    )
-  }
-
-  private getRecentModelKeys(): string[] {
-    const raw = this.store.get(RECENT_MODELS_STORE_KEY)
-    if (!Array.isArray(raw)) return []
-    const seen = new Set<string>()
-    const result: string[] = []
-    for (const value of raw) {
-      if (typeof value !== 'string' || !value.includes(':')) continue
-      if (seen.has(value)) continue
-      seen.add(value)
-      result.push(value)
-    }
-    return result
-  }
-
-  private getRecentModels(): AgentFavoriteModel[] {
-    const runtime = this.modelRuntime
-    if (!runtime) return []
-    const disabled = this.getDisabledProviderIds()
-    const result: AgentFavoriteModel[] = []
-    for (const key of this.getRecentModelKeys()) {
-      const sep = key.indexOf(':')
-      const providerId = key.slice(0, sep)
-      const modelId = key.slice(sep + 1)
-      if (!providerId || !modelId || disabled.has(providerId)) continue
-      if (!runtime.getModel(providerId, modelId)) continue
-      result.push({ providerId, modelId })
-    }
-    return result
-  }
-
-  private pushRecentModel(providerId: string, modelId: string): void {
-    const key = `${providerId}:${modelId}`
-    const next = [key, ...this.getRecentModelKeys().filter((entry) => entry !== key)]
-    this.store.set(RECENT_MODELS_STORE_KEY, next.slice(0, RECENT_MODELS_LIMIT))
-  }
-
   public getFavoriteModels(): AgentFavoriteModel[] {
-    const runtime = this.modelRuntime
-    if (!runtime) return []
-    const disabled = this.getDisabledProviderIds()
-    const result: AgentFavoriteModel[] = []
-    for (const key of this.getFavoriteModelKeys()) {
-      const sep = key.indexOf(':')
-      const providerId = key.slice(0, sep)
-      const modelId = key.slice(sep + 1)
-      if (!providerId || !modelId || disabled.has(providerId)) continue
-      if (!runtime.getModel(providerId, modelId)) continue
-      result.push({ providerId, modelId })
-    }
-    return result
+    return this.catalog.getFavoriteModels()
   }
 
   public setProviderDisabled(providerId: string, disabled: boolean): AgentRuntimeSnapshot {
-    const runtime = this.modelRuntime
-    if (!runtime) throw new Error('Agent 运行时尚未初始化')
-    if (!runtime.getProvider(providerId)) throw new Error(`供应商不存在：${providerId}`)
-    const set = this.getDisabledProviderIds()
-    if (disabled) set.add(providerId)
-    else set.delete(providerId)
-    this.store.set(DISABLED_PROVIDERS_STORE_KEY, [...set])
-    // 停用只是视图开关，不触碰收藏/最近数据：它们是用户意图，重新启用后应原样恢复。
-    // 模型确实消失的清理由强制目录刷新成功后的 pruneCatalogedKeys 负责；
-    // 当前活动模型若因此不可用，由统一的 resolveActiveModelSelection 在快照/发送路径按作用域回退。
-    this.sendRuntimeChanged('refresh')
-    return this.getRuntimeSnapshot()
+    return this.catalog.setProviderDisabled(providerId, disabled)
   }
 
-  /**
-   * 单键增量收藏开关。刻意的宽松写入：不按停用状态、也不按当前目录存在性过滤——
-   * 收藏是用户意图数据，只有「实时目录刷新成功」后的 pruneCatalogedKeys 才有权删除。
-   * 全量覆盖式写入会把停用供应商期间看不到的 key 静默冲掉，故不提供该语义。
-   */
   public setModelFavorite(providerId: string, modelId: string, favored: boolean): AgentRuntimeSnapshot {
-    if (!providerId || !modelId) return this.getRuntimeSnapshot()
-    const key = `${providerId}:${modelId}`
-    const keys = this.getFavoriteModelKeys()
-    if (favored) keys.add(key)
-    else keys.delete(key)
-    this.store.set(FAVORITE_MODELS_STORE_KEY, [...keys])
-    this.sendRuntimeChanged('refresh')
-    return this.getRuntimeSnapshot()
-  }
-
-  /**
-   * 目录刷新权威成功后修剪死键：把该供应商已不在新目录中的收藏/最近删除。
-   * 仅在拿到真实成功目录的前提下调用——启动加载本地缓存、刷新失败、
-   * 空目录兜底都不允许触发，避免把"暂时拿不到"误判成"模型已消失"。
-   */
-  private pruneCatalogedKeys(providerId: string, validModelIds: Set<string>): boolean {
-    const prefix = `${providerId}:`
-    const keep = (key: string): boolean =>
-      !key.startsWith(prefix) || validModelIds.has(key.slice(prefix.length))
-    const storedFavorites = this.getFavoriteModelKeys()
-    const storedRecents = this.getRecentModelKeys()
-    const favorites = [...this.getFavoriteModelKeys()].filter(keep)
-    const recents = storedRecents.filter(keep)
-    const changed = favorites.length !== storedFavorites.size || recents.length !== storedRecents.length
-    if (changed) {
-      this.store.set(FAVORITE_MODELS_STORE_KEY, favorites)
-      this.store.set(RECENT_MODELS_STORE_KEY, recents)
-    }
-    return changed
+    return this.catalog.setModelFavorite(providerId, modelId, favored)
   }
 
   public removeRecentModels(items: AgentFavoriteModel[]): AgentRuntimeSnapshot {
-    if (!Array.isArray(items)) return this.getRuntimeSnapshot()
-    const removals = new Set(
-      items
-        .filter((item) => item && typeof item.providerId === 'string' && typeof item.modelId === 'string')
-        .map((item) => `${item.providerId}:${item.modelId}`)
-    )
-    const next = this.getRecentModelKeys().filter((key) => !removals.has(key))
-    this.store.set(RECENT_MODELS_STORE_KEY, next)
-    this.sendRuntimeChanged('refresh')
-    return this.getRuntimeSnapshot()
+    return this.catalog.removeRecentModels(items)
   }
 
   public listProviders(): ProviderListItem[] {
-    if (!this.modelRegistry) return []
-
-    return this.modelRegistry.getAll().length > 0 ? this.listProviderItems() : []
-  }
-
-  private listProviderItems(): ProviderListItem[] {
-    if (!this.modelRuntime) return []
-    return this.modelRuntime.getProviders().map((provider) => {
-      const status = this.modelRuntime!.getProviderAuthStatus(provider.id)
-      return {
-        providerId: provider.id,
-        displayName: provider.name || provider.id,
-        configured: status.configured,
-        authStatus: {
-          ok: status.configured,
-          error: status.configured ? undefined : status.label
-        },
-        models: this.modelRuntime!.getModels(provider.id).map((model) => model.id)
-      }
-    })
+    return this.catalog.listProviders()
   }
 
   public async listSkills(cwd?: string): Promise<SkillListItem[]> {
@@ -7341,49 +4690,25 @@ export class AgentSessionService {
     return this.workspaceConfigService.writeGlobalMemory(input)
   }
 
-  public async setCredential(
+  public setCredential(
     providerId: string,
     cred: { type: 'api_key'; key: string; env?: string }
   ): Promise<void> {
-    const runtime = this.modelRuntime
-    if (!runtime) throw new Error('Agent 运行时尚未初始化')
-    const provider = runtime.getProvider(providerId)
-    if (!provider) throw new Error(`供应商不存在：${providerId}`)
-    if (!provider.auth.apiKey?.login) throw new Error(`${provider.name || providerId} 不支持 API Key 登录`)
-    const key = cred.key.trim()
-    if (!key) throw new Error('API Key 不能为空')
-
-    // Direct key entry replaces the legacy interactive key dialog; clear any
-    // abandoned auth flow for this provider so it stops showing as 认证中.
-    this.authController.cancelActive(providerId)
-
-    redactCredential(key)
-    await runtime.login(providerId, 'api_key', {
-      prompt: async () => key,
-      notify: () => undefined
-    })
-    await runtime.refresh({ allowNetwork: false, providers: [providerId] })
-    this.connectivityService.clearResults(providerId)
-    this.sendRuntimeChanged('login')
+    return this.providers.setCredential(providerId, cred)
   }
 
-  public async deleteCredential(providerId: string): Promise<void> {
-    const runtime = this.modelRuntime
-    if (!runtime) throw new Error('Agent 运行时尚未初始化')
-    await runtime.logout(providerId)
-    await runtime.refresh({ allowNetwork: false, providers: [providerId] })
-    this.connectivityService.clearResults(providerId)
-    this.sendRuntimeChanged('logout')
+  public deleteCredential(providerId: string): Promise<void> {
+    return this.providers.deleteCredential(providerId)
   }
 
   public getActiveModel(): { providerId: string; modelId: string; baseUrl?: string } {
     const storedProvider = (this.store.get('agent_active_provider') as string) || ''
     const storedModel = (this.store.get('agent_active_model') as string) || ''
-    const availableKeys = this.getAvailableModelKeys()
-    let picked = this.pickAvailableModel(storedProvider, storedModel, availableKeys)
+    const availableKeys = this.catalog.getAvailableModelKeys()
+    let picked = this.catalog.pickAvailableModel(storedProvider, storedModel, availableKeys)
     if (!picked) {
-      const fallback = this.firstEnabledModel()
-      picked = fallback ? this.pickAvailableModel(fallback.providerId, fallback.modelId, availableKeys) : null
+      const fallback = this.catalog.firstEnabledModel()
+      picked = fallback ? this.catalog.pickAvailableModel(fallback.providerId, fallback.modelId, availableKeys) : null
     }
     const prov = picked?.providerId ?? ''
     const mod = picked?.modelId ?? ''
@@ -7393,7 +4718,7 @@ export class AgentSessionService {
       providerId: prov,
       modelId: mod,
       baseUrl:
-        modelObj?.baseUrl ?? (prov === MAGPIE_PROVIDER.providerId ? this.magpieBaseUrl : undefined)
+        modelObj?.baseUrl ?? (prov === MAGPIE_PROVIDER.providerId ? this.providers.getMagpieBaseUrl() : undefined)
     }
   }
 
