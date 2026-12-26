@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
+  SURFACE_KEEPALIVE_LARGE_IMAGE_BYTES,
   SURFACE_KEEPALIVE_MD_BYTES_LIMIT,
   SURFACE_KEEPALIVE_MD_BLOCK_LIMIT,
   SURFACE_KEEPALIVE_MD_HIDDEN_LIMIT,
+  SURFACE_KEEPALIVE_PDF_BYTES_LIMIT,
+  SURFACE_KEEPALIVE_PDF_HIDDEN_LIMIT,
   syncSurfaceEntries
 } from '../surfaceKeepAlive'
 
@@ -57,5 +60,35 @@ describe('surfaceKeepAlive markdown rollout limits', () => {
     sync(cache, 'dense.md', entries)
     expect([...cache.keys()]).toEqual(['small.md', 'dense.md'])
     expect(cache.has('large.md')).toBe(false)
+  })
+
+  it('caps pdf, large images, pptx, epub, archive, and other hidden surfaces', () => {
+    const cache = new Map<string, { filePath: string; api: FakeApi | null; hiddenOrder: number }>()
+    const entries: Record<string, FakeApi> = {
+      'big.pdf': { category: 'pdf', size: SURFACE_KEEPALIVE_PDF_BYTES_LIMIT + 1, blocks: 0 },
+      'p1.pdf': { category: 'pdf', size: 1024, blocks: 0 },
+      'p2.pdf': { category: 'pdf', size: 1024, blocks: 0 },
+      'huge.png': { category: 'image', size: SURFACE_KEEPALIVE_LARGE_IMAGE_BYTES + 1, blocks: 0 },
+      'a.epub': { category: 'epub', size: 1024, blocks: 0 },
+      'b.epub': { category: 'epub', size: 1024, blocks: 0 },
+      'a.zip': { category: 'archive', size: 1024, blocks: 0 },
+      'b.zip': { category: 'archive', size: 1024, blocks: 0 },
+      'a.pptx': { category: 'document', size: 1024, blocks: 0 },
+      'b.pptx': { category: 'document', size: 1024, blocks: 0 },
+      'a.3dm': { category: 'other', size: 1024, blocks: 0 },
+      'b.3dm': { category: 'other', size: 1024, blocks: 0 },
+      'current.md': { category: 'markdown', size: 1024, blocks: 10 }
+    }
+    for (const file of Object.keys(entries)) {
+      sync(cache, file, entries)
+    }
+    const hiddenKeys = [...cache.keys()].filter((k) => k !== 'current.md')
+    expect(cache.has('big.pdf')).toBe(false)
+    expect(cache.has('huge.png')).toBe(false)
+    expect(hiddenKeys.filter((k) => k.endsWith('.pdf')).length).toBeLessThanOrEqual(SURFACE_KEEPALIVE_PDF_HIDDEN_LIMIT)
+    expect(hiddenKeys.filter((k) => k.endsWith('.epub')).length).toBeLessThanOrEqual(1)
+    expect(hiddenKeys.filter((k) => k.endsWith('.zip')).length).toBeLessThanOrEqual(1)
+    expect(hiddenKeys.filter((k) => k.endsWith('.pptx')).length).toBeLessThanOrEqual(1)
+    expect(hiddenKeys.filter((k) => k.endsWith('.3dm')).length).toBeLessThanOrEqual(1)
   })
 })

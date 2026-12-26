@@ -27,6 +27,7 @@ import { isUtf8 } from 'buffer'
 import iconv from 'iconv-lite'
 import JSZip from 'jszip'
 import {
+  ARCHIVE_MAX_LIST_ENTRIES,
   ARCHIVE_ZIP_MAX_BYTES,
   getArchiveFormat,
   getArchiveSubdirName,
@@ -38,7 +39,8 @@ import {
 } from '../../shared/types/workbench'
 import { assertSafePath } from './workbenchService'
 
-const ZIP_CACHE_LIMIT = 3
+const ZIP_CACHE_LIMIT = 2
+const ZIP_CACHE_MAX_BYTES = 200 * 1024 * 1024
 const MAX_ENTRY_UNCOMPRESSED_BYTES = 2 * 1024 * 1024 * 1024
 const MAX_TOTAL_UNCOMPRESSED_BYTES = 4 * 1024 * 1024 * 1024
 const TEXT_ENTRY_MAX_BYTES = 5 * 1024 * 1024
@@ -92,10 +94,17 @@ function touchZipCache(key: string, archive: CachedZipArchive): void {
 }
 
 function trimZipCache(): void {
-  while (zipCache.size > ZIP_CACHE_LIMIT) {
-    const oldest = zipCache.keys().next().value
-    if (oldest === undefined) return
-    zipCache.delete(oldest)
+  let totalBytes = 0
+  for (const item of zipCache.values()) totalBytes += item.size
+  while (
+    zipCache.size > 1 &&
+    (zipCache.size > ZIP_CACHE_LIMIT || totalBytes > ZIP_CACHE_MAX_BYTES)
+  ) {
+    const oldestKey = zipCache.keys().next().value
+    if (oldestKey === undefined) return
+    const oldest = zipCache.get(oldestKey)
+    zipCache.delete(oldestKey)
+    if (oldest) totalBytes -= oldest.size
   }
 }
 
@@ -565,7 +574,7 @@ export async function listArchive(
   if (format === 'zip') {
     const { archive } = await loadZipArchive(safePath)
     let totalUncompressedSize = 0
-    const entries = Object.values(archive.zip.files)
+    const allEntries = Object.values(archive.zip.files)
       .map((entry) => {
         const sizes = zipEntrySizes(entry)
         if (!entry.dir && sizes.uncompressedSize !== undefined) {
@@ -579,12 +588,21 @@ export async function listArchive(
         }
       })
       .sort((left, right) => left.name.localeCompare(right.name))
-    return { entries, format, totalUncompressedSize }
+    const totalEntries = allEntries.length
+    const truncated = totalEntries > ARCHIVE_MAX_LIST_ENTRIES
+    const entries = truncated ? allEntries.slice(0, ARCHIVE_MAX_LIST_ENTRIES) : allEntries
+    return {
+      entries,
+      format,
+      totalUncompressedSize,
+      totalEntries,
+      ...(truncated ? { truncated: true } : {})
+    }
   }
 
   const tarCommand = await ensureTarAvailable()
   const output = await runTar(tarCommand, ['-t', '-f', safePath])
-  const entries = output
+  const allEntries = output
     .split(/\r?\n/)
     .filter((name) => name.length > 0)
     .map((rawName) => {
@@ -594,7 +612,16 @@ export async function listArchive(
         dir
       }
     })
-  return { entries, format, totalUncompressedSize: 0 }
+  const totalEntries = allEntries.length
+  const truncated = totalEntries > ARCHIVE_MAX_LIST_ENTRIES
+  const entries = truncated ? allEntries.slice(0, ARCHIVE_MAX_LIST_ENTRIES) : allEntries
+  return {
+    entries,
+    format,
+    totalUncompressedSize: 0,
+    totalEntries,
+    ...(truncated ? { truncated: true } : {})
+  }
 }
 
 export async function readArchiveEntry(

@@ -47,7 +47,7 @@ type ExportNotice =
   | { kind: 'error'; text: string }
 
 type HiFiResult =
-  | { requestKey: string; status: 'error' }
+  | { requestKey: string; status: 'error'; error?: string }
   | { requestKey: string; status: 'pdf'; pdfPath: string; size: number; ready: boolean }
 
 interface SlideMetrics {
@@ -111,6 +111,7 @@ export default function WorkbenchPptxPreview(): JSX.Element {
   const hiFi = currentHiFiResult?.status === 'pdf' ? currentHiFiResult : null
   const hiFiPdfPath = hiFi?.pdfPath
   const hiFiFailed = currentHiFiResult?.status === 'error'
+  const hiFiError = currentHiFiResult?.status === 'error' ? currentHiFiResult.error : undefined
 
   const formattedSize = useMemo(() => formatFileSize(activeFileSize), [activeFileSize])
 
@@ -221,7 +222,8 @@ export default function WorkbenchPptxPreview(): JSX.Element {
     const fail = (reason: unknown): void => {
       if (cancelled) return
       console.warn('[PptxPreview] 高保真转换不可用:', reason)
-      setHiFiResult({ requestKey: hiFiRequestKey, status: 'error' })
+      const message = reason instanceof Error ? reason.message : typeof reason === 'string' ? reason : undefined
+      setHiFiResult({ requestKey: hiFiRequestKey, status: 'error', error: message })
     }
 
     window.api.workbench
@@ -264,7 +266,7 @@ export default function WorkbenchPptxPreview(): JSX.Element {
       setHiFiResult((current) => {
         if (current?.requestKey !== hiFiRequestKey || current.status !== 'pdf') return current
         return state === 'error'
-          ? { requestKey: hiFiRequestKey, status: 'error' }
+          ? { requestKey: hiFiRequestKey, status: 'error', error: message }
           : { ...current, ready: true }
       })
     },
@@ -558,6 +560,15 @@ export default function WorkbenchPptxPreview(): JSX.Element {
                 </div>
               }
               title="无法生成预览"
+              description={
+                <>
+                  {formattedSize ? (
+                    <>该文件大小为 <span className="font-semibold text-fg-primary">{formattedSize}</span>，</>
+                  ) : null}
+                  超出工作台 {Math.round(OFFICE_PREVIEW_MAX_BYTES / 1024 / 1024)}MB 内嵌解析上限，且高保真转换失败
+                  {hiFiError ? `（${hiFiError}）` : ''}。建议在本地默认应用中打开查看。
+                </>
+              }
               actionLabel="在本地打开"
               onAction={() => {
                 if (activeFilePath) void openInSystem(activeFilePath)

@@ -20,6 +20,7 @@ import { validCopyImageDataUrl, copyImageDisplaySize } from '../vendor/genoffice
 import { isEncryptedOoxml } from '../vendor/genoffice/ipc-support/ooxml-encrypted'
 import { readThemeFileXml, buildThmx } from '../vendor/genoffice/docx-engine/src/theme-file'
 import { assertWorkspaceAccessible } from '../services/workbenchService'
+import { GENOFFICE_PICK_IMAGE_MAX_BYTES } from '../../shared/types/workbench'
 import type { GenOfficePrintJob, GenOfficePrintPaper } from '../../shared/types/genofficeIpc'
 import {
     TWIPS_PER_INCH,
@@ -94,6 +95,13 @@ ipcMain.handle('genoffice:pick-image', async (event) => {
               })
         if (result.canceled || result.filePaths.length === 0) return { success: true, data: null }
         const filePath = result.filePaths[0]
+        const info = await stat(filePath)
+        if (info.size > GENOFFICE_PICK_IMAGE_MAX_BYTES) {
+            return {
+                success: false,
+                error: `所选图片超过 ${Math.round(GENOFFICE_PICK_IMAGE_MAX_BYTES / 1024 / 1024)}MB 插入上限，请压缩后再插入`,
+            }
+        }
         const ext = extname(filePath).toLowerCase().replace('.', '')
         const mime = ext === 'png' ? 'image/png' : ext === 'gif' ? 'image/gif' : 'image/jpeg'
         const buf = await readFile(filePath)

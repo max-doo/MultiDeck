@@ -15,9 +15,16 @@ import {
   type WorkbenchReadDirectoryResult,
   type WorkbenchFileInfo,
   ARCHIVE_ZIP_MAX_BYTES,
+  DRAWIO_PREVIEW_MAX_BYTES,
   EPUB_MAX_BYTES,
-  OFFICE_PREVIEW_MAX_BYTES,
   HTML_PREVIEW_MAX_BYTES,
+  IMAGE_PREVIEW_MAX_BYTES,
+  IMAGE_PREVIEW_MAX_PIXELS,
+  IMAGE_PREVIEW_MAX_SIDE,
+  OFFICE_PREVIEW_MAX_BYTES,
+  PDF_PREVIEW_MAX_BYTES,
+  SVG_PREVIEW_MAX_BYTES,
+  TEXT_PREVIEW_MAX_BYTES,
   getFileCategory,
   getArchiveFormat
 } from '../../../shared/types/workbench'
@@ -26,6 +33,7 @@ import { isHardHiddenPath } from '../workbenchVisibility'
 import { createScanLimiter, createWorkspaceVisibilityClassifier, NAME_COLLATOR } from './scanUtils'
 import { assertSafePath, authorizeWorkspaceRoot, toPosixRelativePath } from './workspacePaths'
 import { toWorkbenchFileUrl } from './fileProtocol'
+import { probeBitmapDimensions } from './imageDimensions'
 
 const IMAGE_MIME_TYPES: Record<string, string> = {
   '.png': 'image/png',
@@ -459,7 +467,8 @@ export async function readFile(workspaceRoot: string, relativePath: string): Pro
 
   if (category === 'image') {
     const mime = IMAGE_MIME_TYPES[ext] || 'image/png'
-    if (fileStat.size > 20 * 1024 * 1024) {
+    const maxBytes = ext === '.svg' ? SVG_PREVIEW_MAX_BYTES : IMAGE_PREVIEW_MAX_BYTES
+    if (fileStat.size > maxBytes) {
       return {
         content: '',
         mimeType: mime,
@@ -467,7 +476,28 @@ export async function readFile(workspaceRoot: string, relativePath: string): Pro
         size: fileStat.size,
         category: 'image',
         isBinary: true,
-        isOversized: true
+        isOversized: true,
+        oversizedReason: 'bytes'
+      }
+    }
+    if (ext !== '.svg') {
+      const dims = await probeBitmapDimensions(safePath, ext)
+      if (
+        dims &&
+        (dims.width > IMAGE_PREVIEW_MAX_SIDE ||
+          dims.height > IMAGE_PREVIEW_MAX_SIDE ||
+          dims.width * dims.height > IMAGE_PREVIEW_MAX_PIXELS)
+      ) {
+        return {
+          content: '',
+          mimeType: mime,
+          mtime: fileStat.mtimeMs,
+          size: fileStat.size,
+          category: 'image',
+          isBinary: true,
+          isOversized: true,
+          oversizedReason: 'dimensions'
+        }
       }
     }
     const buffer = ext === '.svg' ? await fsReadFile(safePath) : null
@@ -495,7 +525,7 @@ export async function readFile(workspaceRoot: string, relativePath: string): Pro
   }
 
   if (category === 'pdf') {
-    if (fileStat.size > 200 * 1024 * 1024) {
+    if (fileStat.size > PDF_PREVIEW_MAX_BYTES) {
       return {
         content: '',
         mimeType: 'application/pdf',
@@ -566,7 +596,7 @@ export async function readFile(workspaceRoot: string, relativePath: string): Pro
   }
 
   // drawio 文件内联图片后体积容易超过 5MB；放宽到 20MB，避免误判为超大二进制文件。
-  const textSizeLimit = ext === '.drawio' || ext === '.dio' ? 20 * 1024 * 1024 : 5 * 1024 * 1024
+  const textSizeLimit = ext === '.drawio' || ext === '.dio' ? DRAWIO_PREVIEW_MAX_BYTES : TEXT_PREVIEW_MAX_BYTES
   const isHtml = ext === '.html' || ext === '.htm'
   if (fileStat.size > textSizeLimit) {
     return {
@@ -692,7 +722,7 @@ export async function readPdfRange(
   if (ext !== '.pdf' && ext !== '.ai') {
     throw new Error('仅支持读取 PDF 或 PDF 兼容的 AI 文件')
   }
-  if (fileStat.size > 200 * 1024 * 1024) {
+  if (fileStat.size > PDF_PREVIEW_MAX_BYTES) {
     throw new Error('PDF 文件超过 200MB 读取上限')
   }
   if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end)) {

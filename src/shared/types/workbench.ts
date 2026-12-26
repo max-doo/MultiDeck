@@ -306,12 +306,17 @@ export interface WorkbenchFileInfo {
   mimeType?: string
   isBinary?: boolean
   isOversized?: boolean
+  oversizedReason?: 'bytes' | 'dimensions'
 }
 
 export type WorkbenchArchiveFormat = 'zip' | 'tar'
 
 /** 应用内浏览/解压 zip 的压缩包体积上限；tar 家族走系统 tar 流式解压，不设此限。 */
 export const ARCHIVE_ZIP_MAX_BYTES = 200 * 1024 * 1024
+/** 压缩包目录树单次展示条目上限；超出后截断列表但仍允许整包解压。 */
+export const ARCHIVE_MAX_LIST_ENTRIES = 20_000
+/** 压缩包内文本条目单次预览展示字符上限；超出后截断并提示解压查看。 */
+export const ARCHIVE_TEXT_PREVIEW_DISPLAY_CHARS = 512 * 1024
 
 /** tar 家族只支持整包解压与列表；单条目提取存在跨平台 glob 语义差异。 */
 export const TAR_ARCHIVE_SUFFIXES = [
@@ -347,6 +352,8 @@ export interface WorkbenchArchiveListResult {
   entries: WorkbenchArchiveEntry[]
   format: WorkbenchArchiveFormat
   totalUncompressedSize: number
+  truncated?: boolean
+  totalEntries?: number
 }
 
 export interface WorkbenchArchiveReadEntryResult {
@@ -372,6 +379,31 @@ export const PDF_EXTENSIONS = new Set(['.pdf'])
 export const VIDEO_EXTENSIONS = new Set(['.mp4', '.m4v', '.mov', '.mkv', '.webm', '.3gp'])
 
 export const AUDIO_EXTENSIONS = new Set(['.mp3', '.m4a', '.aac', '.wav', '.flac', '.ogg', '.opus'])
+
+/** 位图内嵌预览体积上限（50MB）：与图片导入/保存上限对齐，走 workbench-file:// 流式加载。 */
+export const IMAGE_PREVIEW_MAX_BYTES = 50 * 1024 * 1024
+
+/** SVG 预览体积上限（5MB）：SVG 需要整包 UTF-8 读入渲染层并构筑 DOM。 */
+export const SVG_PREVIEW_MAX_BYTES = 5 * 1024 * 1024
+
+/** 位图内嵌预览分辨率保护：防止小体积高压缩炸弹图片解压后打爆主渲染进程内存。 */
+export const IMAGE_PREVIEW_MAX_PIXELS = 150_000_000
+export const IMAGE_PREVIEW_MAX_SIDE = 16384
+
+/** PDF / PDF 兼容 AI 内嵌预览上限（200MB）。 */
+export const PDF_PREVIEW_MAX_BYTES = 200 * 1024 * 1024
+
+/** 常规文本/代码/Markdown/CSV/TSV 源码直读上限（5MB）。 */
+export const TEXT_PREVIEW_MAX_BYTES = 5 * 1024 * 1024
+
+/** Draw.io 文件内嵌预览与编辑上限（20MB）：内联图片后 XML 体积容易超过 5MB。 */
+export const DRAWIO_PREVIEW_MAX_BYTES = 20 * 1024 * 1024
+
+/** PPTX 外部进程转 PDF 高保真预览上限（200MB）。 */
+export const PPTX_CONVERT_MAX_BYTES = 200 * 1024 * 1024
+
+/** Word 编辑器插图体积上限（8MB）：为 DOCX 保存 10MB 上限预留文档结构与样式余量。 */
+export const GENOFFICE_PICK_IMAGE_MAX_BYTES = 8 * 1024 * 1024
 
 /**
  * Office 内嵌预览统一上限。

@@ -85,6 +85,7 @@ export default function WorkbenchImageLightbox({
   const [resolvedUrl, setResolvedUrl] = useState<string | null>(null)
   const [sourceKind, setSourceKind] = useState<ImageSourceKind>('local')
   const [resolvedPath, setResolvedPath] = useState<string | null>(null)
+  const [oversized, setOversized] = useState(false)
 
   // 图片右键菜单：菜单尺寸由真实 DOM 测量后钳位进视口
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
@@ -119,10 +120,12 @@ export default function WorkbenchImageLightbox({
     if (!open || !currentItem) {
       setResolvedUrl(null)
       setLoadError(false)
+      setOversized(false)
       return
     }
     let cancelled = false
     setLoadError(false)
+    setOversized(false)
     setResolvedUrl(null)
 
     void resolveWorkbenchImageSource(workspacePath, activeFilePath, currentItem.src).then((res) => {
@@ -131,6 +134,7 @@ export default function WorkbenchImageLightbox({
       setSourceKind(res.kind)
       setResolvedPath(res.resolvedPath)
       setLoadError(res.error)
+      setOversized(Boolean(res.oversized))
     })
 
     return () => {
@@ -412,9 +416,19 @@ export default function WorkbenchImageLightbox({
           className="max-w-sm rounded-xl border border-border-subtle bg-surface-elevated p-6 shadow-2xl animate-[modal-zoom-in_0.18s_ease-out]"
         >
           <PreviewFallbackState
-            icon={<AppIcon name="broken_image" size={24} className="mb-2 text-danger" />}
-            title="无法加载该图片"
-            description={currentItem.src}
+            icon={
+              <AppIcon
+                name={oversized ? 'warning' : 'broken_image'}
+                size={24}
+                className={oversized ? 'mb-2 text-warning' : 'mb-2 text-danger'}
+              />
+            }
+            title={oversized ? '图片超出内嵌预览上限' : '无法加载该图片'}
+            description={
+              oversized
+                ? `${currentItem.src} 超出工作台内嵌预览限制，请在外部看图软件中打开查看。`
+                : currentItem.src
+            }
             actionLabel={canOpenExternal ? '在外部程序中打开' : undefined}
             onAction={canOpenExternal ? handleOpenExternal : undefined}
           />

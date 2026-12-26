@@ -52,6 +52,10 @@ import {
   type DrawioExportFormat,
   type WorkbenchDrawioPreviewHandle
 } from './WorkbenchDrawioPreview'
+import {
+  DRAWIO_PREVIEW_MAX_BYTES,
+  TEXT_PREVIEW_MAX_BYTES
+} from '../../../../shared/types/workbench'
 import { formatFileSize } from '../../utils/formatBytes'
 import {
   applyCsvCellEdits,
@@ -699,6 +703,9 @@ export default function WorkbenchCodePreview({
     const lower = (activeFilePath || '').toLowerCase()
     return lower.endsWith('.drawio') || lower.endsWith('.dio')
   }, [activeFilePath])
+  const textLimitMb = Math.round(
+    (isDrawioFile ? DRAWIO_PREVIEW_MAX_BYTES : TEXT_PREVIEW_MAX_BYTES) / 1024 / 1024
+  )
   const [isEditing, setIsEditing] = useState(false)
   const [copied, setCopied] = useState(false)
   const [findOpen, setFindOpen] = useState(false)
@@ -1484,7 +1491,7 @@ export default function WorkbenchCodePreview({
                 <div className="h-4 w-px bg-surface-active" />
               </>
             )}
-            {isDrawioFile && viewMode === 'preview' && (
+            {isDrawioFile && viewMode === 'preview' && !activeFileOversized && (
               <>
                 {/* 编辑即预览：没有独立的编辑态开关，撤销/重做（快照级）与导出始终可用。
                     撤销执行后编辑器画布经 load 动作同步回灌，跨文件切换后仍可找回改动。 */}
@@ -1696,7 +1703,7 @@ export default function WorkbenchCodePreview({
               className={`${headerActionClass} disabled:cursor-default disabled:opacity-35 disabled:hover:bg-transparent`}
               title={
                 activeFileOversized && !isVisualEditing
-                  ? '文件超出 5MB 源码加载上限，无法直接复制源码'
+                  ? `文件超出 ${textLimitMb}MB 源码加载上限，无法直接复制源码`
                   : '复制代码全文'
               }
             >
@@ -1730,19 +1737,7 @@ export default function WorkbenchCodePreview({
       </ReaderCanvasProvider>
 
       <div className="flex-1 flex overflow-hidden relative">
-        {isDrawioFile && viewMode === 'preview' ? (
-          <WorkbenchDrawioPreview
-            ref={drawioPreviewRef}
-            filePath={activeFilePath || ''}
-            content={activeFileContent}
-            isActive={isActive}
-            workspacePath={workspacePath || ''}
-            theme={readerTheme.mode}
-            onScaleChange={setPreviewZoom}
-            onExportingChange={setDrawioExporting}
-            onHistoryChange={setDrawioHistory}
-          />
-        ) : isHtmlFile && viewMode === 'render' ? (
+        {isHtmlFile && viewMode === 'render' ? (
           /* HTML 浏览器渲染预览：走 workbench-file:// 白名单协议，
              sandbox 允许脚本执行但禁止弹窗/顶层导航/同源特权访问；
              标注高亮与评论卡在宿主层叠加，不占用正文宽度。 */
@@ -1806,26 +1801,36 @@ export default function WorkbenchCodePreview({
               if (visualEditorRef.current?.hasChanges()) void handleVisualSave()
             }}
           />
-        ) : isCsvFile && viewMode === 'table' ? (
-          /* CSV 表格预览：activeFileContent 已是 debounce 同步后的最新文本；
-             切换瞬间 handleModeClick 先 flush 掉 pending 同步，网格即用户当下编辑态 */
-          <CsvTableView key={activeFilePath || 'csv'} isActive={isActive} editable={csvTableEditable} hostRef={csvGridHostRef} />
         ) : activeFileOversized ? (
           <PreviewFallbackState
             icon={
               <div className="w-16 h-16 rounded-2xl bg-warning-tint/10 flex items-center justify-center text-warning mb-4">
-                <AppIcon name="code" size={24} />
+                <AppIcon name={isDrawioFile ? 'schema' : isCsvFile ? 'table_chart' : 'code'} size={24} />
               </div>
             }
-            title="代码文件超出直接加载上限"
+            title={
+              isDrawioFile
+                ? 'Draw.io 图表超出直接加载上限'
+                : isCsvFile
+                  ? '表格文件超出直接加载上限'
+                  : '代码文件超出直接加载上限'
+            }
             description={
               isHtmlFile && activeFileUrl ? (
                 <>
-                  当前文件大小为 <span className="font-semibold text-fg-primary">{formattedSize}</span>，超出工作台 5MB 源码直读保护上限。可在顶部切换至「渲染」或「编辑」模式预览与修改，或使用本地系统默认编辑器查看源码。
+                  当前文件大小为 <span className="font-semibold text-fg-primary">{formattedSize}</span>，超出工作台 {textLimitMb}MB 源码直读保护上限。可在顶部切换至「渲染」或「编辑」模式预览与修改，或使用本地系统默认编辑器查看源码。
+                </>
+              ) : isDrawioFile ? (
+                <>
+                  当前文件大小为 <span className="font-semibold text-fg-primary">{formattedSize}</span>，超出工作台 {textLimitMb}MB 图表直接加载与编辑上限。建议在本地系统默认程序中打开查看。
+                </>
+              ) : isCsvFile ? (
+                <>
+                  当前文件大小为 <span className="font-semibold text-fg-primary">{formattedSize}</span>，超出工作台 {textLimitMb}MB 表格直接加载与编辑上限。建议在本地系统默认程序（如 Excel 或 VSCode）中打开查看。
                 </>
               ) : (
                 <>
-                  当前文件大小为 <span className="font-semibold text-fg-primary">{formattedSize}</span>，超出工作台 5MB 文本直接加载与渲染保护上限。建议在本地系统默认关联的代码编辑器（如 VSCode）中全速打开查看。
+                  当前文件大小为 <span className="font-semibold text-fg-primary">{formattedSize}</span>，超出工作台 {textLimitMb}MB 文本直接加载与渲染保护上限。建议在本地系统默认关联的代码编辑器（如 VSCode）中全速打开查看。
                 </>
               )
             }
@@ -1834,6 +1839,22 @@ export default function WorkbenchCodePreview({
               if (activeFilePath) void openInSystem(activeFilePath)
             }}
           />
+        ) : isDrawioFile && viewMode === 'preview' ? (
+          <WorkbenchDrawioPreview
+            ref={drawioPreviewRef}
+            filePath={activeFilePath || ''}
+            content={activeFileContent}
+            isActive={isActive}
+            workspacePath={workspacePath || ''}
+            theme={readerTheme.mode}
+            onScaleChange={setPreviewZoom}
+            onExportingChange={setDrawioExporting}
+            onHistoryChange={setDrawioHistory}
+          />
+        ) : isCsvFile && viewMode === 'table' ? (
+          /* CSV 表格预览：activeFileContent 已是 debounce 同步后的最新文本；
+             切换瞬间 handleModeClick 先 flush 掉 pending 同步，网格即用户当下编辑态 */
+          <CsvTableView key={activeFilePath || 'csv'} isActive={isActive} editable={csvTableEditable} hostRef={csvGridHostRef} />
         ) : (
           <ReaderCanvasProvider theme={CODE_EDITOR_THEME}>
             <div

@@ -40,6 +40,7 @@ export function CustomImageRender(props: ReactCustomBlockRenderProps<typeof cust
 
   const [thumb, setThumb] = useState<string | null>(null)
   const [loadError, setLoadError] = useState(false)
+  const [oversized, setOversized] = useState(false)
 
   const sourceKind = classifyImageSource(src)
 
@@ -49,6 +50,7 @@ export function CustomImageRender(props: ReactCustomBlockRenderProps<typeof cust
     if (!src) {
       setThumb(null)
       setLoadError(false)
+      setOversized(false)
       return
     }
     if (sourceKind === 'local' && !workspacePath) return
@@ -57,6 +59,7 @@ export function CustomImageRender(props: ReactCustomBlockRenderProps<typeof cust
       if (cancelled) return
       setThumb(res.url)
       setLoadError(res.error)
+      setOversized(Boolean(res.oversized))
     })
 
     return () => {
@@ -71,7 +74,12 @@ export function CustomImageRender(props: ReactCustomBlockRenderProps<typeof cust
       data-mc-image-alt={alt}
       data-mc-image-title={title}
     >
-      {loadError ? (
+      {oversized ? (
+        <div className="flex select-none items-center gap-2 rounded-lg border border-dashed border-warning/40 bg-warning-tint/10 px-4 py-3 text-body text-warning">
+          <AppIcon name="warning" size={19} />
+          <span>图片超出内嵌预览上限，请在外部应用中打开: {src}</span>
+        </div>
+      ) : loadError ? (
         <div className="flex select-none items-center gap-2 rounded-lg border border-dashed border-danger/40 bg-danger/10 px-4 py-3 text-body text-danger">
           <AppIcon name="broken_image" size={19} />
           <span>图片加载失败: {src}</span>

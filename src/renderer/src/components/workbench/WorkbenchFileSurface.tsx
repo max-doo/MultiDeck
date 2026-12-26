@@ -9,13 +9,17 @@
 
 import { memo, useMemo, useCallback, useState, useRef, useEffect, useSyncExternalStore } from 'react'
 
+import { TEXT_PREVIEW_MAX_BYTES } from '../../../../shared/types/workbench'
 import { useWorkbenchStore } from '../../store/workbenchStore'
 import { useAnnotationStore } from '../../store/annotationStore'
+import { formatFileSize } from '../../utils/formatBytes'
 import { parseMarkdownWithFrontmatter } from './markdown/core/envelope'
 import { WYSIWYG_HARD_LIMIT_BYTES } from './markdown/largeDocument'
 import MarkdownEditor from './markdown/MarkdownEditor'
 import WorkbenchSourceToolbar from './WorkbenchSourceToolbar'
 import { AppIcon } from '../icons/AppIcon'
+import FileTypeIcon from './FileTypeIcon'
+import { PreviewFallbackState, PreviewHeader } from './WorkbenchPreviewChrome'
 import FrontmatterPanel from './FrontmatterPanel'
 import WorkbenchLinkRelationsPanel from './WorkbenchLinkRelationsPanel'
 import WorkbenchTitleBar from './WorkbenchTitleBar'
@@ -238,6 +242,7 @@ function WorkbenchFileSurface({ isActive = true }: WorkbenchFileSurfaceProps): J
   const activeFilePath = useWorkbenchStore((s) => s.activeFilePath)
   const activeFileCategory = useWorkbenchStore((s) => s.activeFileCategory)
   const activeFileSize = useWorkbenchStore((s) => s.activeFileSize)
+  const activeFileOversized = useWorkbenchStore((s) => s.activeFileOversized)
   const editorMode = useWorkbenchStore((s) => s.editorMode)
   const contentWidth = useWorkbenchStore((s) => s.contentWidth)
   const markdownBackgroundTheme = useWorkbenchStore((s) => s.markdownBackgroundTheme)
@@ -246,6 +251,7 @@ function WorkbenchFileSurface({ isActive = true }: WorkbenchFileSurfaceProps): J
   const workspacePath = useWorkbenchStore((s) => s.workspacePath)
   const saveActiveFile = useWorkbenchStore((s) => s.saveActiveFile)
   const openInSystem = useWorkbenchStore((s) => s.openInSystem)
+  const revealFile = useWorkbenchStore((s) => s.revealFile)
   const surfaceActive = useSurfaceActive()
   // 全局副作用（快捷键/事件监听）必须同时满足工作台可见与本视图活动
   const listenersActive = isActive && surfaceActive
@@ -286,12 +292,13 @@ function WorkbenchFileSurface({ isActive = true }: WorkbenchFileSurfaceProps): J
       if (!mod || !activeFilePath) return
       const k = e.key.toLowerCase()
       if (k === 'f' || k === 'h') {
-        if (activeFileCategory === 'code' || activeFileCategory === 'text' || activeFileCategory === 'epub') return
+        if (activeFileOversized || activeFileCategory === 'code' || activeFileCategory === 'text' || activeFileCategory === 'epub') return
         e.preventDefault()
         wbStoreApi.getState().flushActiveEditorSync()
         setFindReplaceFocus(k === 'h')
         setFindOpen(true)
       } else if (k === 's') {
+        if (activeFileOversized) return
         e.preventDefault()
         wbStoreApi.getState().flushActiveEditorSync()
         void saveActiveFile()
@@ -299,7 +306,7 @@ function WorkbenchFileSurface({ isActive = true }: WorkbenchFileSurfaceProps): J
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [listenersActive, activeFilePath, activeFileCategory, saveActiveFile, wbStoreApi])
+  }, [listenersActive, activeFilePath, activeFileCategory, activeFileOversized, saveActiveFile, wbStoreApi])
 
   useEffect(() => {
     setFindOpen(false)
@@ -549,6 +556,73 @@ function WorkbenchFileSurface({ isActive = true }: WorkbenchFileSurfaceProps): J
           <AppIcon name="open_in_new" size={16} />
           <span>在系统默认程序中打开</span>
         </button>
+      </div>
+    )
+  }
+
+  if (activeFileOversized) {
+    const formattedSize = formatFileSize(activeFileSize)
+    const limitMb = Math.round(TEXT_PREVIEW_MAX_BYTES / 1024 / 1024)
+    const ext = activeFilePath.toLowerCase().match(/\.[a-z0-9]+$/)?.[0] ?? '.md'
+    const docNode = {
+      id: activeFilePath,
+      name: activeFilePath.split(/[/\\]/).pop() || activeFilePath,
+      path: activeFilePath,
+      fullPath: activeFilePath,
+      isDirectory: false,
+      extension: ext,
+      category: 'markdown' as const
+    }
+    return (
+      <div className="flex-1 h-full flex flex-col overflow-hidden bg-surface-solid select-none">
+        <PreviewHeader
+          left={
+            <>
+              <FileTypeIcon node={docNode} className="w-[19px] h-[19px]" />
+              <span className="font-medium text-fg-primary truncate" title={activeFilePath}>
+                {activeFilePath}
+              </span>
+            </>
+          }
+          right={
+            <>
+              <button
+                type="button"
+                onClick={() => void openInSystem(activeFilePath)}
+                className="w-8 h-8 flex items-center justify-center rounded-md text-fg-muted hover:bg-surface-hover hover:text-fg-primary transition-colors"
+                title="在系统默认编辑器中打开"
+              >
+                <AppIcon name="open_in_new" size={19} />
+              </button>
+              <button
+                type="button"
+                onClick={() => void revealFile(activeFilePath)}
+                className="w-8 h-8 flex items-center justify-center rounded-md text-fg-muted hover:bg-surface-hover hover:text-fg-primary transition-colors"
+                title="在系统资源管理器中定位"
+              >
+                <AppIcon name="folder_open" size={19} />
+              </button>
+            </>
+          }
+        />
+        <PreviewFallbackState
+          icon={
+            <div className="w-16 h-16 rounded-2xl bg-warning-tint/10 flex items-center justify-center text-warning mb-4">
+              <FileTypeIcon node={docNode} className="w-[30px] h-[30px]" />
+            </div>
+          }
+          title="文档超出内嵌加载上限"
+          description={
+            <>
+              {formattedSize ? (
+                <>当前文件大小为 <span className="font-semibold text-fg-primary">{formattedSize}</span>，</>
+              ) : null}
+              超出工作台 {limitMb}MB 文本直接加载与编辑上限。建议在系统默认编辑器中打开查看。
+            </>
+          }
+          actionLabel="在系统编辑器中打开"
+          onAction={() => void openInSystem(activeFilePath)}
+        />
       </div>
     )
   }

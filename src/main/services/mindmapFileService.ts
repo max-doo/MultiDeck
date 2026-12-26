@@ -334,6 +334,9 @@ export async function saveMindmapFileInPlace(
   const abs = await assertSafePath(root, relativePath)
   const info = await lstat(abs).catch(() => null)
   if (!info?.isFile()) throw new Error('导图文件不存在')
+  if (info.size > MINDMAP_FILE_SIZE_LIMIT) {
+    throw new Error(`导图文件超过 ${MINDMAP_FILE_SIZE_LIMIT / 1024 / 1024}MB 上限，无法在应用内保存`)
+  }
   const raw = (await readFile(abs)).toString('utf8').replace(/^\uFEFF/, '')
   const parsed = parseMindmapFile(raw)
   // 冲突比对按规范化后的语义正文：外部编辑器按通用 Markdown 习惯用每层 4 空格时，

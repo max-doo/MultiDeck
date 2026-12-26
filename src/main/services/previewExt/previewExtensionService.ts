@@ -43,6 +43,7 @@ const DWG_TOOL_REQUIRED_FILES = [
   'libpcre2-8-0.dll'
 ]
 const DWG_TOOL_LICENSE_PATTERN = /(licen[cs]e|copying|copyright|readme)/i
+const DWG_CONVERTED_DXF_MAX_BYTES = 64 * 1024 * 1024
 
 export interface PreviewExtensionServiceDeps {
   /** <userData>/preview-extensions */
@@ -534,6 +535,10 @@ export class PreviewExtensionService {
       converterVersion,
       revision
     })
+    const dxfStat = await stat(converted.dxfPath)
+    if (dxfStat.size > DWG_CONVERTED_DXF_MAX_BYTES) {
+      throw new Error('FILE_TOO_LARGE: 转换后的 DXF 超过 64 MB 预览上限，请在本地 CAD 软件中打开')
+    }
     const dxfBytes = await readFile(converted.dxfPath)
     return {
       bytes: new Uint8Array(dxfBytes),

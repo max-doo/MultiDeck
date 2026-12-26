@@ -9,14 +9,17 @@
  *   撤销栈/光标跨模式保留；内容始终是内存版本，不再有磁盘版本对照语义；
  * - 离开守卫复用 HtmlEditLeaveDialog 三态语义；冲突为二进制简化裁决。
  */
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { OFFICE_PREVIEW_MAX_BYTES } from '../../../../../shared/types/workbench'
 import { useWorkbenchStore } from '../../../store/workbenchStore'
 import { useWorkbenchPaneStoreApi } from '../../../store/workbenchPaneContext'
+import { formatFileSize } from '../../../utils/formatBytes'
 import { AppIcon } from '../../icons/AppIcon'
 import FileTypeIcon from '../FileTypeIcon'
 import Modal from '../../ui/Modal'
 import WorkbenchSendToAiButton from '../WorkbenchSendToAiButton'
 import WorkbenchHtmlEditLeaveDialog from '../WorkbenchHtmlEditLeaveDialog'
+import { PreviewFallbackState, PreviewHeader } from '../WorkbenchPreviewChrome'
 import {
   GenOfficeEditorShell,
   type GenOfficeEditorShellHandle,
@@ -53,9 +56,28 @@ interface WorkbenchDocxDocumentProps {
 export default function WorkbenchDocxDocument(props: WorkbenchDocxDocumentProps): JSX.Element {
   const workspacePath = useWorkbenchStore((s) => s.workspacePath)
   const activeFilePath = useWorkbenchStore((s) => s.activeFilePath)
+  const activeFileSize = useWorkbenchStore((s) => s.activeFileSize)
+  const activeFileOversized = useWorkbenchStore((s) => s.activeFileOversized)
   const activeFileReadOnly = useWorkbenchStore((s) => s.activeFileReadOnly)
   const openInSystem = useWorkbenchStore((s) => s.openInSystem)
+  const revealFile = useWorkbenchStore((s) => s.revealFile)
   const wbStoreApi = useWorkbenchPaneStoreApi()
+
+  const oversized =
+    activeFileOversized ||
+    (typeof activeFileSize === 'number' && activeFileSize > OFFICE_PREVIEW_MAX_BYTES)
+  const formattedSize = useMemo(() => formatFileSize(activeFileSize), [activeFileSize])
+  const docxNode = useMemo(
+    () => ({
+      id: activeFilePath || 'document.docx',
+      name: activeFilePath?.split(/[/\\]/).pop() || 'document.docx',
+      path: activeFilePath || 'document.docx',
+      fullPath: activeFilePath || 'document.docx',
+      isDirectory: false,
+      extension: '.docx'
+    }),
+    [activeFilePath]
+  )
 
   const [viewMode, setViewMode] = useState<ViewMode>('preview')
   const [opened, setOpened] = useState<OpenedFile | null>(null)
@@ -88,12 +110,13 @@ export default function WorkbenchDocxDocument(props: WorkbenchDocxDocumentProps)
     }
   }, [workspacePath, activeFilePath])
 
-  // —— 打开即装载编辑器：统一表面的单实例（加密/失败时落 fallback） ——
+  // —— 打开即装载编辑器：统一表面的单实例（超限/加密/失败时落 fallback） ——
   useEffect(() => {
     setOpened(null)
     setLoadFailed(false)
     setEditorDirty(false)
     setSaveState('idle')
+    if (oversized) return
     const serial = ++reopenSerialRef.current
     void (async () => {
       const file = await openBytes()
@@ -104,7 +127,7 @@ export default function WorkbenchDocxDocument(props: WorkbenchDocxDocumentProps)
       }
       setOpened(file)
     })()
-  }, [openBytes])
+  }, [openBytes, oversized])
 
   // —— 会话生命周期：卸载/换文件时清基线 ——
   useEffect(() => {
@@ -321,7 +344,64 @@ export default function WorkbenchDocxDocument(props: WorkbenchDocxDocumentProps)
     // 但只读预览态被静默继承导致完全无法划选——在文档根上解除，vendor 自带 chrome
     // （ribbon/菜单/按钮）均有自己的 user-select:none 不受影响。
     <div className="docx-document-root select-text">
-      {opened?.encrypted || loadFailed ? (
+      {oversized ? (
+        <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-surface-solid select-none">
+          <PreviewHeader
+            left={
+              <>
+                <FileTypeIcon node={docxNode} className="w-[19px] h-[19px]" />
+                <span className="font-medium text-fg-primary truncate" title={activeFilePath || ''}>
+                  {activeFilePath}
+                </span>
+              </>
+            }
+            right={
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (activeFilePath) void openInSystem(activeFilePath)
+                  }}
+                  className="w-8 h-8 flex items-center justify-center rounded-md text-fg-muted hover:bg-surface-hover hover:text-fg-primary transition-colors"
+                  title="使用系统默认程序打开"
+                >
+                  <AppIcon name="open_in_new" size={19} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (activeFilePath) void revealFile(activeFilePath)
+                  }}
+                  className="w-8 h-8 flex items-center justify-center rounded-md text-fg-muted hover:bg-surface-hover hover:text-fg-primary transition-colors"
+                  title="在系统资源管理器中定位"
+                >
+                  <AppIcon name="folder_open" size={19} />
+                </button>
+              </>
+            }
+          />
+          <PreviewFallbackState
+            icon={
+              <div className="w-16 h-16 rounded-2xl bg-warning-tint/10 flex items-center justify-center text-warning mb-4">
+                <FileTypeIcon node={docxNode} className="w-[30px] h-[30px]" />
+              </div>
+            }
+            title="文档超出内嵌预览上限"
+            description={
+              <>
+                {formattedSize ? (
+                  <>该文件大小为 <span className="font-semibold text-fg-primary">{formattedSize}</span>，</>
+                ) : null}
+                超出工作台内嵌 {Math.round(OFFICE_PREVIEW_MAX_BYTES / 1024 / 1024)}MB 预览与编辑上限。可用系统默认应用打开查看与编辑。
+              </>
+            }
+            actionLabel="在本地打开"
+            onAction={() => {
+              if (activeFilePath) void openInSystem(activeFilePath)
+            }}
+          />
+        </div>
+      ) : opened?.encrypted || loadFailed ? (
         // 加密 OOXML（密码保护的 docx）是 CFB 容器而非 zip，解析/回写双向都走不通——
         // 不进入编辑（上游语义：不静默落成无路径空白文档让编辑内容丢失）
         <div className="flex-1 min-h-0 flex flex-col items-center justify-center gap-3 bg-surface-solid select-none">

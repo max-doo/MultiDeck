@@ -74,6 +74,7 @@ export interface ResolvedImageSource {
   kind: ImageSourceKind
   resolvedPath: string | null
   error: boolean
+  oversized?: boolean
 }
 
 export async function resolveWorkbenchImageSource(
@@ -94,6 +95,15 @@ export async function resolveWorkbenchImageSource(
   }
   try {
     const res = await window.api.workbench.readFile(workspacePath, resolvedPath)
+    if (res.success && res.data?.isOversized) {
+      return {
+        url: null,
+        kind: 'local',
+        resolvedPath,
+        error: true,
+        oversized: true
+      }
+    }
     const url = res.success ? res.data?.fileUrl || res.data?.dataUrl || null : null
     return {
       url,

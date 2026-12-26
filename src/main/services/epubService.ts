@@ -37,7 +37,8 @@ import { assertSafePath, authorizeWorkspaceRoot, markWorkspaceSelfWrite } from '
 const IDPF_FONT_OBFUSCATION_URI = 'http://www.idpf.org/2008/embedding'
 const ADOBE_FONT_OBFUSCATION_URI = 'http://ns.adobe.com/pdf/enc#RC'
 
-const MAX_ACTIVE_SESSIONS = 12
+const MAX_ACTIVE_SESSIONS = 3
+const MAX_ACTIVE_SESSION_BYTES = 150 * 1024 * 1024
 const MAX_SEARCH_MATCHES = 200
 const MAX_IMAGE_BINARY_BYTES = 20 * 1024 * 1024
 const BACKUP_KEEP = 3
@@ -146,10 +147,17 @@ const xmlOrderParser = new XMLParser({
 function touchSession(session: EpubSession): void {
   sessions.delete(session.token)
   sessions.set(session.token, session)
-  while (sessions.size > MAX_ACTIVE_SESSIONS) {
-    const oldest = sessions.keys().next().value
-    if (!oldest) break
-    sessions.delete(oldest)
+  let totalBytes = 0
+  for (const item of sessions.values()) totalBytes += item.size
+  while (
+    sessions.size > 1 &&
+    (sessions.size > MAX_ACTIVE_SESSIONS || totalBytes > MAX_ACTIVE_SESSION_BYTES)
+  ) {
+    const oldestKey = sessions.keys().next().value
+    if (!oldestKey) break
+    const oldest = sessions.get(oldestKey)
+    sessions.delete(oldestKey)
+    if (oldest) totalBytes -= oldest.size
   }
 }
 

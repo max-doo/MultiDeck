@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useState } from 'react'
+import { PDF_PREVIEW_MAX_BYTES } from '../../../../shared/types/workbench'
 import { useWorkbenchStore } from '../../store/workbenchStore'
 import { formatFileSize } from '../../utils/formatBytes'
 import { AppIcon } from '../icons/AppIcon'
@@ -140,7 +141,7 @@ export default function WorkbenchPdfPreview(): JSX.Element {
             title="PDF 文档超出内嵌预览上限"
             description={
               <>
-                该文件大小为 <span className="font-semibold text-fg-primary">{formattedSize}</span>，超出工作台内嵌 50MB 预览上限。建议直接使用系统默认的专业 PDF 阅读器（如 Edge、Adobe Acrobat 或 Foxit）查看与批注。
+                该文件大小为 <span className="font-semibold text-fg-primary">{formattedSize}</span>，超出工作台内嵌 {Math.round(PDF_PREVIEW_MAX_BYTES / 1024 / 1024)}MB 预览上限。建议直接使用系统默认的专业 PDF 阅读器（如 Edge、Adobe Acrobat 或 Foxit）查看与批注。
               </>
             }
             actionLabel="在系统阅读器中打开"

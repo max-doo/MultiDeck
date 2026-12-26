@@ -271,6 +271,8 @@ function errorMessage(err: unknown): string {
 let sourceBytes: Uint8Array | null = null
 /** workbook.xml / styles.xml / 各 worksheet XML 缓存（zip 只解一次） */
 interface EditSessionXml {
+  /** 复用单次 JSZip.loadAsync 实例，避免 probeEdit/切表按 sheet 数量 N+1 次全包重解 */
+  zip: JSZip
   workbookXml: string
   stylesXml: string
   /** xl/theme/theme1.xml（缺失为空串；样式回显调色板来源） */
@@ -614,6 +616,7 @@ async function ensureEditSession(): Promise<EditSessionXml> {
 
   const sheetPaths = parseSheetPaths(workbookXml, relsXml)
   const session: EditSessionXml = {
+    zip,
     workbookXml,
     stylesXml,
     themeXml,
@@ -661,8 +664,7 @@ async function worksheetXmlOf(sheetIndex: number): Promise<string> {
   if (!sourceBytes) throw new Error('编辑会话未初始化')
   const path = session.sheetPaths[sheetIndex]
   if (!path) throw new Error(`工作表 ${sheetIndex} 缺少部件路径`)
-  const zip = await JSZip.loadAsync(sourceBytes)
-  const entry = zip.file(path)
+  const entry = session.zip.file(path)
   if (!entry) throw new Error(`工作表部件缺失：${path}`)
   const xml = await entry.async('text')
   sheetXmlCache.set(sheetIndex, xml)

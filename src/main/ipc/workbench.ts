@@ -261,6 +261,13 @@ ipcMain.handle('workbench:copy-image-from-url', async (_event, imageUrl: string)
             '.avif': 'image/avif'
         }
         const mime = mimeMap[ext] || 'image/png'
+        const info = await stat(realPath)
+        if (info.size > 20 * 1024 * 1024) {
+            return {
+                success: false,
+                error: '图片体积超过 20MB，暂不支持转码复制到剪贴板，请使用系统应用打开'
+            }
+        }
         const bytes = await readFile(realPath)
         return {
             success: false,

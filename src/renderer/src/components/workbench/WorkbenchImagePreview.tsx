@@ -1,5 +1,11 @@
 import { useMemo, useEffect, useLayoutEffect, useCallback, useState, useRef } from 'react'
 import { createPortal } from 'react-dom'
+import {
+  IMAGE_PREVIEW_MAX_BYTES,
+  IMAGE_PREVIEW_MAX_PIXELS,
+  IMAGE_PREVIEW_MAX_SIDE,
+  SVG_PREVIEW_MAX_BYTES
+} from '../../../../shared/types/workbench'
 import { useSurfaceActive } from '../../store/workbenchPaneContext'
 import { useWorkbenchStore } from '../../store/workbenchStore'
 import { formatFileSize } from '../../utils/formatBytes'
@@ -292,6 +298,12 @@ export default function WorkbenchImagePreview({ isActive = true }: { isActive?: 
   ])
 
   const isDefaultZoom = Math.abs(scale - 1) < 0.05
+  const isSvgImage = activeFilePath?.toLowerCase().endsWith('.svg') ?? false
+  const isDimensionOversized =
+    activeFileOversized && !isSvgImage && (activeFileSize ?? 0) <= IMAGE_PREVIEW_MAX_BYTES
+  const imageLimitMb = Math.round(
+    (isSvgImage ? SVG_PREVIEW_MAX_BYTES : IMAGE_PREVIEW_MAX_BYTES) / 1024 / 1024
+  )
   const canManipulateImage = !activeFileOversized && !loadError
   const toolBtnClass =
     'flex h-7 w-7 items-center justify-center rounded-lg text-overlay-fg transition-colors hover:bg-overlay-control-hover hover:text-overlay-fg-strong disabled:opacity-35 disabled:hover:bg-transparent'
@@ -359,11 +371,17 @@ export default function WorkbenchImagePreview({ isActive = true }: { isActive?: 
                 <AppIcon name="image" size={24} />
               </div>
             }
-            title="图片超出内嵌预览上限"
+            title={isDimensionOversized ? '图片分辨率超出内嵌预览上限' : '图片超出内嵌预览上限'}
             description={
-              <>
-                该图片大小为 <span className="font-semibold text-fg-primary">{formattedSize}</span>，超出工作台内嵌 20MB 预览限制。推荐在操作系统默认看图软件中全速查看。
-              </>
+              isDimensionOversized ? (
+                <>
+                  该图片大小为 <span className="font-semibold text-fg-primary">{formattedSize}</span>，分辨率超出工作台内嵌保护上限（单边 {IMAGE_PREVIEW_MAX_SIDE} px 或总像素 {Math.round(IMAGE_PREVIEW_MAX_PIXELS / 10000)} 万）。推荐在操作系统默认看图软件中全速查看。
+                </>
+              ) : (
+                <>
+                  该图片大小为 <span className="font-semibold text-fg-primary">{formattedSize}</span>，超出工作台内嵌 {imageLimitMb}MB 预览限制。推荐在操作系统默认看图软件中全速查看。
+                </>
+              )
             }
             actionLabel="在外部看图软件中打开"
             onAction={() => {

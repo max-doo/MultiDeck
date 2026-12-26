@@ -93,4 +93,36 @@ describe('workbenchService.readFile unsupported formats', () => {
     await expect(readPdfRange(root, 'notes.txt', 0, 10)).rejects.toThrow()
     await expect(readPdfRange(root, 'layer.psd', 0, 10)).rejects.toThrow()
   })
+
+  it('allows bitmap images between 20MB and 50MB while enforcing SVG 5MB and dimension guards', async () => {
+    const root = await makeWorkspace()
+    const pngHeader = (w: number, h: number): Buffer => {
+      const buf = Buffer.alloc(24)
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(buf, 0)
+      buf.writeUInt32BE(13, 8)
+      buf.write('IHDR', 12, 'ascii')
+      buf.writeUInt32BE(w, 16)
+      buf.writeUInt32BE(h, 20)
+      return buf
+    }
+
+    const mediumPng = Buffer.alloc(22 * 1024 * 1024)
+    pngHeader(1920, 1080).copy(mediumPng, 0)
+    await writeFile(path.join(root, 'photo-22mb.png'), mediumPng)
+    const mediumInfo = await readFile(root, 'photo-22mb.png')
+    expect(mediumInfo.isOversized).toBeFalsy()
+    expect(mediumInfo.fileUrl).toMatch(/^workbench-file:\/\//)
+
+    await writeFile(path.join(root, 'bomb.png'), pngHeader(20000, 10000))
+    const bombInfo = await readFile(root, 'bomb.png')
+    expect(bombInfo.isOversized).toBe(true)
+    expect(bombInfo.oversizedReason).toBe('dimensions')
+    expect(bombInfo.fileUrl).toBeUndefined()
+
+    await writeFile(path.join(root, 'huge.svg'), Buffer.alloc(6 * 1024 * 1024, 0x20))
+    const svgInfo = await readFile(root, 'huge.svg')
+    expect(svgInfo.isOversized).toBe(true)
+    expect(svgInfo.oversizedReason).toBe('bytes')
+    expect(svgInfo.fileUrl).toBeUndefined()
+  })
 })

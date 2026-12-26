@@ -20,6 +20,16 @@ export const SURFACE_KEEPALIVE_MD_HIDDEN_LIMIT = 1
 export const SURFACE_KEEPALIVE_MD_BLOCK_LIMIT = 1000
 /** 超过该体积的 HTML 不保活（常含大图 Base64，避免隐藏 iframe 长期占用解码位图内存） */
 export const SURFACE_KEEPALIVE_LARGE_HTML_BYTES = 5 * 1024 * 1024
+/** PDF 隐藏保活上限：大 PDF 进程内 Worker 占用高，超过 50MB 不保活，常规最多 1 个 */
+export const SURFACE_KEEPALIVE_PDF_BYTES_LIMIT = 50 * 1024 * 1024
+export const SURFACE_KEEPALIVE_PDF_HIDDEN_LIMIT = 1
+/** 超过该体积的图片不保活，避免高分位图纹理在隐藏视图持续占位 */
+export const SURFACE_KEEPALIVE_LARGE_IMAGE_BYTES = 15 * 1024 * 1024
+/** 重型/隔离预览类别（pptx/epub/archive/other 含 preview-ext）各自最多保活 1 个隐藏视图 */
+export const SURFACE_KEEPALIVE_PPTX_HIDDEN_LIMIT = 1
+export const SURFACE_KEEPALIVE_EPUB_HIDDEN_LIMIT = 1
+export const SURFACE_KEEPALIVE_ARCHIVE_HIDDEN_LIMIT = 1
+export const SURFACE_KEEPALIVE_OTHER_HIDDEN_LIMIT = 1
 
 export interface SurfaceCacheEntry<ApiT> {
   filePath: string
@@ -78,6 +88,11 @@ export function syncSurfaceEntries<ApiT>(
   const hiddenDocx: Array<{ filePath: string; hiddenOrder: number }> = []
   const hiddenMarkdown: Array<{ filePath: string; hiddenOrder: number }> = []
   const hiddenLargeXlsx: Array<{ filePath: string; hiddenOrder: number }> = []
+  const hiddenPdf: Array<{ filePath: string; hiddenOrder: number }> = []
+  const hiddenPptx: Array<{ filePath: string; hiddenOrder: number }> = []
+  const hiddenEpub: Array<{ filePath: string; hiddenOrder: number }> = []
+  const hiddenArchive: Array<{ filePath: string; hiddenOrder: number }> = []
+  const hiddenOther: Array<{ filePath: string; hiddenOrder: number }> = []
   const hiddenAll: Array<{ filePath: string; hiddenOrder: number }> = []
 
   for (const [key, entry] of cache) {
@@ -126,6 +141,10 @@ export function syncSurfaceEntries<ApiT>(
       (size ?? 0) > SURFACE_KEEPALIVE_LARGE_HTML_BYTES
     ) {
       eligible = false
+    } else if (category === 'pdf' && (size ?? 0) > SURFACE_KEEPALIVE_PDF_BYTES_LIMIT) {
+      eligible = false
+    } else if (category === 'image' && (size ?? 0) > SURFACE_KEEPALIVE_LARGE_IMAGE_BYTES) {
+      eligible = false
     }
     if (!eligible) {
       cache.delete(key)
@@ -143,6 +162,11 @@ export function syncSurfaceEntries<ApiT>(
     ) {
       hiddenLargeXlsx.push(meta)
     }
+    if (category === 'pdf') hiddenPdf.push(meta)
+    if (category === 'document' && /\.(pptx|pptm|ppsx)$/i.test(key)) hiddenPptx.push(meta)
+    if (category === 'epub') hiddenEpub.push(meta)
+    if (category === 'archive') hiddenArchive.push(meta)
+    if (category === 'other') hiddenOther.push(meta)
   }
 
   // —— 淘汰：总量上限按 mruTabOrder（最久未用先出），类别上限按隐藏次序 ——
@@ -168,6 +192,11 @@ export function syncSurfaceEntries<ApiT>(
   dropByCount(hiddenDocx, SURFACE_KEEPALIVE_DOCX_LIMIT)
   dropByCount(hiddenMarkdown, SURFACE_KEEPALIVE_MD_HIDDEN_LIMIT)
   dropByCount(hiddenLargeXlsx, SURFACE_KEEPALIVE_LARGE_XLSX_LIMIT)
+  dropByCount(hiddenPdf, SURFACE_KEEPALIVE_PDF_HIDDEN_LIMIT)
+  dropByCount(hiddenPptx, SURFACE_KEEPALIVE_PPTX_HIDDEN_LIMIT)
+  dropByCount(hiddenEpub, SURFACE_KEEPALIVE_EPUB_HIDDEN_LIMIT)
+  dropByCount(hiddenArchive, SURFACE_KEEPALIVE_ARCHIVE_HIDDEN_LIMIT)
+  dropByCount(hiddenOther, SURFACE_KEEPALIVE_OTHER_HIDDEN_LIMIT)
 
   const out: Array<SurfaceCacheEntry<ApiT>> = []
   for (const entry of cache.values()) {

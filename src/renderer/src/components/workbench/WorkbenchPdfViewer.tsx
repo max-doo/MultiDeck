@@ -630,6 +630,8 @@ export default function WorkbenchPdfViewer({
       loadingTask = pdfjsLib.getDocument({
         range: transport,
         rangeChunkSize: PDF_RANGE_CHUNK_BYTES,
+        // 阻止 PDF.js 在首块完成后后台连续预取整本文件（避免大 PDF 把整文件拉进主渲染进程内存）
+        disableAutoFetch: true,
         // pdf.js 的资源 fetch 可能发生在 worker 内部（useWorkerFetch），
         // worker 中相对 URL 是相对 worker 脚本路径解析而不是页面——必须传绝对 URL，
         // 否则 pdfjs/wasm 会变成 pdfjs/pdfjs/wasm 404，JBIG2 扫描件解码静默卡死

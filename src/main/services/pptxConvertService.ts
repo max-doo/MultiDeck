@@ -17,8 +17,9 @@ import { execFile } from 'child_process'
 import { promisify } from 'util'
 import { app } from 'electron'
 import path from 'path'
-import { stat, mkdir, writeFile, open, readdir, utimes, unlink, rename, copyFile } from 'fs/promises'
+import { stat, mkdir, writeFile, open, readdir, utimes, unlink, rename, copyFile, rm } from 'fs/promises'
 import { existsSync } from 'fs'
+import { PPTX_CONVERT_MAX_BYTES } from '../../shared/types/workbench'
 import { assertSafePath } from './workbenchService'
 
 const execFileAsync = promisify(execFile)
@@ -27,6 +28,8 @@ const execFileAsync = promisify(execFile)
 const CONVERT_TIMEOUT_MS = 120_000
 /** 缓存命中有效期兜底：指纹之外再按 atime 清 30 天前的死文件 */
 const CACHE_STALE_MS = 30 * 24 * 3600 * 1000
+/** 残留 job-* 临时目录清理阈值（防止进程崩溃后遗留副本堆积） */
+const JOB_TEMP_STALE_MS = 60 * 60 * 1000
 /** PDF 分段读取单次上限与 readPdfRange 保持一致 */
 const RANGE_MAX_BYTES = 4 * 1024 * 1024
 
@@ -155,37 +158,29 @@ async function runSofficeConvert(srcCopy: string, pdfPath: string, tempDir: stri
   }
 }
 
-/** 清理 30 天未触碰的缓存文件；启动式调用，失败静默 */
+/** 清理 30 天未触碰的缓存文件及残留 job-* 临时目录；启动式调用，失败静默 */
 async function sweepStaleCache(dir: string): Promise<void> {
   try {
     const entries = await readdir(dir)
     const now = Date.now()
     for (const entry of entries) {
-      if (!entry.endsWith('.pdf')) continue
       const full = path.join(dir, entry)
+      if (entry.startsWith('job-')) {
+        try {
+          const entryStat = await stat(full)
+          if (entryStat.isDirectory() && now - entryStat.mtimeMs > JOB_TEMP_STALE_MS) {
+            await rm(full, { recursive: true, force: true })
+          }
+        } catch { /* 单目录失败不影响整体 */ }
+        continue
+      }
+      if (!entry.endsWith('.pdf')) continue
       try {
         const fileStat = await stat(full)
         if (now - fileStat.atimeMs > CACHE_STALE_MS) await unlink(full)
       } catch { /* 单文件失败不影响整体 */ }
     }
   } catch { /* 目录不存在等场景静默 */ }
-}
-
-async function readWholeFile(target: string): Promise<Buffer> {
-  const handle = await open(target, 'r')
-  try {
-    const fileStat = await handle.stat()
-    const buffer = Buffer.allocUnsafe(fileStat.size)
-    let offset = 0
-    while (offset < buffer.length) {
-      const { bytesRead } = await handle.read(buffer, offset, buffer.length - offset, offset)
-      if (bytesRead === 0) break
-      offset += bytesRead
-    }
-    return buffer.subarray(0, offset)
-  } finally {
-    await handle.close()
-  }
 }
 
 async function doConvert(safePath: string, cacheKey: string, pdfPath: string): Promise<PptxConvertResult> {
@@ -205,29 +200,33 @@ async function doConvert(safePath: string, cacheKey: string, pdfPath: string): P
 
   const tempDir = path.join(dir, `job-${cacheKey}-${Date.now()}`)
   await mkdir(tempDir, { recursive: true })
-  const srcCopy = path.join(tempDir, `source${path.extname(safePath)}`)
-  await writeFile(srcCopy, await readWholeFile(safePath))
+  try {
+    const srcCopy = path.join(tempDir, `source${path.extname(safePath)}`)
+    await copyFile(safePath, srcCopy)
 
-  let converter: PptxConvertResult['converter'] | null = null
-  const tempPdf = path.join(tempDir, 'output.pdf')
-  if (process.platform === 'win32') {
-    const comResult = await runComConvert(srcCopy, tempPdf, tempDir)
-    if (comResult === 'ok') converter = 'office-com'
-    if (comResult !== 'ok') {
+    let converter: PptxConvertResult['converter'] | null = null
+    const tempPdf = path.join(tempDir, 'output.pdf')
+    if (process.platform === 'win32') {
+      const comResult = await runComConvert(srcCopy, tempPdf, tempDir)
+      if (comResult === 'ok') converter = 'office-com'
+      if (comResult !== 'ok') {
+        const loResult = await runSofficeConvert(srcCopy, tempPdf, tempDir)
+        if (loResult === 'ok') converter = 'libreoffice'
+      }
+    } else {
       const loResult = await runSofficeConvert(srcCopy, tempPdf, tempDir)
       if (loResult === 'ok') converter = 'libreoffice'
     }
-  } else {
-    const loResult = await runSofficeConvert(srcCopy, tempPdf, tempDir)
-    if (loResult === 'ok') converter = 'libreoffice'
-  }
 
-  if (!converter) {
-    throw new Error('本机未检测到可用的 Office / WPS / LibreOffice，无法生成高保真预览')
+    if (!converter) {
+      throw new Error('本机未检测到可用的 Office / WPS / LibreOffice，无法生成高保真预览')
+    }
+    await rename(tempPdf, pdfPath)
+    const pdfStat = await stat(pdfPath)
+    return { pdfPath, size: pdfStat.size, converter, cached: false }
+  } finally {
+    await rm(tempDir, { recursive: true, force: true }).catch(() => undefined)
   }
-  await rename(tempPdf, pdfPath)
-  const pdfStat = await stat(pdfPath)
-  return { pdfPath, size: pdfStat.size, converter, cached: false }
 }
 
 export async function validatePptxSource(
@@ -242,6 +241,11 @@ export async function validatePptxSource(
   const fileStat = await stat(safePath)
   if (fileStat.isDirectory()) throw new Error('目标是目录，无法作为文件读取')
   if (fileStat.size === 0) throw new Error('文件为空')
+  if (fileStat.size > PPTX_CONVERT_MAX_BYTES) {
+    throw new Error(
+      `演示文稿超过 ${Math.round(PPTX_CONVERT_MAX_BYTES / 1024 / 1024)}MB 预览转换上限，请在本地应用中打开`
+    )
+  }
   return { safePath, size: fileStat.size, mtimeMs: fileStat.mtimeMs }
 }
 

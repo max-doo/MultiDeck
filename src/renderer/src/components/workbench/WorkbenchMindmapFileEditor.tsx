@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ConversationMindmap, MindmapCandidate, MindmapTask } from '../../../../shared/types/notes'
-import { parseMindmapFile, isMindmapId } from '../../../../shared/utils/mindmapFile'
+import { parseMindmapFile, isMindmapId, MINDMAP_FILE_SIZE_LIMIT } from '../../../../shared/utils/mindmapFile'
 import { mergeMindmapCandidate, normalizeMindmapNewlines } from '../../../../shared/utils/mindmapEdits'
 import { isBlankMindmapContent } from '../../../../shared/utils/mindmap'
 import { MindmapEditor } from '../ConversationMindmapPanel'
@@ -11,6 +11,9 @@ import MindmapActionsMenu from '../MindmapActionsMenu'
 import MindmapSourceChip from '../MindmapSourceChip'
 import CustomDropdown from '../CustomDropdown'
 import { AppIcon } from '../icons/AppIcon'
+import FileTypeIcon from './FileTypeIcon'
+import { PreviewFallbackState, PreviewHeader } from './WorkbenchPreviewChrome'
+import { formatFileSize } from '../../utils/formatBytes'
 import { downloadMindmapMarkdown, exportMindmapFreemind } from '../../utils/mindmapExport'
 import { useWorkbenchStore } from '../../store/workbenchStore'
 import type { SaveActiveFileResult } from '../../store/workbenchStore'
@@ -34,6 +37,10 @@ export default function WorkbenchMindmapFileEditor({ isActive = true }: { isActi
   const workspacePath = useWorkbenchStore(state => state.workspacePath)
   const activeFilePath = useWorkbenchStore(state => state.activeFilePath)
   const activeFileContent = useWorkbenchStore(state => state.activeFileContent)
+  const activeFileSize = useWorkbenchStore(state => state.activeFileSize)
+  const activeFileOversized = useWorkbenchStore(state => state.activeFileOversized)
+  const openInSystem = useWorkbenchStore(state => state.openInSystem)
+  const revealFile = useWorkbenchStore(state => state.revealFile)
   const fileTree = useWorkbenchStore(state => state.fileTree)
   // 命令式调用必须走 pane 作用域实例：useWorkbenchStore.getState()/setState 静态绑定 legacy store，
   // 自由工作台文件面板里写 handler/activeFileContent 会落到未使用的实例上。
@@ -146,7 +153,7 @@ export default function WorkbenchMindmapFileEditor({ isActive = true }: { isActi
 
   // 类别级保存接管：Ctrl+S / 切标签自动保存命中时冲刷画布防抖，走导图管线。
   useEffect(() => {
-    if (!isActive) return
+    if (!isActive || activeFileOversized) return
     const handler = async (): Promise<SaveActiveFileResult> => {
       try {
         await editorRef.current?.saveSnapshot()
@@ -161,7 +168,7 @@ export default function WorkbenchMindmapFileEditor({ isActive = true }: { isActi
         wbStoreApi.getState().setMindmapSaveHandler(null)
       }
     }
-  }, [isActive, wbStoreApi])
+  }, [isActive, activeFileOversized, wbStoreApi])
 
   // 「载入文件」一步闭环：编辑态下 props 被 M3 刻意保持陈旧（保护用户编辑），
   // 只靠 props 采纳拿不到外部磁盘版本——必须重读磁盘写入 store 再强制重挂载，
@@ -183,12 +190,12 @@ export default function WorkbenchMindmapFileEditor({ isActive = true }: { isActi
   // 自写回声（磁盘与画布一致）与「画布内容本来就和磁盘不同」的编辑态都被排除：
   // 后者重载会覆盖用户正在编辑的内容，交给编辑器内的冲突裁决。
   useEffect(() => {
-    if (!isActive) return
+    if (!isActive || activeFileOversized) return
     return window.api.onNotesChanged(() => {
       if (!workspacePath || !activeFilePath) return
       void (async () => {
         const result = await window.api.workbench.readFile(workspacePath, activeFilePath)
-        if (!result.success || !result.data) return
+        if (!result.success || !result.data || result.data.isOversized) return
         const file = parseMindmapFile(result.data.content)
         const diskMarkdown = normalizeMindmapNewlines(file.body)
         const synced = lastSyncedRef.current || { markdown: body, updatedAt: frontmatter.updatedAt }
@@ -202,7 +209,7 @@ export default function WorkbenchMindmapFileEditor({ isActive = true }: { isActi
         setReloadKey(key => key + 1)
       })()
     })
-  }, [isActive, workspacePath, activeFilePath, body, frontmatter.updatedAt, wbStoreApi])
+  }, [isActive, activeFileOversized, workspacePath, activeFilePath, body, frontmatter.updatedAt, wbStoreApi])
 
   // ── composer 支撑逻辑 ──
   const realId = isMindmapId(frontmatter.id) ? frontmatter.id! : adoptedIdRef.current || adoptedId
@@ -442,6 +449,72 @@ export default function WorkbenchMindmapFileEditor({ isActive = true }: { isActi
   )
 
   if (!activeFilePath) return <div className="flex-1" />
+
+  if (activeFileOversized) {
+    const limitMb = Math.round(MINDMAP_FILE_SIZE_LIMIT / 1024 / 1024)
+    const formattedSize = formatFileSize(activeFileSize)
+    const mindmapNode = {
+      id: activeFilePath,
+      name: activeFilePath.split(/[/\\]/).pop() || activeFilePath,
+      path: activeFilePath,
+      fullPath: activeFilePath,
+      isDirectory: false,
+      extension: '.mindmap.md',
+      category: 'mindmap' as const
+    }
+    return (
+      <div className="flex-1 h-full flex flex-col overflow-hidden bg-surface-solid select-none">
+        <PreviewHeader
+          left={
+            <>
+              <FileTypeIcon node={mindmapNode} className="w-[19px] h-[19px]" />
+              <span className="font-medium text-fg-primary truncate" title={activeFilePath}>
+                {activeFilePath}
+              </span>
+            </>
+          }
+          right={
+            <>
+              <button
+                type="button"
+                onClick={() => void openInSystem(activeFilePath)}
+                className="w-8 h-8 flex items-center justify-center rounded-md text-fg-muted hover:bg-surface-hover hover:text-fg-primary transition-colors"
+                title="使用系统默认程序打开"
+              >
+                <AppIcon name="open_in_new" size={19} />
+              </button>
+              <button
+                type="button"
+                onClick={() => void revealFile(activeFilePath)}
+                className="w-8 h-8 flex items-center justify-center rounded-md text-fg-muted hover:bg-surface-hover hover:text-fg-primary transition-colors"
+                title="在系统资源管理器中定位"
+              >
+                <AppIcon name="folder_open" size={19} />
+              </button>
+            </>
+          }
+        />
+        <PreviewFallbackState
+          icon={
+            <div className="w-16 h-16 rounded-2xl bg-warning-tint/10 flex items-center justify-center text-warning mb-4">
+              <FileTypeIcon node={mindmapNode} className="w-[30px] h-[30px]" />
+            </div>
+          }
+          title="思维导图超出内嵌预览上限"
+          description={
+            <>
+              {formattedSize ? (
+                <>该文件大小为 <span className="font-semibold text-fg-primary">{formattedSize}</span>，</>
+              ) : null}
+              超出工作台内嵌 {limitMb}MB 预览与编辑上限。请在系统默认程序中打开查看。
+            </>
+          }
+          actionLabel="在系统默认程序中打开"
+          onAction={() => void openInSystem(activeFilePath)}
+        />
+      </div>
+    )
+  }
 
   // 「更多」菜单：与库面板同源缺陷——迁入文件库后文件标签页编辑器从未有过导图操作菜单。
   // 新建/删除属文件树范畴不在此重复，这里只提供导出与在文件夹中显示。

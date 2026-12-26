@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  ARCHIVE_MAX_LIST_ENTRIES,
+  ARCHIVE_TEXT_PREVIEW_DISPLAY_CHARS,
   getArchiveFormat,
   getArchiveSubdirName,
   getFileCategory,
@@ -39,7 +41,7 @@ interface MutableArchiveTreeNode extends ArchiveTreeNode {
 type PreviewState =
   | { kind: 'none' }
   | { kind: 'loading'; name: string }
-  | { kind: 'text'; name: string; text: string }
+  | { kind: 'text'; name: string; text: string; truncated?: boolean }
   | { kind: 'image'; name: string; url: string }
   | { kind: 'unsupported'; name: string; message: string }
   | { kind: 'error'; name: string; message: string }
@@ -315,10 +317,13 @@ export default function WorkbenchArchivePreview({
             setPreview({ kind: 'image', name: entry.path, url })
             return
           }
+          const decoded = decodeEntryText(result.data.bytes)
+          const truncated = decoded.length > ARCHIVE_TEXT_PREVIEW_DISPLAY_CHARS
           setPreview({
             kind: 'text',
             name: entry.path,
-            text: decodeEntryText(result.data.bytes)
+            text: truncated ? decoded.slice(0, ARCHIVE_TEXT_PREVIEW_DISPLAY_CHARS) : decoded,
+            ...(truncated ? { truncated: true } : {})
           })
         })
         .catch((error: unknown) => {
@@ -517,8 +522,15 @@ export default function WorkbenchArchivePreview({
           />
         ) : (
           <div className="grid h-full min-h-0 grid-cols-[minmax(210px,42%)_minmax(0,1fr)]">
-            <div className="min-h-0 overflow-auto border-r border-border-subtle bg-surface-subtle">
-              {renderRows(archiveTree)}
+            <div className="flex min-h-0 flex-col border-r border-border-subtle bg-surface-subtle">
+              {listResult?.truncated && (
+                <div className="shrink-0 border-b border-warning/25 bg-warning-tint/10 px-3 py-1.5 text-caption text-warning">
+                  共 {(listResult.totalEntries ?? listResult.entries.length).toLocaleString()} 项，仅显示前 {ARCHIVE_MAX_LIST_ENTRIES.toLocaleString()} 项，可直接解压查看完整内容
+                </div>
+              )}
+              <div className="min-h-0 flex-1 overflow-auto">
+                {renderRows(archiveTree)}
+              </div>
             </div>
 
             <div className="min-h-0 overflow-hidden bg-surface-solid">
@@ -538,6 +550,11 @@ export default function WorkbenchArchivePreview({
                     <FileTypeIcon node={fileNodeForEntry(preview.name)} className="h-4 w-4" />
                     <span className="truncate" title={preview.name}>{preview.name}</span>
                   </div>
+                  {preview.truncated && (
+                    <div className="shrink-0 border-b border-warning/25 bg-warning-tint/10 px-3 py-1.5 text-caption text-warning">
+                      文件内容过长，仅展示前 {Math.round(ARCHIVE_TEXT_PREVIEW_DISPLAY_CHARS / 1024)}KB，请解压后查看完整内容
+                    </div>
+                  )}
                   <pre className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap break-words p-4 font-mono text-label leading-relaxed text-fg-primary selection:bg-primary/20">
                     {preview.text}
                   </pre>
