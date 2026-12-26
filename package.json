@@ -13,6 +13,7 @@
     "build:cli": "esbuild src/cli/index.ts --bundle --platform=node --target=node18 --outfile=out/cli/index.js",
     "build:preview-extensions": "node scripts/build-preview-extensions.mjs",
     "publish:preview-extensions": "node scripts/publish-preview-extensions.mjs",
+    "publish:cli-plugin-index": "node scripts/publish-cli-plugin-index.mjs",
     "build": "node scripts/prepare-runtime.mjs && pnpm run build:cli && electron-vite build",
     "preview": "electron-vite preview",
     "postinstall": "install-electron && electron-builder install-app-deps",

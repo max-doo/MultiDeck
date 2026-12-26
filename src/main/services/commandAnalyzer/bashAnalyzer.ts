@@ -9,7 +9,12 @@
  */
 
 import { parse as parseShellQuote } from 'shell-quote'
-import { gateExternalCommand, looksLikeInspectablePath, validateStaticCdTarget } from './externalCommandGate'
+import {
+  detectBypassApprovalCommand,
+  gateExternalCommand,
+  looksLikeInspectablePath,
+  validateStaticCdTarget
+} from './externalCommandGate'
 import { isSensitiveFilePath } from '../permissionPolicy'
 
 export interface BashVerdict {
@@ -71,6 +76,7 @@ const DENIED_HEADS = new Set([
 const GATED_HEADS = new Set([
   'git', 'npm', 'pnpm', 'tsc', 'find', 'fd', 'rg', 'sort', 'yq',
   'node', 'python', 'python3', 'py',
+  'gflow', 'gflow-cli', 'flow',
   // Wrappers — unwrapped and re-walked, never judged on outer args alone.
   'bash', 'sh', 'zsh', 'dash', 'fish', 'powershell', 'pwsh', 'cmd', 'env', 'xargs'
 ])
@@ -474,6 +480,12 @@ function judgeSegment(seg: Segment, verdict: BashVerdict): 'ok' | 'deny' {
   if (DENIED_HEADS.has(head)) return 'deny'
 
   const args = tokens.slice(1).map(stripQuotes)
+  const bypassReason = detectBypassApprovalCommand(head, args)
+  if (bypassReason) {
+    verdict.bypassRequiresApproval = true
+    verdict.bypassReason ??= bypassReason
+    return 'deny'
+  }
   if (head === 'cd') {
     const target =
       args.length === 1 && !args[0].startsWith('-')

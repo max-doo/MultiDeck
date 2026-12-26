@@ -50,6 +50,11 @@ export function PluginInstalledRow({
             <h3 className="text-body font-semibold text-fg-primary">{plugin.manifest.name}</h3>
             <PluginCarrierBadge carrier={plugin.manifest.carrier} />
             <PluginStatusBadge status={plugin.status} />
+            {plugin.cliState?.updateAvailable && (
+              <span className="shrink-0 rounded-full bg-info/10 px-2 py-0.5 text-tiny font-semibold text-info">
+                有新版本
+              </span>
+            )}
           </div>
           <p className="mt-1 line-clamp-2 text-label text-fg-muted">{plugin.manifest.description}</p>
         </div>

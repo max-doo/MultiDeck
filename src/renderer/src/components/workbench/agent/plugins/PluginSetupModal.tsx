@@ -39,33 +39,46 @@ interface PluginSetupModalProps {
   onCompleted: () => void | Promise<void>
 }
 
-const CLI_STEPS: Array<{ id: Exclude<CliStep, 'done'>; label: string }> = [
-  { id: 'install', label: '安装 CLI' },
-  { id: 'init', label: '初始化应用' },
-  { id: 'login', label: '浏览器授权' },
-  { id: 'status', label: '验证登录态' }
-]
-
-const LOCAL_CLI_STEPS: Array<{ id: Exclude<CliStep, 'done'>; label: string }> = [
-  { id: 'install', label: '安装 CLI' }
-]
-
-function cliNeedsLogin(plugin: PluginView): boolean {
-  const runtime = plugin.manifest.cliRuntime
-  return Boolean(runtime && (runtime.statusCmd || runtime.initCmd || runtime.loginCmd))
+const CLI_GRID_CLASS_BY_COUNT: Record<number, string> = {
+  1: 'grid-cols-1',
+  2: 'grid-cols-2',
+  3: 'grid-cols-3',
+  4: 'grid-cols-4'
 }
 
 function cliStepsFor(plugin: PluginView): Array<{ id: Exclude<CliStep, 'done'>; label: string }> {
-  return cliNeedsLogin(plugin) ? CLI_STEPS : LOCAL_CLI_STEPS
+  const runtime = plugin.manifest.cliRuntime
+  const steps: Array<{ id: Exclude<CliStep, 'done'>; label: string }> = [
+    { id: 'install', label: '安装 CLI' }
+  ]
+  if (!runtime) return steps
+  if (runtime.initCmd?.length) steps.push({ id: 'init', label: '初始化应用' })
+  if (runtime.loginCmd?.length) steps.push({ id: 'login', label: '浏览器授权' })
+  if (runtime.statusCmd?.length) steps.push({ id: 'status', label: '验证登录态' })
+  return steps
+}
+
+function cliNeedsLogin(plugin: PluginView): boolean {
+  const runtime = plugin.manifest.cliRuntime
+  return Boolean(runtime && (runtime.statusCmd?.length || runtime.initCmd?.length || runtime.loginCmd?.length))
 }
 
 function initialCliStep(plugin: PluginView): CliStep {
   const state = plugin.cliState
+  const runtime = plugin.manifest.cliRuntime
   if (!state?.installed) return 'install'
   if (!cliNeedsLogin(plugin)) return 'done'
-  if (!state.configured) return 'init'
-  if (!state.loggedIn) return 'login'
-  return 'status'
+  if (runtime?.initCmd?.length && !state.configured) return 'init'
+  if (runtime?.loginCmd?.length && !state.loggedIn) return 'login'
+  if (runtime?.statusCmd?.length && !state.loggedIn) return 'status'
+  return 'done'
+}
+
+function nextCliStep(plugin: PluginView, completed: Exclude<CliStep, 'done'>): CliStep {
+  const steps = cliStepsFor(plugin)
+  const index = steps.findIndex((step) => step.id === completed)
+  if (index < 0 || index + 1 >= steps.length) return 'done'
+  return steps[index + 1].id
 }
 
 function fieldInputValue(
@@ -448,11 +461,15 @@ export function PluginSetupModal({
       }
       setCliRunning(false)
       await onChanged()
-      if (action === 'install') setCliStep(cliNeedsLogin(plugin) ? 'init' : 'done')
-      else if (action === 'init') setCliStep('login')
-      else if (action === 'login') setCliStep('status')
-      else if (action === 'status') setCliStep('done')
-      else if (action === 'logout') setCliStep('login')
+      if (action === 'logout') {
+        const runtime = plugin.manifest.cliRuntime
+        setCliStep(runtime?.loginCmd?.length ? 'login' : 'done')
+      } else if (action === 'install') {
+        const nextState = response.data?.state as { loggedIn?: boolean } | undefined
+        setCliStep(nextState?.loggedIn ? 'done' : nextCliStep(plugin, action))
+      } else {
+        setCliStep(nextCliStep(plugin, action))
+      }
     } catch (error) {
       setCliRunning(false)
       setCliError(error instanceof Error ? error.message : 'CLI 操作失败')
@@ -790,11 +807,21 @@ export function PluginSetupModal({
   )
 
   const renderCli = (): JSX.Element => {
+    const runtime = plugin.manifest.cliRuntime
     const steps = cliStepsFor(plugin)
     const needsLogin = cliNeedsLogin(plugin)
-    const binaryName = plugin.manifest.cliRuntime?.binaryName || '官方 CLI'
+    const hasInit = Boolean(runtime?.initCmd?.length)
+    const binaryName = runtime?.binaryName || '官方 CLI'
+    const gridClass = CLI_GRID_CLASS_BY_COUNT[steps.length] ?? 'grid-cols-3'
     const currentIndex = cliStep === 'done' ? steps.length : steps.findIndex((step) => step.id === cliStep)
     const activeStep = cliStep === 'done' ? null : cliStep
+    const bypassWarning =
+      runtime?.bypassWarning ||
+      `bypass 模式下，Shell 通道中的 ${binaryName} 会被自动放行；高风险操作不会再次确认。`
+    const setupHint =
+      runtime?.setupHint ||
+      (hasInit ? `首次初始化需在${plugin.manifest.vendor}开放平台创建个人应用；本机已安装的 ${binaryName} 会自动复用。` : '')
+    const updateAvailable = Boolean(plugin.cliState?.installed && plugin.cliState?.updateAvailable && plugin.cliState?.latestVersion)
     return (
       <div className="space-y-4">
         <div className="flex items-center gap-3 rounded-lg border border-border-subtle bg-surface-panel p-3">
@@ -804,7 +831,7 @@ export function PluginSetupModal({
           <div className="min-w-0 flex-1">
             <div className="text-label font-medium text-fg-primary">
               {binaryName}
-              {plugin.manifest.cliRuntime?.pinnedVersion ? ` ${plugin.manifest.cliRuntime.pinnedVersion}` : ''}
+              {runtime?.pinnedVersion ? ` ${runtime.pinnedVersion}` : ''}
             </div>
             <div className="text-caption text-fg-muted">
               {plugin.cliState?.installed
@@ -812,9 +839,19 @@ export function PluginSetupModal({
                 : '尚未安装'}
             </div>
           </div>
+          {updateAvailable && (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => void runCliAction('install')}
+              disabled={modalBusy}
+            >
+              更新至 {plugin.cliState?.latestVersion}
+            </Button>
+          )}
         </div>
         {needsLogin && (
-          <div className="grid grid-cols-4 gap-2">
+          <div className={`grid ${gridClass} gap-2`}>
             {steps.map((step, index) => {
               const complete = index < currentIndex
               const active = step.id === activeStep
@@ -839,11 +876,11 @@ export function PluginSetupModal({
           </div>
         )}
         <div className="rounded-lg border border-warning/30 bg-warning-tint/10 px-3 py-2 text-caption text-warning">
-          bypass 模式下，Shell 通道中的 {binaryName} 会被自动放行；高风险操作不会再次确认。
+          {bypassWarning}
         </div>
-        {needsLogin && (
+        {setupHint && (
           <div className="text-caption text-fg-muted">
-            首次初始化需在{plugin.manifest.vendor}开放平台创建个人应用；本机已安装的 {binaryName} 会自动复用。
+            {setupHint}
           </div>
         )}
         {cliMessage && <div className="text-caption text-fg-muted">{cliMessage}</div>}
@@ -885,7 +922,7 @@ export function PluginSetupModal({
                 : cliStep === 'init'
                   ? '初始化应用'
                   : cliStep === 'login'
-                    ? '打开浏览器授权'
+                    ? runtime?.loginLabel || '打开浏览器授权'
                     : '验证登录态'}
             </Button>
           ) : null}

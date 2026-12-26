@@ -11,6 +11,7 @@ import figmaSvg from './figma.svg?raw'
 import githubSvg from './github.svg?raw'
 import notionSvg from './notion.svg?raw'
 import atlassianSvg from './atlassian.svg?raw'
+import flowSvg from './flow.svg?raw'
 import feishuIcon from './feishu.png?url'
 import dingtalkIcon from './dingtalk.png?url'
 import tencentDocsIcon from './tencent-docs.ico?url'
@@ -37,6 +38,7 @@ const PLUGIN_BRAND_ASSETS: Record<string, PluginBrandAsset> = {
   github: { kind: 'svg', markup: normalizeSvg(githubSvg, true) },
   notion: { kind: 'svg', markup: normalizeSvg(notionSvg, true) },
   atlassian: { kind: 'svg', markup: normalizeSvg(atlassianSvg, true) },
+  flow: { kind: 'svg', markup: normalizeSvg(flowSvg, true) },
   feishu: { kind: 'img', src: feishuIcon },
   dingtalk: { kind: 'img', src: dingtalkIcon },
   tencent_docs: { kind: 'img', src: tencentDocsIcon },

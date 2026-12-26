@@ -3,7 +3,7 @@
  * 负责处理主进程与渲染进程之间的 IPC 通信
  */
 
-import { app, BrowserWindow, shell } from 'electron'
+import { app, BrowserWindow, session, shell } from 'electron'
 import { registerWindowShellIpc } from './ipc/windowShell'
 import type { IpcContext } from './ipc/context'
 import { registerGenofficeIpc } from './ipc/genoffice'
@@ -44,6 +44,7 @@ import { registerWorkspaceTeardownHook } from './services/workbenchService'
 import { setDiffReviewEventEmitter, setDiffReviewEnabledPredicate } from './services/diffReviewService'
 import { AgentSessionService } from './services/AgentSessionService'
 import { activateCuaDriverRuntime, deactivateCuaDriverRuntime } from './services/cuaDriverRuntime'
+import { addManagedRuntimePath, removeManagedRuntimePath } from './services/agentRuntimeEnv'
 import { PluginService } from './services/PluginService'
 import { TerminalService } from './services/TerminalService'
 import { formatTerminalUpdateBlocker } from './services/terminalActivity'
@@ -59,6 +60,30 @@ import type {
  * @param getMainWindow 获取主窗口的函数
  * @param openBrowserWindowInternal 打开内部浏览器窗口的函数
  */
+function parsePacProxyUrl(pac: string): string | null {
+    for (const segment of pac.split(';')) {
+      const trimmed = segment.trim()
+      if (!trimmed || /^DIRECT$/i.test(trimmed)) continue
+      const match = /^(PROXY|HTTPS|SOCKS5|SOCKS)\s+(\S+)$/i.exec(trimmed)
+      if (!match) continue
+      const scheme = match[1].toUpperCase()
+      const hostPort = match[2]
+      if (scheme === 'HTTPS') return `https://${hostPort}`
+      if (scheme === 'SOCKS5' || scheme === 'SOCKS') return `socks5://${hostPort}`
+      return `http://${hostPort}`
+    }
+    return null
+}
+
+async function resolveSystemProxyUrl(url: string): Promise<string | null> {
+    try {
+      const pac = await session.fromPartition('persist:shared').resolveProxy(url)
+      return parsePacProxyUrl(pac)
+    } catch {
+      return null
+    }
+}
+
 export async function registerIpcHandlers(
     store: Store<Record<string, unknown>>,
     getMainWindow: () => BrowserWindow | null,
@@ -69,12 +94,15 @@ export async function registerIpcHandlers(
     const historyManager = new HistoryManager(store)
     await historyManager.ready
     const agentSessionService = new AgentSessionService(store, () => getMainWindow()?.webContents ?? null)
+    agentSessionService.setFlowProxyResolver(() => resolveSystemProxyUrl('https://flow.google.com'))
     await agentSessionService.init()
+    const managedCliPathByPlugin = new Map<string, string>()
     const pluginService = new PluginService({
       store,
       agentDir: agentSessionService.getAgentDir(),
       mcpConfigService: agentSessionService.getMcpConfigService(),
       agentBridge: agentSessionService,
+      resolveProxy: resolveSystemProxyUrl,
       emitAuthEvent: (event) => {
         BrowserWindow.getAllWindows().forEach((window) => {
           if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
@@ -86,13 +114,28 @@ export async function registerIpcHandlers(
         void shell.openExternal(url)
       },
       onCliRuntimeChange: async ({ pluginId, installed, enabled, installDir }) => {
-        if (pluginId !== 'computer-use') return
-        if (installed && enabled) {
-          activateCuaDriverRuntime(installDir)
+        if (pluginId === 'computer-use') {
+          if (installed && enabled) {
+            activateCuaDriverRuntime(installDir)
+            return
+          }
+          await agentSessionService.stopCuaDriverHost()
+          deactivateCuaDriverRuntime()
           return
         }
-        await agentSessionService.stopCuaDriverHost()
-        deactivateCuaDriverRuntime()
+        const prevDir = managedCliPathByPlugin.get(pluginId)
+        if (installed && enabled) {
+          if (prevDir && prevDir !== installDir) removeManagedRuntimePath(prevDir)
+          managedCliPathByPlugin.set(pluginId, installDir)
+          addManagedRuntimePath(installDir)
+          return
+        }
+        if (prevDir) {
+          removeManagedRuntimePath(prevDir)
+          managedCliPathByPlugin.delete(pluginId)
+        } else {
+          removeManagedRuntimePath(installDir)
+        }
       }
     })
     await pluginService.init()

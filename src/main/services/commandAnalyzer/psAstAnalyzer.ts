@@ -15,7 +15,12 @@
  */
 
 import type { AstNodeInfo, AstParseResult } from './powershellAstHelper'
-import { gateExternalCommand, looksLikeInspectablePath, validateStaticCdTarget } from './externalCommandGate'
+import {
+  detectBypassApprovalCommand,
+  gateExternalCommand,
+  looksLikeInspectablePath,
+  validateStaticCdTarget
+} from './externalCommandGate'
 import { isSensitiveFilePath } from '../permissionPolicy'
 
 export interface PsAstVerdict {
@@ -25,6 +30,9 @@ export interface PsAstVerdict {
   cdTargets?: string[]
   commands: string[]
   rejectReason?: string
+  /** 高风险/扣费命令，即使在 bypass 模式也必须确认。 */
+  bypassRequiresApproval?: boolean
+  bypassReason?: string
 }
 
 // Sentinel whose leading `$` makes `inspectPath` mark dynamic targets `invalid`
@@ -444,6 +452,11 @@ export function analyzePowerShellAst(result: AstParseResult): PsAstVerdict {
         const name = normalizeCommandName(node.cmd)
         verdict.commands.push(name)
         const args = extractCommandArgs(node)
+        const bypassReason = detectBypassApprovalCommand(name, args)
+        if (bypassReason) {
+          verdict.bypassRequiresApproval = true
+          verdict.bypassReason ??= bypassReason
+        }
         const collectInspectableArgs = () => {
           for (const t of args) {
             if (/^\/[A-Za-z]/.test(t) && !/^\/\//.test(t)) continue

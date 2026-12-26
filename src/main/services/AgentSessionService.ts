@@ -322,6 +322,8 @@ export class AgentSessionService {
   private mcpConfigService: McpConfigService
   private cuaDriverHost: CuaDriverHost
   private computerUseIndicator: ComputerUseIndicator
+  private flowProxyResolver: (() => Promise<string | null>) | null = null
+  private cachedFlowProxyUrl: string | null = null
   private mcpCredentialStore: KernelMcpCredentialStore | null = null
   private mcpBridgeError: string | null = null
   private defaultBaseUrls = new Map<string, string>()
@@ -1039,6 +1041,8 @@ export class AgentSessionService {
         join(this.agentDir, 'mcp.json'),
         join(this.agentDir, 'mcp-auth.json'),
         join(this.agentDir, 'bin'),
+        join(this.agentDir, 'plugins'),
+        ...(this.flowProfileProtectedRoots()),
         this.store.path,
         join(dirname(this.store.path), 'Partitions')
       ],
@@ -1376,7 +1380,10 @@ export class AgentSessionService {
     // Agent（外部 agent 专属），但入口接线与文档归属是两件事。
     const cliBundle = getCliBundlePath()
     const multideckHostExe = cliBundle && existsSync(process.execPath) ? process.execPath : null
-    const needsHook = nodeHostExe !== null || (multideckHostExe !== null && cliBundle !== null)
+    const needsHook =
+      nodeHostExe !== null ||
+      (multideckHostExe !== null && cliBundle !== null) ||
+      this.flowProxyResolver !== null
     const spawnHook = needsHook
       ? (context: { command: string; cwd: string; env: NodeJS.ProcessEnv }) => {
           const lines: string[] = []
@@ -1401,8 +1408,24 @@ export class AgentSessionService {
               lines.push(`multideck() { ELECTRON_RUN_AS_NODE=1 '${escapedExe}' '${escapedBundle}' "$@"; }`)
             }
           }
-          if (lines.length === 0) return context
-          return { ...context, command: lines.join('\n') + '\n' + context.command }
+          let nextEnv = context.env
+          if (this.cachedFlowProxyUrl && /\b(?:gflow|gflow-cli)(?:\.cmd|\.exe)?\b/i.test(context.command)) {
+            const envCopy: NodeJS.ProcessEnv = { ...context.env }
+            let changed = false
+            for (const key of ['HTTPS_PROXY', 'HTTP_PROXY', 'GFLOW_CLI_BROWSER_PROXY']) {
+              if (!envCopy[key] || !envCopy[key]?.trim()) {
+                envCopy[key] = this.cachedFlowProxyUrl
+                changed = true
+              }
+            }
+            if (changed) nextEnv = envCopy
+          }
+          if (lines.length === 0 && nextEnv === context.env) return context
+          return {
+            ...context,
+            env: nextEnv,
+            ...(lines.length > 0 ? { command: lines.join('\n') + '\n' + context.command } : {})
+          }
         }
       : undefined
     // createPowerShellToolDefinition returns a ToolDefinition specialized to the
@@ -1965,6 +1988,36 @@ export class AgentSessionService {
     this.writeSessionPref('modelId', sessionId, resolved.modelId)
   }
 
+  private flowProfileProtectedRoots(): string[] {
+    if (process.platform === 'win32') {
+      return process.env.LOCALAPPDATA ? [join(process.env.LOCALAPPDATA, 'ffroliva', 'gflow-cli')] : []
+    }
+    if (process.platform === 'darwin') {
+      return [join(homedir(), 'Library', 'Application Support', 'gflow-cli')]
+    }
+    return [join(process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share'), 'gflow-cli')]
+  }
+
+  public setFlowProxyResolver(resolver: () => Promise<string | null>): void {
+    this.flowProxyResolver = resolver
+    void this.refreshFlowProxyUrl()
+  }
+
+  private async refreshFlowProxyUrl(): Promise<void> {
+    if (!this.flowProxyResolver) return
+    try {
+      this.cachedFlowProxyUrl = await this.flowProxyResolver()
+    } catch {
+      this.cachedFlowProxyUrl = null
+    }
+  }
+
+  private isFlowCliCommand(toolName: string, args: Record<string, unknown>): boolean {
+    if (!SHELL_TOOLS.has(toolName)) return false
+    const command = args.command ?? args.cmd ?? args.script
+    return typeof command === 'string' && /\b(?:gflow|gflow-cli)(?:\.cmd|\.exe)?\b/i.test(command)
+  }
+
   private isCuaDriverCommand(toolName: string, args: Record<string, unknown>): boolean {
     if (!SHELL_TOOLS.has(toolName)) return false
     const command = args.command ?? args.cmd ?? args.script
@@ -2083,6 +2136,9 @@ export class AgentSessionService {
       }
 
       if (!active || signal?.aborted) return { block: true, reason: '会话已结束' }
+      if (this.isFlowCliCommand(toolName, args)) {
+        await this.refreshFlowProxyUrl()
+      }
       if (this.isCuaDriverCommand(toolName, args)) {
         const ready = await this.cuaDriverHost.start()
         if (!ready) {

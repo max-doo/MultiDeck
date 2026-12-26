@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest'
 import { listPluginManifests } from './pluginRegistry'
 
 describe('pluginRegistry', () => {
-  it('首批包含 11 款插件且标识、服务名唯一', () => {
+  it('首批包含 12 款插件且标识、服务名唯一', () => {
     const plugins = listPluginManifests()
-    expect(plugins).toHaveLength(11)
+    expect(plugins).toHaveLength(12)
     expect(plugins[0]?.id).toBe('computer-use')
     expect(new Set(plugins.map((plugin) => plugin.id)).size).toBe(plugins.length)
     const serverNames = plugins.flatMap((plugin) =>
@@ -49,7 +49,36 @@ describe('pluginRegistry', () => {
     expect(assets['win32-x64']?.binaryRelPath).toBe('cua-driver.exe')
     expect(assets['darwin-arm64']?.binaryRelPath).toBe('cua-driver')
     expect(assets['darwin-arm64']?.archiveType).toBe('tar.gz')
+    expect(assets['darwin-arm64']?.darwinAppBundleShim?.appBinaryRelPath).toBe(
+      'CuaDriver.app/Contents/MacOS/cua-driver'
+    )
+    expect(assets['darwin-x64']?.darwinAppBundleShim?.appBinaryRelPath).toBe(
+      'CuaDriver.app/Contents/MacOS/cua-driver'
+    )
     expect(assets['linux-x64']?.binaryRelPath).toBe('cua-driver')
+  })
+
+  it('Google Flow 使用便携目录包、自定义状态超时与免初始化 3 步登录契约', () => {
+    const flow = listPluginManifests().find((plugin) => plugin.id === 'flow')
+    expect(flow?.carrier).toBe('cli')
+    expect(flow?.category).toBe('media')
+    expect(flow?.skills).toEqual(['flow-cli'])
+    expect(flow?.cliRuntime?.pinnedVersion).toBe('0.123.0-portable.1')
+    expect(flow?.cliRuntime?.initCmd).toBeUndefined()
+    expect(flow?.cliRuntime?.loginCmd).toEqual(['auth', 'login', '--browser', 'chrome'])
+    expect(flow?.cliRuntime?.logoutCmd).toEqual(['auth', 'logout', '--yes'])
+    expect(flow?.cliRuntime?.statusTimeoutMs).toBe(30_000)
+    const assets = flow?.cliRuntime?.assets ?? {}
+    expect(assets['win32-x64']).toBeDefined()
+    expect(assets['linux-x64']).toBeDefined()
+    for (const asset of Object.values(assets)) {
+      expect(asset?.layout).toBe('directory')
+      expect(asset?.maxExtractedFiles).toBe(12000)
+      expect(asset?.sha256).toMatch(/^[a-f0-9]{64}$/)
+      expect(asset?.url).toMatch(
+        /^https:\/\/github\.com\/max-doo\/multideck-flow-cli\/releases\/download\/v0\.123\.0-portable\.1\//
+      )
+    }
   })
 
   it('Context7 保留免 Key 与 API Key，同时支持 OAuth 地址', () => {

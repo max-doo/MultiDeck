@@ -11,7 +11,11 @@
 import { existsSync, lstatSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, relative, resolve } from 'node:path'
-import { gateExternalCommand, looksLikeInspectablePath } from './commandAnalyzer/externalCommandGate'
+import {
+  detectBypassApprovalCommand,
+  gateExternalCommand,
+  looksLikeInspectablePath
+} from './commandAnalyzer/externalCommandGate'
 
 
 export const MODE_IDS = ['auto', 'bypass'] as const
@@ -974,6 +978,25 @@ export function analyzeCommand(
             ? 'command-high-risk-shape'
             : 'command-unknown'
           : undefined
+  let fallbackBypassReason: string | undefined
+  if (!analyzerVerdict?.bypassRequiresApproval) {
+    if (executable) fallbackBypassReason = detectBypassApprovalCommand(executable, args) ?? undefined
+    if (!fallbackBypassReason && /[;&|\r\n]/.test(normalized)) {
+      for (const segment of normalized.split(/[;&|\r\n]+/)) {
+        const segTokens = commandTokens(segment.trim())
+        if (segTokens.length === 0) continue
+        const segExec = commandExecutable(segment.trim())
+        if (!segExec) continue
+        const hit = detectBypassApprovalCommand(segExec, segTokens.slice(1))
+        if (hit) {
+          fallbackBypassReason = hit
+          break
+        }
+      }
+    }
+  }
+  const bypassRequiresApproval = Boolean(analyzerVerdict?.bypassRequiresApproval || fallbackBypassReason)
+  const bypassReason = analyzerVerdict?.bypassReason ?? fallbackBypassReason
   return {
     command,
     normalized,
@@ -993,8 +1016,8 @@ export function analyzeCommand(
     requiresApproval:
       !astReadOnly &&
       (astRejected || (!readOnly && (syntaxRisk || !executable || !KNOWN_COMMANDS.has(executable)))),
-    bypassRequiresApproval: analyzerVerdict?.bypassRequiresApproval || undefined,
-    bypassReason: analyzerVerdict?.bypassReason,
+    bypassRequiresApproval: bypassRequiresApproval || undefined,
+    bypassReason,
     highRisk,
     reason: astReadOnly
       ? undefined

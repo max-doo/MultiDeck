@@ -19,6 +19,7 @@ const MAX_ARCHIVE_BYTES = 512 * 1024 * 1024
 const MAX_EXTRACTED_BYTES = 768 * 1024 * 1024
 const MAX_EXTRACTED_FILES = 2000
 const PROBE_TIMEOUT_MS = 10_000
+const INSPECT_CACHE_TTL_MS = 60_000
 const ACTION_TIMEOUT_MS = 180_000
 const BYTES_PER_MB = 1024 * 1024
 
@@ -231,7 +232,7 @@ async function readZipEntries(
 
 /**
  * 目录级解包：校验归档内路径安全，去掉统一顶层目录，保留 POSIX 可执行位。
- * macOS 官方包只含签名后的 `CuaDriver.app`，这里补一个统一入口 shim。
+ * 若 asset 声明了 darwinAppBundleShim，macOS 下在 binaryRelPath 生成指向 .app 内部二进制的 exec shim。
  */
 export async function extractDirectoryPackage(
   asset: CliRuntimeAsset,
@@ -242,7 +243,7 @@ export async function extractDirectoryPackage(
 ): Promise<void> {
   const resolvedLimits = {
     maxTotalBytes: limits.maxTotalBytes ?? MAX_EXTRACTED_BYTES,
-    maxFiles: limits.maxFiles ?? MAX_EXTRACTED_FILES
+    maxFiles: limits.maxFiles ?? asset.maxExtractedFiles ?? MAX_EXTRACTED_FILES
   }
   const rawEntries = asset.archiveType === 'tar.gz'
     ? readTarEntries(archive, resolvedLimits)
@@ -259,14 +260,15 @@ export async function extractDirectoryPackage(
     await writeFile(target, entry.data ?? Buffer.alloc(0))
     if (platform !== 'win32') await chmod(target, (entry.mode & 0o777) | 0o600)
   }
-  if (platform === 'darwin') {
-    const appBinary = join(destDir, 'CuaDriver.app', 'Contents', 'MacOS', 'cua-driver')
-    if (!existsSync(appBinary)) throw new Error('macOS CUA CLI 包缺少 CuaDriver.app')
-    const shimPath = join(destDir, asset.binaryRelPath)
+  if (platform === 'darwin' && asset.darwinAppBundleShim) {
+    const appBinaryRel = assertSafeArchivePath(asset.darwinAppBundleShim.appBinaryRelPath)
+    const appBinary = join(destDir, appBinaryRel)
+    if (!existsSync(appBinary)) throw new Error(`macOS CLI 包缺少 ${appBinaryRel}`)
+    const shimPath = join(destDir, assertSafeArchivePath(asset.binaryRelPath))
     const shim = [
       '#!/bin/sh',
       'DIR="$(cd "$(dirname "$0")" && pwd)"',
-      'exec "$DIR/CuaDriver.app/Contents/MacOS/cua-driver" "$@"',
+      `exec "$DIR/${appBinaryRel}" "$@"`,
       ''
     ].join('\n')
     await writeFile(shimPath, shim, 'utf8')
@@ -367,31 +369,40 @@ async function terminateTree(child: ChildProcess): Promise<void> {
 export class PluginCliRuntime {
   private readonly active = new Map<string, ActiveAction>()
   private readonly children = new Set<ChildProcess>()
+  private readonly inspectCache = new Map<string, { at: number; state: PluginCliState }>()
 
   constructor(
     private readonly agentDir: string,
     private readonly emit: (event: PluginAuthEvent) => void,
-    private readonly openExternal: (url: string) => void
+    private readonly openExternal: (url: string) => void,
+    private readonly resolveProxy?: (url: string) => Promise<string | null>
   ) {}
 
   private managedPath(manifest: PluginManifest): string {
     return join(this.agentDir, 'bin', binaryFileName(manifest))
   }
 
-  private managedDirectory(manifest: PluginManifest): string {
+  private managedDirectory(manifest: PluginManifest, versionOverride?: string): string {
     const runtime = manifest.cliRuntime
     if (!runtime) throw new Error('插件未定义 CLI 运行时')
-    return join(this.agentDir, 'plugins', manifest.id, runtime.pinnedVersion)
+    return join(this.agentDir, 'plugins', manifest.id, versionOverride ?? runtime.pinnedVersion)
+  }
+
+  private invalidateCache(pluginId: string): void {
+    const prefix = `${pluginId}:`
+    for (const key of this.inspectCache.keys()) {
+      if (key.startsWith(prefix)) this.inspectCache.delete(key)
+    }
   }
 
   /** 目录包的受管安装目录；单文件二进制包返回 null。 */
-  public getManagedInstallDir(manifest: PluginManifest): string | null {
+  public getManagedInstallDir(manifest: PluginManifest, installedVersion?: string): string | null {
     const asset = assetForPlatform(manifest)
-    return asset?.layout === 'directory' ? this.managedDirectory(manifest) : null
+    return asset?.layout === 'directory' ? this.managedDirectory(manifest, installedVersion) : null
   }
 
-  public isInstalled(manifest: PluginManifest): boolean {
-    const dir = this.getManagedInstallDir(manifest)
+  public isInstalled(manifest: PluginManifest, installedVersion?: string): boolean {
+    const dir = this.getManagedInstallDir(manifest, installedVersion)
     if (dir) {
       const asset = assetForPlatform(manifest)
       return Boolean(asset) && existsSync(join(dir, asset!.binaryRelPath))
@@ -399,13 +410,17 @@ export class PluginCliRuntime {
     return existsSync(this.managedPath(manifest))
   }
 
-  private resolveCommand(manifest: PluginManifest): { command: string; source: 'managed' | 'system' } | null {
-    const dir = this.getManagedInstallDir(manifest)
+  private resolveCommand(
+    manifest: PluginManifest,
+    installedVersion?: string
+  ): { command: string; source: 'managed' | 'system' } | null {
+    const dir = this.getManagedInstallDir(manifest, installedVersion)
     if (dir) {
       const asset = assetForPlatform(manifest)
       if (!asset) return null
       const managed = join(dir, asset.binaryRelPath)
-      return existsSync(managed) ? { command: managed, source: 'managed' } : null
+      if (existsSync(managed)) return { command: managed, source: 'managed' }
+      return null
     }
     const managed = this.managedPath(manifest)
     if (existsSync(managed)) return { command: managed, source: 'managed' }
@@ -415,37 +430,92 @@ export class PluginCliRuntime {
     return system ? { command: system, source: 'system' } : null
   }
 
-  public async inspect(manifest: PluginManifest): Promise<PluginCliState> {
-    const resolved = this.resolveCommand(manifest)
+  private async resolveSpawnEnv(manifest: PluginManifest): Promise<NodeJS.ProcessEnv | undefined> {
+    const runtime = manifest.cliRuntime
+    if (!runtime?.injectSystemProxy || !runtime.proxyProbeUrl || !this.resolveProxy) {
+      return undefined
+    }
+    let proxyUrl: string | null = null
+    try {
+      proxyUrl = await this.resolveProxy(runtime.proxyProbeUrl)
+    } catch {
+      return undefined
+    }
+    if (!proxyUrl) return undefined
+    const envNames = runtime.proxyEnvNames ?? ['HTTPS_PROXY', 'HTTP_PROXY']
+    const nextEnv: NodeJS.ProcessEnv = { ...process.env }
+    let changed = false
+    for (const key of envNames) {
+      if (!nextEnv[key] || !nextEnv[key]?.trim()) {
+        nextEnv[key] = proxyUrl
+        changed = true
+      }
+    }
+    return changed ? nextEnv : undefined
+  }
+
+  public async inspect(
+    manifest: PluginManifest,
+    options: { installedVersion?: string; force?: boolean } = {}
+  ): Promise<PluginCliState> {
+    const resolved = this.resolveCommand(manifest, options.installedVersion)
     if (!resolved) return { installed: false, source: 'none' }
+    const cacheKey = `${manifest.id}:${resolved.command}`
+    const cached = this.inspectCache.get(cacheKey)
+    if (!options.force && cached && Date.now() - cached.at < INSPECT_CACHE_TTL_MS) {
+      return { ...cached.state }
+    }
     const runtime = manifest.cliRuntime!
     try {
-      const versionResult = await this.runCommand(manifest.id, resolved.command, runtime.probeCmd, PROBE_TIMEOUT_MS)
+      const spawnEnv = await this.resolveSpawnEnv(manifest)
+      const probeTimeout = Math.max(PROBE_TIMEOUT_MS, runtime.statusTimeoutMs ?? PROBE_TIMEOUT_MS)
+      const versionResult = await this.runCommand(
+        manifest.id,
+        resolved.command,
+        runtime.probeCmd,
+        probeTimeout,
+        { env: spawnEnv, autoOpenUrls: false }
+      )
       const version = `${versionResult.stdout}\n${versionResult.stderr}`.trim().split(/\r?\n/)[0]
       if (!runtime.statusCmd) {
-        return {
+        const state: PluginCliState = {
           installed: true,
           source: resolved.source,
           ...(version ? { version } : {})
         }
+        this.inspectCache.set(cacheKey, { at: Date.now(), state })
+        return { ...state }
       }
       let loggedIn: boolean | undefined
-      let configured: boolean | undefined
+      let configured: boolean | undefined = runtime.initCmd ? undefined : true
       try {
-        const statusResult = await this.runCommand(manifest.id, resolved.command, runtime.statusCmd, PROBE_TIMEOUT_MS)
+        const statusTimeout = runtime.statusTimeoutMs ?? PROBE_TIMEOUT_MS
+        const statusResult = await this.runCommand(
+          manifest.id,
+          resolved.command,
+          runtime.statusCmd,
+          statusTimeout,
+          { env: spawnEnv, autoOpenUrls: false }
+        )
         const statusText = `${statusResult.stdout}\n${statusResult.stderr}`
-        loggedIn = statusResult.code === 0 && !/not\s+logged|未登录|login required/i.test(statusText)
-        configured = !/not\s+configured|未配置|config required/i.test(statusText)
+        loggedIn =
+          statusResult.code === 0 &&
+          !/not\s+logged|未登录|login required|"authenticated"\s*:\s*false/i.test(statusText)
+        if (runtime.initCmd) {
+          configured = !/not\s+configured|未配置|config required/i.test(statusText)
+        }
       } catch {
         loggedIn = false
       }
-      return {
+      const state: PluginCliState = {
         installed: true,
         source: resolved.source,
         ...(version ? { version } : {}),
         configured,
         loggedIn
       }
+      this.inspectCache.set(cacheKey, { at: Date.now(), state })
+      return { ...state }
     } catch (error) {
       return {
         installed: true,
@@ -495,7 +565,9 @@ export class PluginCliRuntime {
       if (asset.layout === 'directory') {
         const extractDir = join(workDir, 'extract')
         this.emit({ pluginId: manifest.id, channel: 'cli', phase: 'progress', message: '正在解压' })
-        await extractDirectoryPackage(asset, archive, extractDir, process.platform)
+        await extractDirectoryPackage(asset, archive, extractDir, process.platform, {
+          maxFiles: asset.maxExtractedFiles ?? MAX_EXTRACTED_FILES
+        })
         if (!existsSync(join(extractDir, asset.binaryRelPath))) {
           throw new Error(`压缩包中未找到 ${asset.binaryRelPath}`)
         }
@@ -520,6 +592,7 @@ export class PluginCliRuntime {
         }
         ensureAgentBinPath(this.agentDir)
       }
+      this.invalidateCache(manifest.id)
       this.emit({ pluginId: manifest.id, channel: 'cli', phase: 'completed', message: 'CLI 已安装' })
     } catch (error) {
       const cancelled = action.controller.signal.aborted
@@ -551,8 +624,9 @@ export class PluginCliRuntime {
   }
 
   /** 卸载时删除受管二进制或目录包；目录删除前调用方必须先停掉占用文件的进程。 */
-  public async removeManaged(manifest: PluginManifest): Promise<void> {
-    const dir = this.getManagedInstallDir(manifest)
+  public async removeManaged(manifest: PluginManifest, installedVersion?: string): Promise<void> {
+    this.invalidateCache(manifest.id)
+    const dir = this.getManagedInstallDir(manifest, installedVersion)
     if (dir) {
       await rm(join(this.agentDir, 'plugins', manifest.id), {
         recursive: true,
@@ -567,11 +641,12 @@ export class PluginCliRuntime {
 
   public async runAction(
     manifest: PluginManifest,
-    actionName: 'init' | 'login' | 'status' | 'logout'
+    actionName: 'init' | 'login' | 'status' | 'logout',
+    installedVersion?: string
   ): Promise<CommandResult> {
     const runtime = manifest.cliRuntime
     if (!runtime) throw new Error('插件未定义 CLI 运行时')
-    const resolved = this.resolveCommand(manifest)
+    const resolved = this.resolveCommand(manifest, installedVersion)
     if (!resolved) throw new Error(`请先安装 ${manifest.name} CLI`)
     const command = actionName === 'init'
       ? runtime.initCmd
@@ -582,7 +657,7 @@ export class PluginCliRuntime {
           : runtime.statusCmd
     if (!command) {
       if (actionName === 'status') {
-        const state = await this.inspect(manifest)
+        const state = await this.inspect(manifest, { installedVersion, force: true })
         if (!state.installed || state.lastError) {
           throw new Error(state.lastError || `${manifest.name} CLI 未安装`)
         }
@@ -591,15 +666,21 @@ export class PluginCliRuntime {
       }
       throw new Error('CLI 不支持该操作')
     }
+    this.invalidateCache(manifest.id)
     const action = this.begin(manifest.id)
     this.emit({ pluginId: manifest.id, channel: 'cli', phase: 'started', message: `正在执行 ${actionName}` })
     try {
+      const spawnEnv = await this.resolveSpawnEnv(manifest)
+      const timeoutMs = actionName === 'status'
+        ? (runtime.statusTimeoutMs ?? PROBE_TIMEOUT_MS)
+        : ACTION_TIMEOUT_MS
+      const autoOpenUrls = actionName === 'init' || actionName === 'login'
       const result = await this.runCommand(
         manifest.id,
         resolved.command,
         command,
-        actionName === 'status' ? PROBE_TIMEOUT_MS : ACTION_TIMEOUT_MS,
-        action
+        timeoutMs,
+        { action, env: spawnEnv, autoOpenUrls }
       )
       if (result.timedOut) {
         throw new Error('CLI 操作超时')
@@ -612,6 +693,7 @@ export class PluginCliRuntime {
         const message = result.stderr.trim() || result.stdout.trim() || `CLI 退出码 ${result.code ?? '未知'}`
         throw new Error(message)
       }
+      this.invalidateCache(manifest.id)
       this.emit({ pluginId: manifest.id, channel: 'cli', phase: 'completed' })
       return result
     } catch (error) {
@@ -659,22 +741,25 @@ export class PluginCliRuntime {
     command: string,
     args: string[],
     timeoutMs: number,
-    providedAction?: ActiveAction
+    options: { action?: ActiveAction; env?: NodeJS.ProcessEnv; autoOpenUrls?: boolean } = {}
   ): Promise<CommandResult> {
     return new Promise((resolve, reject) => {
-      const action = providedAction ?? { controller: new AbortController(), child: null }
+      const action = options.action ?? { controller: new AbortController(), child: null }
+      const autoOpenUrls = options.autoOpenUrls === true
       const useShell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(command)
       const child = useShell
         ? spawn(shellCommand(command, args), {
             shell: true,
             windowsHide: true,
             detached: process.platform !== 'win32',
-            stdio: ['ignore', 'pipe', 'pipe']
+            stdio: ['ignore', 'pipe', 'pipe'],
+            ...(options.env ? { env: options.env } : {})
           })
         : spawn(command, args, {
             windowsHide: true,
             detached: process.platform !== 'win32',
-            stdio: ['ignore', 'pipe', 'pipe']
+            stdio: ['ignore', 'pipe', 'pipe'],
+            ...(options.env ? { env: options.env } : {})
           })
       this.children.add(child)
       action.child = child
@@ -693,11 +778,13 @@ export class PluginCliRuntime {
         if (target === 'stdout') stdout += text
         else stderr += text
         const cleanText = stripAnsi(text)
-        for (const url of extractUrls(cleanText)) {
-          if (seenUrls.has(url)) continue
-          seenUrls.add(url)
-          this.emit({ pluginId, channel: 'cli', phase: 'auth_url', authUrl: url, message: url })
-          this.openExternal(url)
+        if (autoOpenUrls) {
+          for (const url of extractUrls(cleanText)) {
+            if (seenUrls.has(url)) continue
+            seenUrls.add(url)
+            this.emit({ pluginId, channel: 'cli', phase: 'auth_url', authUrl: url, message: url })
+            this.openExternal(url)
+          }
         }
         const line = cleanText.trim()
         if (line) this.emit({ pluginId, channel: 'cli', phase: 'output', message: line })

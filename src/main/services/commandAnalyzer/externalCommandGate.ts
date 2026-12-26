@@ -286,10 +286,83 @@ function gitConfigFilePaths(args: readonly string[]): string[] {
   return paths
 }
 
+const FLOW_HEADS = new Set(['gflow', 'gflow-cli', 'flow'])
+const FLOW_GLOBAL_VALUE_FLAGS = new Set(['--env-file'])
+const FLOW_READ_ONLY_TOP_COMMANDS = new Set([
+  'models', 'capabilities', 'doctor', 'docs'
+])
+const FLOW_READ_ONLY_VIDEO_FREE_SUBS = new Set(['assemble', 'captions', 'transcribe', '--help', '-h'])
+const FLOW_FREE_MOVIE_SUBS = new Set(['template', '--help', '-h'])
+
+function parseFlowSubcommands(args: readonly string[]): {
+  top?: string
+  sub?: string
+  rest: readonly string[]
+} {
+  let index = 0
+  while (index < args.length) {
+    const raw = args[index]
+    const lower = raw.toLowerCase()
+    if (FLOW_GLOBAL_VALUE_FLAGS.has(lower)) {
+      index += 2
+      continue
+    }
+    if (lower.startsWith('--env-file=')) {
+      index += 1
+      continue
+    }
+    if (lower === '-v' || lower === '--verbose') {
+      index += 1
+      continue
+    }
+    break
+  }
+  const top = args[index]?.toLowerCase()
+  const sub = args[index + 1]?.toLowerCase()
+  return {
+    top,
+    sub,
+    rest: args.slice(index + 1)
+  }
+}
+
+/**
+ * 识别即使在 bypass 模式下也必须经人工确认的高风险/扣费子命令（Bash 与 PowerShell 共用）。
+ * 返回非空字符串表示需要拦截并作为 bypassReason 展示。
+ */
+export function detectBypassApprovalCommand(
+  head: string,
+  args: readonly string[]
+): string | null {
+  const normalizedHead = head.toLowerCase().replace(/^.*[\\/]/, '').replace(/\.(?:exe|cmd|bat|ps1)$/i, '')
+  if (!FLOW_HEADS.has(normalizedHead)) return null
+  const { top, sub } = parseFlowSubcommands(args)
+  if (!top || top === '-v' || top === '--version' || top === '-h' || top === '--help') return null
+  if (sub === '--help' || sub === '-h') return null
+  if (top === 'video') {
+    if (sub && FLOW_READ_ONLY_VIDEO_FREE_SUBS.has(sub)) return null
+    return 'Google Flow 视频生成/编辑命令（gflow video）会消耗账号积分，即使在 bypass 模式下也需人工确认。'
+  }
+  if (top === 'movie') {
+    if (sub && FLOW_FREE_MOVIE_SUBS.has(sub)) return null
+    return 'Google Flow 多镜头影片命令（gflow movie）会消耗账号积分，即使在 bypass 模式下也需人工确认。'
+  }
+  if (top === 'audio' || top === 'voice') {
+    return `Google Flow 音频/语音生成命令（gflow ${top}）可能消耗账号积分，即使在 bypass 模式下也需人工确认。`
+  }
+  if (top === 'scene' && sub === 'create') {
+    return 'Google Flow 场景合成命令（gflow scene create）可能消耗账号积分，即使在 bypass 模式下也需人工确认。'
+  }
+  if (top === 'auth' && sub === 'logout') {
+    return '删除 Google Flow 登录态（gflow auth logout）不可逆，即使在 bypass 模式下也需人工确认。'
+  }
+  return null
+}
+
 /**
  * Evaluate a known external command (`git`, `npm`, `pnpm`, `node`, `python`,
- * `python3`, `py`, `tsc`, `find`, `fd`, `rg`, `sort`, `yq`). Returns `null`
- * if `head` is not one of the gated executables.
+ * `python3`, `py`, `tsc`, `find`, `fd`, `rg`, `sort`, `yq`, `gflow`,
+ * `gflow-cli`, `flow`). Returns `null` if `head` is not one of the gated executables.
  */
 export function gateExternalCommand(
   head: string,
@@ -297,6 +370,32 @@ export function gateExternalCommand(
   isSensitive: (normalized: string, input: string) => boolean
 ): ExternalGateResult | null {
   switch (head) {
+    case 'gflow':
+    case 'gflow-cli':
+    case 'flow': {
+      const { top, sub, rest } = parseFlowSubcommands(args)
+      if (!top) return DENY
+      if (top === '-v' || top === '--version' || top === '-h' || top === '--help') {
+        return { allowed: true, pathArgs: [] }
+      }
+      if (sub === '-h' || sub === '--help') {
+        return { allowed: true, pathArgs: [] }
+      }
+      if (FLOW_READ_ONLY_TOP_COMMANDS.has(top)) {
+        return { allowed: true, pathArgs: [] }
+      }
+      if (top === 'auth' && (sub === 'status' || sub === 'list')) {
+        return { allowed: true, pathArgs: [] }
+      }
+      if (top === 'telemetry' && (sub === 'status' || sub === 'show')) {
+        return { allowed: true, pathArgs: [] }
+      }
+      if (top === 'credits' && (sub === 'user' || sub === 'list')) {
+        const hasRefresh = rest.some((arg) => arg.toLowerCase() === '--refresh')
+        return hasRefresh ? DENY : { allowed: true, pathArgs: [] }
+      }
+      return DENY
+    }
     case 'git': {
       const { sub, subIdx, pathArgs, unsafeGlobalFlag } = gitSubcommandAndPaths(args)
       if (unsafeGlobalFlag || !sub) return DENY

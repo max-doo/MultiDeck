@@ -1,6 +1,6 @@
 export type PluginCarrier = 'mcp' | 'cli'
 
-export type PluginCategory = 'collaboration' | 'notes' | 'search' | 'dev_design' | 'automation'
+export type PluginCategory = 'collaboration' | 'notes' | 'search' | 'dev_design' | 'automation' | 'media'
 
 export type PluginStatus =
   | 'not_installed'
@@ -75,18 +75,47 @@ export interface CliRuntimeAsset {
    * 可执行权限；缺省为单文件二进制包，只抽取 binaryRelPath 到 agentDir/bin/。
    */
   layout?: 'directory'
+  /** 目录包允许的最大解压文件数（缺省使用运行时默认值 2000）。 */
+  maxExtractedFiles?: number
+  /** macOS 目录包内嵌 .app 时声明实际二进制路径，解包后在 binaryRelPath 处生成 exec shim。 */
+  darwinAppBundleShim?: {
+    appBinaryRelPath: string
+  }
+}
+
+export type CliPluginPlatformKey = 'win32-x64' | 'darwin-arm64' | 'darwin-x64' | 'linux-x64'
+
+export interface CliPluginIndexEntry {
+  pinnedVersion: string
+  assets: Partial<Record<CliPluginPlatformKey, CliRuntimeAsset>>
+}
+
+export interface CliPluginIndex {
+  schemaVersion: 1
+  generatedAt: string
+  plugins: Record<string, CliPluginIndexEntry>
 }
 
 export interface CliRuntimeTemplate {
   binaryName: string
   pinnedVersion: string
-  assets: Partial<Record<'win32-x64' | 'darwin-arm64' | 'darwin-x64' | 'linux-x64', CliRuntimeAsset>>
+  assets: Partial<Record<CliPluginPlatformKey, CliRuntimeAsset>>
   probeCmd: string[]
   /** 需要交互登录的 CLI 才提供；缺省表示装好即就绪、无登录态。 */
   statusCmd?: string[]
+  /** 覆盖 statusCmd 探测超时（毫秒），默认 10s。 */
+  statusTimeoutMs?: number
   initCmd?: string[]
   loginCmd?: string[]
   logoutCmd?: string[]
+  /** 是否在执行 CLI 子进程时注入 Electron resolveProxy 解析到的系统代理。 */
+  injectSystemProxy?: boolean
+  proxyProbeUrl?: string
+  proxyEnvNames?: string[]
+  /** 安装向导中自定义的说明、bypass 风险提示与登录按钮文案。 */
+  setupHint?: string
+  bypassWarning?: string
+  loginLabel?: string
 }
 
 export interface PluginManifest {
@@ -122,6 +151,9 @@ export interface PluginCliState {
   installed: boolean
   source: 'managed' | 'system' | 'none'
   version?: string
+  installedVersion?: string
+  latestVersion?: string
+  updateAvailable?: boolean
   configured?: boolean
   loggedIn?: boolean
   lastError?: string

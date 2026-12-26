@@ -36,8 +36,10 @@ import {
   resolvePluginAuthSpec
 } from './plugins/pluginConfig'
 import { PluginCliRuntime } from './plugins/pluginCliRuntime'
+import { CliPluginCatalog, applyCliPluginIndex } from './plugins/pluginCliCatalog'
 import { getPluginManifest, listPluginManifests } from './plugins/pluginRegistry'
 import { getPluginAssetsRoot } from './bundledSkills'
+import { getUpdateBuildConfig } from '../updater/buildConfig'
 
 const PLUGIN_STORE_KEY = 'agent_plugins'
 const PROBE_TIMEOUT_MS = 10_000
@@ -59,7 +61,7 @@ export interface PluginServiceDeps {
   emitAuthEvent: (event: PluginAuthEvent) => void
   openExternal: (url: string) => void
   /**
-   * 受管 CLI 目录包（如 Computer Use）的运行时状态变化：安装/启用/停用/卸载/启动对账。
+   * 受管 CLI 目录包（如 Computer Use / Flow）的运行时状态变化：安装/启用/停用/卸载/启动对账。
    * 宿主据此启动或停止私有 daemon，并把受管目录加进或移出 PATH。
    */
   onCliRuntimeChange?: (state: {
@@ -68,6 +70,8 @@ export interface PluginServiceDeps {
     enabled: boolean
     installDir: string
   }) => void | Promise<void>
+  resolveProxy?: (url: string) => Promise<string | null>
+  cliCatalog?: CliPluginCatalog
 }
 
 interface PendingRedirect {
@@ -120,10 +124,21 @@ export class PluginService {
   private bridge: McpKernelBridge | null = null
   private bridgeError: string | null = null
   private readonly cli: PluginCliRuntime
+  private readonly cliCatalog: CliPluginCatalog
   private readonly activeOAuth = new Map<string, ActiveOAuth>()
 
   constructor(private readonly deps: PluginServiceDeps) {
-    this.cli = new PluginCliRuntime(deps.agentDir, deps.emitAuthEvent, deps.openExternal)
+    this.cli = new PluginCliRuntime(
+      deps.agentDir,
+      deps.emitAuthEvent,
+      deps.openExternal,
+      deps.resolveProxy
+    )
+    this.cliCatalog = deps.cliCatalog ?? new CliPluginCatalog(() => getUpdateBuildConfig())
+  }
+
+  private effectiveManifest(manifest: PluginManifest): PluginManifest {
+    return applyCliPluginIndex(manifest, this.cliCatalog.getCached())
   }
 
   public async init(): Promise<void> {
@@ -134,6 +149,7 @@ export class PluginService {
       this.bridgeError = errorMessage(error)
       this.bridge = null
     }
+    void this.cliCatalog.refresh().catch(() => undefined)
     await this.reconcileCliRuntimes()
   }
 
@@ -148,6 +164,9 @@ export class PluginService {
   }
 
   public async list(): Promise<PluginListResult> {
+    if (this.cliCatalog.isStale()) {
+      void this.cliCatalog.refresh().catch(() => undefined)
+    }
     const records = this.records()
     const usage = this.deps.agentBridge.getMcpServerUsage()
     const disabledSkills = new Set(this.deps.agentBridge.getDisabledSkills())
@@ -161,18 +180,20 @@ export class PluginService {
       }
     }
     const credentialStore = this.deps.agentBridge.getMcpCredentialStore()
-    const plugins: PluginView[] = []
-    for (const manifest of listPluginManifests()) {
-      plugins.push(await this.buildView(
-        manifest,
-        records[manifest.id],
-        servers,
-        usage,
-        disabledSkills,
-        credentialStore,
-        mcpBridgeError
-      ))
-    }
+    const plugins = await Promise.all(
+      listPluginManifests().map((rawManifest) => {
+        const manifest = this.effectiveManifest(rawManifest)
+        return this.buildView(
+          manifest,
+          records[manifest.id],
+          servers,
+          usage,
+          disabledSkills,
+          credentialStore,
+          mcpBridgeError
+        )
+      })
+    )
     return { plugins, ...(mcpBridgeError ? { mcpBridgeError } : {}) }
   }
 
@@ -340,8 +361,9 @@ export class PluginService {
     }
     await this.removePluginSkillDir(id)
     if (manifest.carrier === 'cli' && manifest.cliRuntime) {
-      await this.deactivateCliRuntime(manifest)
-      await this.cli.removeManaged(manifest)
+      const effective = this.effectiveManifest(manifest)
+      await this.deactivateCliRuntime(effective, record?.managedBinary?.version)
+      await this.cli.removeManaged(effective, record?.managedBinary?.version)
     } else {
       const managedBinary = record?.managedBinary?.fileName ??
         (manifest.cliRuntime ? (process.platform === 'win32' ? `${manifest.cliRuntime.binaryName}.exe` : manifest.cliRuntime.binaryName) : null)
@@ -591,42 +613,77 @@ export class PluginService {
   }
 
   public async cliAction(input: PluginCliActionInput): Promise<{ state?: unknown }> {
-    const manifest = this.requireManifest(input.id)
-    if (manifest.carrier !== 'cli' || !manifest.cliRuntime) throw new Error('该插件不是 CLI 插件')
+    const baseManifest = this.requireManifest(input.id)
+    if (baseManifest.carrier !== 'cli' || !baseManifest.cliRuntime) throw new Error('该插件不是 CLI 插件')
     if (input.action === 'install') {
+      await this.cliCatalog.refresh({ force: true }).catch(() => undefined)
+      const manifest = this.effectiveManifest(baseManifest)
+      const runtime = manifest.cliRuntime!
       await this.assertSkillConflicts(manifest)
       const previous = this.records()[input.id]
-      await this.deactivateCliRuntime(manifest)
+      const prevVersion = previous?.managedBinary?.version
+      await this.deactivateCliRuntime(manifest, prevVersion)
       try {
         await this.cli.install(manifest)
         const copied = await this.copyPluginSkills(manifest)
+        const platformKey = process.platform === 'win32' && process.arch === 'x64'
+          ? 'win32-x64'
+          : process.platform === 'darwin' && process.arch === 'arm64'
+            ? 'darwin-arm64'
+            : process.platform === 'darwin' && process.arch === 'x64'
+              ? 'darwin-x64'
+              : process.platform === 'linux' && process.arch === 'x64'
+                ? 'linux-x64'
+                : null
+        const platformAsset = platformKey ? runtime.assets[platformKey] : undefined
+        const fileName = platformAsset?.layout === 'directory'
+          ? platformAsset.binaryRelPath
+          : process.platform === 'win32'
+            ? `${runtime.binaryName}.exe`
+            : runtime.binaryName
         const record: PluginInstallRecord = {
           installedAt: previous?.installedAt ?? Date.now(),
           version: manifest.version,
           authMode: manifest.auth.modeId,
           installedSkillNames: previous?.installedSkillNames ?? copied,
           managedBinary: {
-            fileName: process.platform === 'win32'
-              ? `${manifest.cliRuntime.binaryName}.exe`
-              : manifest.cliRuntime.binaryName,
-            version: manifest.cliRuntime.pinnedVersion
+            fileName,
+            version: runtime.pinnedVersion
           }
         }
         this.saveRecord(input.id, record)
         await this.syncCliRuntime(manifest, record)
       } catch (error) {
-        await this.deactivateCliRuntime(manifest)
-        await this.cli.removeManaged(manifest)
-        await this.removePluginSkillDir(manifest.id)
-        if (previous) this.saveRecord(input.id, previous)
-        else this.deleteRecord(input.id)
+        const canPreservePrevious = Boolean(
+          previous &&
+          prevVersion &&
+          prevVersion !== runtime.pinnedVersion &&
+          this.cli.isInstalled(manifest, prevVersion)
+        )
+        if (canPreservePrevious && previous) {
+          this.saveRecord(input.id, previous)
+          await this.syncCliRuntime(manifest, previous)
+        } else {
+          await this.deactivateCliRuntime(manifest, prevVersion)
+          await this.cli.removeManaged(manifest, prevVersion)
+          await this.removePluginSkillDir(manifest.id)
+          if (previous) this.saveRecord(input.id, previous)
+          else this.deleteRecord(input.id)
+        }
         throw error
       }
-      return { state: await this.cli.inspect(manifest) }
+      return {
+        state: await this.cli.inspect(manifest, {
+          installedVersion: runtime.pinnedVersion,
+          force: true
+        })
+      }
     }
-    await this.cli.runAction(manifest, input.action)
-    const state = await this.cli.inspect(manifest)
+    const manifest = this.effectiveManifest(baseManifest)
     const previous = this.records()[input.id]
+    const installedVersion = previous?.managedBinary?.version
+    await this.cli.runAction(manifest, input.action, installedVersion)
+    const state = await this.cli.inspect(manifest, { installedVersion, force: true })
     if (previous) {
       this.saveRecord(input.id, {
         ...previous,
@@ -645,9 +702,9 @@ export class PluginService {
         ...(state.source === 'managed' ? {
           managedBinary: {
             fileName: process.platform === 'win32'
-              ? `${manifest.cliRuntime.binaryName}.exe`
-              : manifest.cliRuntime.binaryName,
-            version: manifest.cliRuntime.pinnedVersion
+              ? `${manifest.cliRuntime!.binaryName}.exe`
+              : manifest.cliRuntime!.binaryName,
+            version: manifest.cliRuntime!.pinnedVersion
           }
         } : {})
       })
@@ -670,8 +727,19 @@ export class PluginService {
   ): Promise<PluginView> {
     const activeAuthMode = record?.authMode ?? manifest.auth.modeId
     const auth = resolvePluginAuthSpec(manifest, activeAuthMode) ?? manifest.auth
-    const cliState = manifest.carrier === 'cli' && manifest.cliRuntime
-      ? await this.cli.inspect(manifest)
+    const installedVersion = record?.managedBinary?.version
+    const rawCliState = manifest.carrier === 'cli' && manifest.cliRuntime
+      ? await this.cli.inspect(manifest, { installedVersion })
+      : undefined
+    const latestVersion = manifest.carrier === 'cli' ? manifest.cliRuntime?.pinnedVersion : undefined
+    const cliInstalled = manifest.carrier === 'cli' && Boolean(record) && Boolean(rawCliState?.installed)
+    const cliState = rawCliState
+      ? {
+          ...rawCliState,
+          ...(installedVersion ? { installedVersion } : {}),
+          ...(latestVersion ? { latestVersion } : {}),
+          updateAvailable: Boolean(cliInstalled && installedVersion && latestVersion && installedVersion !== latestVersion)
+        }
       : undefined
     const capabilities: PluginCapabilityView[] = []
     let lastError = manifest.carrier === 'mcp' && record ? mcpBridgeError : undefined
@@ -714,7 +782,6 @@ export class PluginService {
       })
     }
     const installedSkills = record?.installedSkillNames ?? []
-    const cliInstalled = manifest.carrier === 'cli' && Boolean(record) && Boolean(cliState?.installed)
     const installed = manifest.carrier === 'cli' ? cliInstalled : Boolean(record)
     let enabled = false
     let status: PluginStatus = installed ? 'needs_auth' : 'not_installed'
@@ -802,18 +869,22 @@ export class PluginService {
     record?: PluginInstallRecord
   ): Promise<void> {
     if (!this.deps.onCliRuntimeChange || manifest.carrier !== 'cli' || !manifest.cliRuntime) return
-    const installDir = this.cli.getManagedInstallDir(manifest)
-    if (!installDir) return
     const current = record ?? this.records()[manifest.id]
-    const installed = Boolean(current) && this.cli.isInstalled(manifest)
+    const installedVersion = current?.managedBinary?.version
+    const installDir = this.cli.getManagedInstallDir(manifest, installedVersion)
+    if (!installDir) return
+    const installed = Boolean(current) && this.cli.isInstalled(manifest, installedVersion)
     const enabled = installed && current ? this.isRecordEnabled(current) : false
     await this.deps.onCliRuntimeChange({ pluginId: manifest.id, installed, enabled, installDir })
   }
 
   /** 安装/重装/卸载前先让宿主停掉占用受管目录的进程并撤销 PATH。 */
-  private async deactivateCliRuntime(manifest: PluginManifest): Promise<void> {
+  private async deactivateCliRuntime(
+    manifest: PluginManifest,
+    installedVersion?: string
+  ): Promise<void> {
     if (!this.deps.onCliRuntimeChange || manifest.carrier !== 'cli' || !manifest.cliRuntime) return
-    const installDir = this.cli.getManagedInstallDir(manifest)
+    const installDir = this.cli.getManagedInstallDir(manifest, installedVersion)
     if (!installDir) return
     await this.deps.onCliRuntimeChange({
       pluginId: manifest.id,
@@ -826,7 +897,7 @@ export class PluginService {
   private async reconcileCliRuntimes(): Promise<void> {
     for (const manifest of listPluginManifests()) {
       if (manifest.carrier !== 'cli') continue
-      await this.syncCliRuntime(manifest).catch(() => undefined)
+      await this.syncCliRuntime(this.effectiveManifest(manifest)).catch(() => undefined)
     }
   }
 

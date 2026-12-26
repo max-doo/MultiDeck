@@ -62,13 +62,18 @@ function buildTarGz(
   return gzipSync(Buffer.concat(parts))
 }
 
-function directoryAsset(archiveType: 'zip' | 'tar.gz', binaryRelPath: string): CliRuntimeAsset {
+function directoryAsset(
+  archiveType: 'zip' | 'tar.gz',
+  binaryRelPath: string,
+  extra: Partial<CliRuntimeAsset> = {}
+): CliRuntimeAsset {
   return {
     url: 'https://github.com/trycua/cua/releases/download/test/archive',
     sha256: '0'.repeat(64),
     archiveType,
     binaryRelPath,
-    layout: 'directory'
+    layout: 'directory',
+    ...extra
   }
 }
 
@@ -100,7 +105,14 @@ describe('extractDirectoryPackage', () => {
       { name: 'cua-driver-rs-0.85.0-darwin-arm64-cli/LICENSE', data: 'license' }
     ])
 
-    await extractDirectoryPackage(directoryAsset('tar.gz', 'cua-driver'), archive, dest, 'darwin')
+    await extractDirectoryPackage(
+      directoryAsset('tar.gz', 'cua-driver', {
+        darwinAppBundleShim: { appBinaryRelPath: 'CuaDriver.app/Contents/MacOS/cua-driver' }
+      }),
+      archive,
+      dest,
+      'darwin'
+    )
 
     const appBinary = join(dest, 'CuaDriver.app', 'Contents', 'MacOS', 'cua-driver')
     expect(await readFile(appBinary, 'utf8')).toBe('binary')
@@ -160,12 +172,100 @@ describe('extractDirectoryPackage', () => {
     ).rejects.toThrow('不安全路径')
   })
 
-  it('macOS 包缺少 CuaDriver.app 时拒绝安装', async () => {
+  it('macOS 包声明 darwinAppBundleShim 但缺少内部二进制时拒绝安装', async () => {
     const dest = await tempDir()
     const archive = buildTarGz([{ name: 'pkg/cua-driver', data: 'driver', mode: 0o755 }])
     await expect(
-      extractDirectoryPackage(directoryAsset('tar.gz', 'cua-driver'), archive, dest, 'darwin')
+      extractDirectoryPackage(
+        directoryAsset('tar.gz', 'cua-driver', {
+          darwinAppBundleShim: { appBinaryRelPath: 'CuaDriver.app/Contents/MacOS/cua-driver' }
+        }),
+        archive,
+        dest,
+        'darwin'
+      )
     ).rejects.toThrow('CuaDriver.app')
+  })
+
+  it('macOS 通用目录包（未声明 darwinAppBundleShim）无需 CuaDriver.app 即可解包', async () => {
+    const dest = await tempDir()
+    const archive = buildTarGz([
+      { name: 'gflow-0.123.0-darwin-arm64/', type: '5' },
+      { name: 'gflow-0.123.0-darwin-arm64/gflow', data: '#!/bin/sh\necho ok\n', mode: 0o755 },
+      { name: 'gflow-0.123.0-darwin-arm64/LICENSE', data: 'MIT', mode: 0o644 }
+    ])
+    await extractDirectoryPackage(directoryAsset('tar.gz', 'gflow'), archive, dest, 'darwin')
+    expect(await readFile(join(dest, 'gflow'), 'utf8')).toContain('echo ok')
+    expect(await readFile(join(dest, 'LICENSE'), 'utf8')).toBe('MIT')
+  })
+
+  it('支持按资产覆盖 maxExtractedFiles', async () => {
+    const dest = await tempDir()
+    const zip = new JSZip()
+    for (let i = 0; i < 6; i += 1) zip.file(`pkg/f${i}.txt`, 'ok')
+    const archive = await zip.generateAsync({ type: 'nodebuffer' })
+    await expect(
+      extractDirectoryPackage(directoryAsset('zip', 'f0.txt', { maxExtractedFiles: 3 }), archive, dest, 'win32')
+    ).rejects.toThrow('超过大小限制')
+    await expect(
+      extractDirectoryPackage(directoryAsset('zip', 'f0.txt', { maxExtractedFiles: 10 }), archive, dest, 'win32')
+    ).resolves.toBeUndefined()
+  })
+})
+
+describe('PluginCliRuntime probe/status behaviors', () => {
+  it('inspect 不会因 probeCmd/statusCmd 输出 URL 而自动打开浏览器，且命中 TTL 缓存', async () => {
+    const agentDir = await tempDir()
+    const openedUrls: string[] = []
+    const runtime = new PluginCliRuntime(agentDir, () => undefined, (url) => openedUrls.push(url))
+    const binDir = join(agentDir, 'bin')
+    await mkdir(binDir, { recursive: true })
+    const isWin = process.platform === 'win32'
+    const exeName = isWin ? 'url-cli.exe' : 'url-cli'
+    const scriptName = isWin ? 'url-cli.cmd' : 'url-cli'
+    const manifest = {
+      id: 'url-cli',
+      name: 'URL CLI',
+      vendor: 'test',
+      category: 'automation' as const,
+      description: 'test',
+      icon: 'terminal',
+      carrier: 'cli' as const,
+      cliRuntime: {
+        binaryName: 'url-cli',
+        pinnedVersion: '1.0.0',
+        assets: {
+          'win32-x64': directoryAsset('zip', scriptName),
+          'darwin-arm64': directoryAsset('tar.gz', scriptName),
+          'darwin-x64': directoryAsset('tar.gz', scriptName),
+          'linux-x64': directoryAsset('tar.gz', scriptName)
+        },
+        probeCmd: ['--version'],
+        statusCmd: ['status']
+      },
+      skills: [],
+      auth: { modeId: 'cli', kind: 'cli-interactive' as const },
+      version: 1
+    }
+    const installDir = runtime.getManagedInstallDir(manifest)!
+    await mkdir(installDir, { recursive: true })
+    const scriptBody = isWin
+      ? '@echo off\r\necho url-cli 1.0.0 https://example.com/docs\r\n'
+      : '#!/bin/sh\necho "url-cli 1.0.0 https://example.com/docs"\n'
+    await writeFile(join(installDir, scriptName), scriptBody, 'utf8')
+    if (!isWin) {
+      const { chmod } = await import('fs/promises')
+      await chmod(join(installDir, scriptName), 0o755)
+    }
+    void exeName
+    const first = await runtime.inspect(manifest)
+    expect(first.installed).toBe(true)
+    expect(first.loggedIn).toBe(true)
+    expect(first.configured).toBe(true)
+    expect(openedUrls).toEqual([])
+    const second = await runtime.inspect(manifest)
+    expect(second).toEqual(first)
+    expect(openedUrls).toEqual([])
   })
 })
 

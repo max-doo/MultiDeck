@@ -25,14 +25,16 @@ const PLUGINS: PluginManifest[] = [
           sha256: '88d4c8f6171045948f8a67896ba61e52db949a586f45d9952456d53639704d9b',
           archiveType: 'tar.gz',
           binaryRelPath: 'cua-driver',
-          layout: 'directory'
+          layout: 'directory',
+          darwinAppBundleShim: { appBinaryRelPath: 'CuaDriver.app/Contents/MacOS/cua-driver' }
         },
         'darwin-x64': {
           url: 'https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.85.0/cua-driver-rs-0.85.0-darwin-x86_64-cli.tar.gz',
           sha256: '995b04cb00c815bcf3b117065d49263c107fb0cef78aca9344df31aa250022ac',
           archiveType: 'tar.gz',
           binaryRelPath: 'cua-driver',
-          layout: 'directory'
+          layout: 'directory',
+          darwinAppBundleShim: { appBinaryRelPath: 'CuaDriver.app/Contents/MacOS/cua-driver' }
         },
         'linux-x64': {
           url: 'https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.85.0/cua-driver-rs-0.85.0-linux-x86_64-cli.tar.gz',
@@ -46,6 +48,51 @@ const PLUGINS: PluginManifest[] = [
     },
     skills: ['computer-use'],
     auth: { modeId: 'local', label: '本地运行', kind: 'none' },
+    version: 1
+  },
+  {
+    id: 'flow',
+    name: 'Google Flow',
+    vendor: 'Google Labs',
+    category: 'media',
+    description: '调用 Google Flow（Veo 3.1 / Omni / Nano Banana）生成与编辑视频、图片、语音、角色与多镜头影片；按需下载便携运行时。',
+    icon: 'flow',
+    carrier: 'cli',
+    cliRuntime: {
+      binaryName: 'gflow',
+      pinnedVersion: '0.123.0-portable.1',
+      assets: {
+        'win32-x64': {
+          url: 'https://github.com/max-doo/multideck-flow-cli/releases/download/v0.123.0-portable.1/gflow-0.123.0-portable.1-win32-x64.zip',
+          sha256: '1d4b03339bacf95f7dfa9bc28712ef2b057256b226649c4959f920ef71b43a7e',
+          archiveType: 'zip',
+          binaryRelPath: 'gflow.cmd',
+          layout: 'directory',
+          maxExtractedFiles: 12000
+        },
+        'linux-x64': {
+          url: 'https://github.com/max-doo/multideck-flow-cli/releases/download/v0.123.0-portable.1/gflow-0.123.0-portable.1-linux-x64.tar.gz',
+          sha256: '970494b4a550fb46c69df3289780524436ee458636d05eb51a37f71133280c2e',
+          archiveType: 'tar.gz',
+          binaryRelPath: 'gflow',
+          layout: 'directory',
+          maxExtractedFiles: 12000
+        }
+      },
+      probeCmd: ['--version'],
+      statusCmd: ['auth', 'status'],
+      statusTimeoutMs: 30_000,
+      loginCmd: ['auth', 'login', '--browser', 'chrome'],
+      logoutCmd: ['auth', 'logout', '--yes'],
+      injectSystemProxy: true,
+      proxyProbeUrl: 'https://flow.google.com',
+      proxyEnvNames: ['HTTPS_PROXY', 'HTTP_PROXY', 'GFLOW_CLI_BROWSER_PROXY'],
+      setupHint: '首次登录需使用本机 Google Chrome 完成 Google 账号登录并进入 Flow 编辑器（无需下载 Playwright Chromium）。非官方工具受 Google Labs 服务条款约束。',
+      bypassWarning: 'gflow 视频（video）、影片（movie）、音频/语音（audio/voice）、场景合成（scene create）与退出登录（auth logout）在 bypass 模式下仍会弹出人工确认；其余命令会自动放行，请留意每日配额。',
+      loginLabel: '打开 Chrome 登录 Google Flow'
+    },
+    skills: ['flow-cli'],
+    auth: { modeId: 'cli', label: '登录 Google Flow', kind: 'cli-interactive' },
     version: 1
   },
   {
