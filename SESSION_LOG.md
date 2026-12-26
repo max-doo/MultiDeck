@@ -2,6 +2,95 @@
 
 ## 2026-12-26
 
+### 21:56 | Antigravity
+
+- done: 完成 Google Flow CLI 插件全链路落地：Fork ffroliva/gflow-cli 至 max-doo/multideck-flow-cli 并发布 win32-x64/linux-x64 便携目录包 Release v0.123.0-portable.1；主仓上线 Ed25519 签名远程 CLI 索引 cli-plugin-index、泛化目录包运行时、Bash+PowerShell 双端扣费 bypassRequiresApproval 护栏、设置页动态 3 步向导、图标与薄路由 Skill。
+- decision: 按用户功能做全与便于维护的要求，采用 Fork gflow-cli + python-build-standalone 便携目录包（免 PyInstaller 误报与 Playwright Chromium 下载）+ 复用 OTA Ed25519 公钥的 cli-plugin-index 远程热更新索引。
+- added:
+  - `src/main/services/plugins/pluginCliCatalog.ts`
+  - `src/main/services/plugins/pluginCliCatalog.test.ts`
+  - `src/main/services/permissionPolicy.flow.test.ts`
+  - `scripts/publish-cli-plugin-index.mjs`
+  - `src/renderer/src/assets/plugins/flow.svg`
+  - `build/skills/plugin-assets/flow/skills/flow-cli/SKILL.md`
+  - `build/skills/plugin-assets/flow/skills/flow-cli/references/commands.md`
+- modified:
+  - `src/shared/types/plugin.ts`
+  - `src/main/services/plugins/pluginCliRuntime.ts`
+  - `src/main/services/plugins/pluginCliRuntime.test.ts`
+  - `src/main/services/plugins/pluginRegistry.ts`
+  - `src/main/services/plugins/pluginRegistry.test.ts`
+  - `src/main/services/PluginService.ts`
+  - `src/main/ipcHandlers.ts`
+  - `src/main/services/AgentSessionService.ts`
+  - `src/main/services/commandAnalyzer/externalCommandGate.ts`
+  - `src/main/services/commandAnalyzer/bashAnalyzer.ts`
+  - `src/main/services/commandAnalyzer/psAstAnalyzer.ts`
+  - `src/main/services/permissionPolicy.ts`
+  - `src/renderer/src/assets/plugins/index.ts`
+  - `src/renderer/src/components/workbench/agent/plugins/pluginUi.tsx`
+  - `src/renderer/src/components/workbench/agent/plugins/PluginInstalledRow.tsx`
+  - `src/renderer/src/components/workbench/agent/plugins/PluginSetupModal.tsx`
+  - `package.json`
+- lesson(promoted): 受管 CLI 目录包（如 python-build-standalone 5938 文件）在解包后首次运行 probeCmd 会受冷启动与杀软首扫影响超过 10s，probeCmd 应同步复用 statusTimeoutMs；Windows 下 node 调用 tsx 应直连 node_modules/tsx/dist/cli.mjs 而非 shell:true 调 tsx.cmd；GitHub Actions 无 checkout 的 release job 必须显式传 -R repo，且 macOS 公共 runner 可能排队 15m 超时，宜支持按平台增量发布并合并 SHA256SUMS.txt。
+- unresolved: macOS（darwin-arm64 / darwin-x64）便携包因 GitHub macOS 公共 runner 排队 15m 超时尚未产出，待 runner 可用后增量补发并刷新 cli-plugin-index 即可。
+
+### 21:34 | Antigravity
+
+- done: 按方案 A 精简无限画布交互并完成二次 CDP 实机验收：移除伴读抽屉/箭头平移双按钮/JSON源码入口/右上保存状态文案，改为左键框选+右键拖动平移、卡片直渲 Markdown、双击图片进灯箱，并修复 BlockNote 拖块正文解析与灯箱 workbench-file:// 加载
+- decision: 画布不保留伴读抽屉与模式切换按钮，普通/MD/摘录/AI卡直渲 Markdown，图片复用 WorkbenchImageLightbox；JSON 源码入口与右上角常驻保存状态移除，仅保留静默自动保存、冲突横幅与 Ctrl+S 提示
+- modified:
+  - `src/renderer/src/components/workbench/canvas/CanvasViewport.tsx`
+  - `src/renderer/src/components/workbench/canvas/CanvasNodeCard.tsx`
+  - `src/renderer/src/components/workbench/canvas/CanvasModals.tsx`
+  - `src/renderer/src/components/workbench/canvas/WorkbenchCanvasEditor.tsx`
+  - `src/renderer/src/components/workbench/workbenchImageUtils.ts`
+- removed:
+  - `src/renderer/src/components/workbench/canvas/CanvasCompanionDrawer.tsx`
+- lesson(promoted): BlockNote 拖块写入 MC_MARKDOWN_BLOCK_MIME 的值仅为标记 '1'，真实正文在 peekMarkdownBlockDrag().text / text/plain；WorkbenchImageLightbox 的 resolveWorkbenchImageSource 须直通 workbench-file:// URL 否则会误当相对路径；染色卡片用 backgroundImage linear-gradient 叠加 bg-surface-solid 保证不透明
+
+### 21:18 | Antigravity
+
+- done: 完成无限画布一期开发与实机 CDP 验收，并按要求将全部工具条/浮层/弹窗/伴读抽屉改为纯色背景
+- decision: 画布全部工具条/浮层/弹窗/伴读抽屉采用 bg-surface-solid + border-border-subtle 纯色样式，弃用毛玻璃；listTargets 仅返回已配置凭据的 API 模型及网页 AI 渠道
+- added:
+  - `src/shared/types/canvas.ts`
+  - `src/shared/utils/canvasFile.ts`
+  - `src/main/services/canvasFileService.ts`
+  - `src/main/services/canvasFileService.test.ts`
+  - `src/main/services/canvasGenerationService.ts`
+  - `build/skills/internal/canvas/SKILL.md`
+  - `build/skills/internal/canvas/scripts/layout_canvas.mjs`
+  - `src/renderer/src/components/workbench/canvas/`
+- modified:
+  - `src/shared/types/workbench.ts`
+  - `src/main/services/workbench/fileMutations.ts`
+  - `src/main/services/workbench/orphanImages.ts`
+  - `src/main/services/AgentSessionService.ts`
+  - `src/main/ipc/context.ts`
+  - `src/main/ipc/workbench.ts`
+  - `src/main/ipcHandlers.ts`
+  - `src/preload/domains/workbench.ts`
+  - `src/renderer/src/components/workbench/FileTypeIcon.tsx`
+  - `src/renderer/src/store/workbench/workbenchTypes.ts`
+  - `src/renderer/src/store/workbenchStore.ts`
+  - `src/renderer/src/components/workbench/surfaceKeepAlive.ts`
+  - `src/renderer/src/components/workbench/files/WorkbenchFileTree.tsx`
+  - `src/renderer/src/components/workbench/WorkbenchFileSurface.tsx`
+  - `src/renderer/src/components/SaveReplyToWorkspaceMenu.tsx`
+  - `src/renderer/src/components/CustomContextMenu.tsx`
+- lesson(promoted): themeTokens.css 中 --color-surface-subtle-rgb 在浅色模式为 0 0 0（依赖 alpha 0.04），使用 bg-surface-subtle/60 会退化为深灰遮罩；AI 节点下拉菜单必须挂在 overflow-hidden 圆角裁剪层之外，且 listTargets 不应下发未配置的 1700+ 目录模型
+
+### 20:44 | Antigravity
+
+- done: 修订无限画布实施计划并交付 V3 离线交互原型（含跨面板闭环、侧滑伴读、嵌套子画布、内置 canvas Skill 演示及二期生图/视频类型化槽位预览），通过 JS 语法、文档链接及 Headless Chrome CDP 八场景截图验收
+- decision: 一期聚焦知识画布+跨面板闭环+API优先文字AI+内置canvas Skill（逻辑图JSON交确定性Node脚本排版）；二期扩展类型化槽位、Multi-AI对比、双通道生图及仅API异步轮询生视频；底层优先轻量提取infinite-canvas并在P0设React Flow回退门禁
+- added:
+  - `docs/prototypes/infinite-canvas-v3.html`
+- modified:
+  - `docs/workbench/infinite-canvas-implementation-plan.md`
+  - `docs/DOCS_INDEX.md`
+
 ### 16:57 | Antigravity
 
 - done: 重构 3D/CAD 预览区三段式图标优先顶栏与 liquid-glass-menu 显示设置浮层（图层换用 Layers 叠层图标）、新增右上角交互式 3D ViewCube 视角立方体、3D 正交/透视无缝切换与按需静态太阳阴影（PCFShadowMap + 方位/高度角调节）
