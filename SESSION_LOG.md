@@ -2,6 +2,137 @@
 
 ## 2026-12-26
 
+### 16:57 | Antigravity
+
+- done: 重构 3D/CAD 预览区三段式图标优先顶栏与 liquid-glass-menu 显示设置浮层（图层换用 Layers 叠层图标）、新增右上角交互式 3D ViewCube 视角立方体、3D 正交/透视无缝切换与按需静态太阳阴影（PCFShadowMap + 方位/高度角调节）
+- decision: 阴影采用 autoUpdate=false 按需静态烘焙（仅开启/调角度/切图层/切线框时重算），>200万面降档 1024px、半透明材质仅接收不投射；ViewCube 共享主 WebGLRenderer 通过 scissor/viewport 渲染于右上角，2D 与漫游态自动隐藏；3D 环境背景改全屏 NDC 平面兼容正交投影
+- added:
+  - `extensions/preview-shared/viewCube.ts`
+- modified:
+  - `src/shared/utils/previewExtCamera.ts`
+  - `src/main/services/previewExt/previewExtCamera.test.ts`
+  - `extensions/preview-shared/tapeMeasure.ts`
+  - `src/shared/types/previewExtension.ts`
+  - `src/renderer/src/components/icons/AppIcon.tsx`
+  - `src/renderer/src/components/workbench/preview-ext/PreviewExtensionSurface.tsx`
+  - `extensions/preview-shared/environment.ts`
+  - `extensions/preview-shared/shell.ts`
+- lesson: Three.js 0.188 已移除 PCFSoftShadowMap（会报 warning 并回退 PCFShadowMap），直接使用 PCFShadowMap；运行时切换 renderer.shadowMap.enabled 必须给所有 MeshStandardMaterial 标 needsUpdate=true 触发着色器重编译；tapeMeasure 平面判定必须解绑 camera.type===OrthographicCamera 改为显式 mode===2d，否则 3D 正交测距会清零 Z 轴；ViewCube 在 fov=34 下 CUBE_CAM_DIST 需 3.8 才能避免顶面与底环被裁边
+- unresolved: dist/preview-extensions/ 已本地重建但未发布线上 Release；ViewCube 拖拽旋转与真实鼠标点击 26 向切换、以及 400万+ 面真实模型开启阴影的烘焙耗时仍建议在 pnpm run dev 前台窗口人工体验确认
+
+### 16:40 | Daisy
+
+- done: 完成 Blender 预览收尾，修正运行时下载重试及实例网格卷尺，完成真实本地模型验收
+- context: 用户明确禁止重复下载 Blender 和代理下载。全程仅使用已存在 Blender 5.2.6、已安装便携版及本地 HTTP 测试夹具；保留其他任务的未提交变更。
+- modified:
+  - `src/main/services/previewExt/blenderRuntimeInstaller.ts`
+  - `src/main/services/previewExt/blendPreview.test.ts`
+  - `extensions/preview-shared/measureSnap.ts`
+  - `extensions/preview-shared/tapeMeasure.ts`
+  - `extensions/preview-shared/shell.ts`
+  - `extensions/preview-shared/measureSnap.test.ts`
+- lesson: 分段失败重试不能累加失效的字节，必须校验 Content-Range，等待所有并发任务退出并避免隐式完整重下；已安装版本校验通过后直接复用。
+- lesson: 测量实例网格时共享原始顶点和索引，同时使用各实例变换和边界。
+- lesson: 92 项测试通过，lint、web/node TS 检查、全部七种预览扩展构建及应用构建通过；真实 Hurva 48,162 面模型旋转/量距通过，15,308,790 面大模型显示及缓存重开通过。
+- unresolved: 未进行真实官方远程下载（按用户要求），未发布正式扩展或安装包；无 Blender 的纯缩略图分支仅有自动化覆盖。
+
+### 15:57 | Antigravity
+
+- done: 新增 3D 预览低饱和天空/地面地平线渐变背景、FPS 自由飞行漫游模式（Pointer Lock + 拖拽兜底 + WASD/QE/Shift/Alt/滚轮调速 + G/双击落位人眼高度），并将 preview-skp 由 glTF Y-up 归一化为统一 Z-up、修复半球光天/地方向
+- decision: 背景采用无限远低饱和天空/地面 Shader 天空球（默认开启、可切纯色、2D 自动隐藏）；漫游采用自由飞行可穿墙进入封闭门窗室内，优先 Pointer Lock 鼠标锁定并兼容未锁定拖拽
+- added:
+  - `extensions/preview-shared/environment.ts`
+  - `extensions/preview-shared/walkthrough.ts`
+  - `src/main/services/previewExt/previewExtProtocol.test.ts`
+- modified:
+  - `extensions/preview-skp/src/worker.ts`
+  - `extensions/preview-shared/shell.ts`
+  - `src/shared/utils/previewExtCamera.ts`
+  - `src/main/services/previewExt/previewExtCamera.test.ts`
+  - `src/main/services/previewExt/previewExtProtocol.ts`
+  - `src/main/index.ts`
+  - `src/main/webviewManager.ts`
+  - `src/shared/types/previewExtension.ts`
+  - `src/renderer/src/components/icons/AppIcon.tsx`
+  - `src/renderer/src/components/workbench/preview-ext/PreviewExtensionSurface.tsx`
+- lesson: preview-ext 权限必须在 index.ts 与 webviewManager.ts 两处同步收窄放行 pointerLock（后者在 registerWebviewHandlers 中覆盖前者）；Three.js 0.188 自定义 ShaderMaterial 需加 #include <colorspace_fragment> 避免发暗偏色；CDP 测 webview 必须连 guest target 截图，非前台窗口下 main/guest 的 requestPointerLock 均报 WrongDocumentError
+- unresolved: 非前台 CDP 环境未能实测真实鼠标锁定手感与双击/G 落位室内交互，需人工在 pnpm run dev 前台窗口点按验证；dist/preview-extensions/ 已本地构建未发布线上 Release；previewExtensionInstaller.test.ts 有 2 条与本次无关的预存超时用例（疑与工作区未提交的 preview-blend/previewExtensionService 改动有关）
+
+### 15:25 | Codex
+
+- done: 接续 Codex 卷尺任务并完成收尾：保留前一会话的 SKP/3DM/DWG/DXF 卷尺实现；重新构建四个扩展，更新开发实例并正常重启以清空旧清单缓存。71 项 preview 相关测试、全项目 lint、node/web 独立 tsc、preview extensions build 和完整 pnpm run build 全通过；开发实例实测四格式点选和旋转、DXF 大绝对坐标线段 2D 5mm / 3D 13mm / 旋转后13mm、Esc 清除和退出。真实 DWG 缺单位显示模型单位，3DM/SKP 显示 m。原有正式安装版和其他工作树改动未触碰。
+- context: 用户授权直接使用开发实例；已限制到 scratch/preview-ext-lab/workspace 及四个测试文件，保留原扩展备份 scratch/tape-check/original-extensions。最终测试日志和截图保留于 scratch/tape-check。
+- added:
+  - `extensions/preview-shared/measureSnap.ts`
+  - `extensions/preview-shared/tapeMeasure.ts`
+  - `extensions/preview-shared/measureSnap.test.ts`
+- modified:
+  - `extensions/preview-3dm/src/extract.ts`
+  - `extensions/preview-dxf/src/worker.ts`
+  - `extensions/preview-shared/shell.ts`
+  - `extensions/preview-shared/types.ts`
+  - `extensions/preview-skp/src/worker.ts`
+  - `src/renderer/src/components/icons/AppIcon.tsx`
+  - `src/renderer/src/components/workbench/preview-ext/PreviewExtensionSurface.tsx`
+  - `src/shared/types/previewExtension.ts`
+  - `vitest.config.markdown.ts`
+- lesson: 开发实例原地替换预览包后，主进程会复用旧版本 manifest（资产 size 校验导致加载挂起）；正式发布须递增扩展版本，开发测试在更新时正常重启主进程，不能仅重新打开 tab。
+- unresolved: 未提交、未推送、未发布签名扩展及安装包；正式上线需独立发布版本，macOS 未实测。网格/曲线为渲染几何捕捉，曲面/复杂实体不作为 CAD 原生精密测量保证。
+
+### 15:06 | Codex
+
+- done: 将 Markdown 回归测试依赖的 scratch 语料固化为随仓库提交的 fixtures，修复 26 项测试可复现性
+- added:
+  - `src/renderer/src/components/workbench/markdown/__fixtures__/corpus/`
+- modified:
+  - `src/renderer/src/components/workbench/markdown/core/irTestUtils.ts`
+  - `src/renderer/src/components/workbench/markdown/harness/endToEnd.test.ts`
+  - `src/renderer/src/components/workbench/markdown/core/irRoundtrip.test.ts`
+  - `docs/workbench/markdown-editing-inventory.md`
+  - `docs/workbench/markdown-tiptap-migration-architecture.md`
+- lesson: 测试夹具不得依赖 gitignored 的 scratch/；含 CRLF、BOM、无尾换行等字节级断言的 .md 夹具需用目录级 .gitattributes (*.md -text) 禁止换行归一；语料长期缺失会掩盖序列化基准更新（64bfb993 最小上下文转义后 irRoundtrip 预期过时），恢复夹具时需对照 irLossy.test.ts 最新既定行为同步基准。
+
+### 15:05 | Antigravity
+
+- done: 落地按故障隔离边界分级的文件预览限制治理方案（P0+P1）：统一共享阈值常量与位图头尺寸探测、堵死超限导图空白覆写与Markdown盲编死锁、补齐各格式超限兜底卡片与文案、修PDF自动全量预取/PPTX临时目录泄漏/XLSX N+1重解、压缩包条目与文本截断、图片对齐50MB与复制保护、EPUB/Archive总字节LRU及surfaceKeepAlive重型类别上限、DWG转DXF 64MB门控
+- decision: 主渲染进程内格式严控硬边界并禁止无界强开；严守preview-ext分区零工作区路由隔离红线；零新增生产依赖
+- added:
+  - `src/main/services/workbench/imageDimensions.ts`
+  - `src/main/services/workbench/imageDimensions.test.ts`
+  - `src/main/services/previewLimits.test.ts`
+- modified:
+  - `src/shared/types/workbench.ts`
+  - `src/main/services/workbench/fileRead.ts`
+  - `src/main/services/mindmapFileService.ts`
+  - `src/main/ipc/genoffice.ts`
+  - `src/main/ipc/workbench.ts`
+  - `src/main/services/pptxConvertService.ts`
+  - `src/main/services/archiveService.ts`
+  - `src/main/services/epubService.ts`
+  - `src/main/services/previewExt/previewExtensionService.ts`
+  - `src/main/services/workbenchService.readFile.test.ts`
+  - `src/renderer/src/components/workbench/WorkbenchFileSurface.tsx`
+  - `src/renderer/src/components/workbench/WorkbenchMindmapFileEditor.tsx`
+  - `src/renderer/src/components/workbench/WorkbenchCodePreview.tsx`
+  - `src/renderer/src/components/workbench/docx-edit/WorkbenchDocxDocument.tsx`
+  - `src/renderer/src/components/workbench/WorkbenchPdfPreview.tsx`
+  - `src/renderer/src/components/workbench/WorkbenchPdfViewer.tsx`
+  - `src/renderer/src/components/workbench/WorkbenchPptxPreview.tsx`
+  - `src/renderer/src/components/workbench/WorkbenchArchivePreview.tsx`
+  - `src/renderer/src/components/workbench/WorkbenchImagePreview.tsx`
+  - `src/renderer/src/components/workbench/WorkbenchImageLightbox.tsx`
+  - `src/renderer/src/components/workbench/markdown/nodes/imageSourceUtils.ts`
+  - `src/renderer/src/components/workbench/markdown/nodes/customImageBlock.tsx`
+  - `src/renderer/src/components/workbench/workbenchImageUtils.ts`
+  - `src/renderer/src/components/workbench/surfaceKeepAlive.ts`
+  - `src/renderer/src/components/workbench/markdown/surfaceKeepAlive.test.ts`
+  - `src/renderer/src/workers/officeXlsx.worker.ts`
+- lesson(promoted): PDF.js PDFDataRangeTransport 默认 disableAutoFetch=false 且 ChunkedStream 预分配整文件 Uint8Array，必须显式传 disableAutoFetch:true 防后台全量拉取
+- lesson(promoted): pptxConvertService 临时 job-* 目录此前未清理会永久泄漏源文件副本，必须在 finally 删除并在 sweepStaleCache 清理过期 job-* 目录
+- lesson(promoted): officeXlsx.worker.ts 的 worksheetXmlOf 每次调用重跑 JSZip.loadAsync 会触发打开时 N+1 全包重解，需复用 EditSessionXml.zip
+- lesson(promoted): markdown/nodes/imageSourceUtils.ts 与 workbenchImageUtils.ts 并存重复的 resolveWorkbenchImageSource，改动返回契约需同步两处
+- unresolved: 未执行 pnpm run dev 桌面端手工交互验证（超限 Markdown/导图/CSV/Drawio/DOCX、20-50MB 图片预览、PPTX 转换清理、archive 提示条）；vitest 中 irRoundtrip/endToEnd 26 条失败为本地缺少 scratch/markdown-inventory/corpus 导致的预存环境问题
+
 ### 13:48 | Codex
 
 - done: 完成大文件拆分收尾。工作台改为公开导出入口，Agent 抽出供应商和文件事务。修复双面板改名租约与未保存内容、父目录链接逃逸、旧刷新请求状态污染及凭据异常脱敏。四入口 22267→11455 行。lint、双端 tsc、build、108 个文件 1637 项通过。隔离 Electron 验收覆盖工作区协议授权、改名与保存、模型延迟切换、审批、Worker、跨会话撤销阻断、分支回退及重启。
