@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { mkdir, open, readFile, rm, stat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import JSZip from 'jszip'
@@ -11,6 +12,7 @@ import {
   getPreviewExtensionBuiltin,
   isPreviewExtensionId,
   isPreviewExtensionSupportedOnPlatform,
+  type PreviewExtensionBlenderRuntimeInfo,
   type PreviewExtensionDwgConverterInfo,
   type PreviewExtensionEvent,
   type PreviewExtensionId,
@@ -18,6 +20,7 @@ import {
   type PreviewExtensionInstallState,
   type PreviewExtensionListResult,
   type PreviewExtensionPackageEntry,
+  type PreviewExtensionExternalConverter,
   type PreviewExtensionPackageManifest,
   type PreviewExtensionPlatform,
   type PreviewExtensionPrepareFileInput,
@@ -26,6 +29,16 @@ import {
   type PreviewExtensionView
 } from '../../../shared/types/previewExtension'
 import { DwgConvertService, type DwgRevision } from './dwgConvertService'
+import {
+  BlendExtractService,
+  detectSystemBlenderCandidates,
+  type BlendRuntimeInfo
+} from './blendExtractService'
+import {
+  BlenderPortableInstaller,
+  OFFICIAL_BLENDER_PORTABLE_WIN64
+} from './blenderRuntimeInstaller'
+import { extractBlendThumbnailFromFile } from './blendThumbnailService'
 import { comparePreviewVersions, normalizePreviewPlatform } from './previewExtensionCatalog'
 import {
   PreviewExtensionCancelledError,
@@ -59,6 +72,8 @@ export interface PreviewExtensionServiceDeps {
   now?: () => number
   emit: (event: PreviewExtensionEvent) => void
   dwgConvert?: DwgConvertService
+  blendExtract?: BlendExtractService
+  blenderPortable?: BlenderPortableInstaller
   stallTimeoutMs?: number
 }
 
@@ -88,6 +103,10 @@ export class PreviewExtensionService {
   private state: PreviewExtensionInstallState
   private readonly installer: PreviewExtensionInstaller
   private readonly dwgConvert: DwgConvertService
+  private readonly blendExtract: BlendExtractService
+  private readonly blenderPortable: BlenderPortableInstaller
+  private blendCustomPath: string | null = null
+  private blendLastError: string | undefined
   private readonly platform: PreviewExtensionPlatform
   private readonly now: () => number
   private readonly manifests = new Map<string, PreviewExtensionPackageManifest>()
@@ -117,17 +136,50 @@ export class PreviewExtensionService {
       stallTimeoutMs: deps.stallTimeoutMs
     })
     this.dwgConvert = deps.dwgConvert ?? new DwgConvertService({ cacheRoot: deps.cacheRoot, now: deps.now })
+    this.blendExtract =
+      deps.blendExtract ??
+      new BlendExtractService({
+        cacheRoot: deps.cacheRoot,
+        scriptDir: deps.cacheRoot
+      })
+    this.blenderPortable =
+      deps.blenderPortable ??
+      new BlenderPortableInstaller({
+        runtimeRoot: join(deps.installRoot, 'blender-runtime')
+      })
   }
 
   async init(): Promise<void> {
     if (this.initialized) return
     this.initialized = true
+    await this.loadBlendCustomPath()
     const { state, removed } = await this.installer.reconcile(this.state)
     this.state = state
     this.persist()
     if (removed.length > 0) {
       console.log('[PreviewExt] 启动对账移除失效记录:', removed.join(', '))
     }
+  }
+
+  private blendCustomPathFile(): string {
+    return join(this.deps.installRoot, 'blender-runtime.json')
+  }
+
+  private async loadBlendCustomPath(): Promise<void> {
+    try {
+      const { readFile } = await import('node:fs/promises')
+      const raw = JSON.parse(await readFile(this.blendCustomPathFile(), 'utf8')) as { customPath?: unknown }
+      if (typeof raw.customPath === 'string' && raw.customPath.trim()) this.blendCustomPath = raw.customPath.trim()
+    } catch {
+      // 无自定义路径
+    }
+  }
+
+  private async saveBlendCustomPath(value: string | null): Promise<void> {
+    this.blendCustomPath = value && value.trim() ? value.trim() : null
+    const { writeFile } = await import('node:fs/promises')
+    await mkdir(this.deps.installRoot, { recursive: true })
+    await writeFile(this.blendCustomPathFile(), JSON.stringify({ customPath: this.blendCustomPath }), 'utf8')
   }
 
   private persist(): void {
@@ -187,6 +239,7 @@ export class PreviewExtensionService {
       }
     }
     const converter = this.installer.getIndexCache()?.index.externalTools?.dwgConverter
+    const blenderPortable = this.installer.getIndexCache()?.index.externalTools?.blenderPortable ?? OFFICIAL_BLENDER_PORTABLE_WIN64
     return {
       id,
       displayName: meta.displayName,
@@ -214,9 +267,57 @@ export class PreviewExtensionService {
               licenseNote: converter.licenseNote,
               homepage: converter.homepage
             }
-          : undefined
+          : undefined,
+      blender: id === 'preview-blend' ? this.buildBlenderViewInfoLocal(blenderPortable) : undefined
     }
   }
+
+  private getBlenderPortableSpec() {
+    return (
+      this.installer.getIndexCache()?.index.externalTools?.blenderPortable ?? OFFICIAL_BLENDER_PORTABLE_WIN64
+    )
+  }
+
+  private async getBlenderPortableInfo(): Promise<PreviewExtensionExternalConverter> {
+    const cached = this.installer.getIndexCache()?.index.externalTools?.blenderPortable
+    if (!cached && !this.installer.getIndexCache()) {
+      await this.ensureCatalogLoaded(false).catch(() => undefined)
+    }
+    return this.installer.getIndexCache()?.index.externalTools?.blenderPortable ?? this.getBlenderPortableSpec()
+  }
+
+  private buildBlenderViewInfoLocal(
+    spec: PreviewExtensionExternalConverter = this.getBlenderPortableSpec()
+  ): NonNullable<PreviewExtensionView['blender']> {
+    const portable = this.blenderPortable.getInstalledPortable()
+    const customExists = Boolean(this.blendCustomPath && existsSync(this.blendCustomPath))
+    const systemCandidates = detectSystemBlenderCandidates(process.platform)
+    const hasSystem = systemCandidates.some((p) => existsSync(p))
+    const runtimeStatus: 'ready' | 'missing' | 'portable-ready' = portable.exePath
+      ? 'portable-ready'
+      : customExists || hasSystem
+        ? 'ready'
+        : 'missing'
+    return {
+      runtimeStatus,
+      runtimeVersion: portable.exePath ? portable.version : null,
+      runtimeSource: portable.exePath ? 'portable' : customExists ? 'custom' : hasSystem ? 'system' : null,
+      portableVersion: spec.version,
+      portableDownloadSizeBytes: spec.sizeBytes,
+      portableLicenseNote: spec.licenseNote,
+      portableHomepage: spec.homepage,
+      portableDownloading: this.blenderPortable.downloading,
+      lastError: this.blendLastError
+    }
+  }
+
+  private async resolveBlenderRuntime(): Promise<BlendRuntimeInfo | null> {
+    return this.blendExtract.findBestRuntime({
+      customPath: this.blendCustomPath,
+      portableRoot: this.blenderPortable.portableDir
+    })
+  }
+
 
   private async ensureCatalogLoaded(force: boolean): Promise<void> {
     if (this.disposed) return
@@ -364,6 +465,10 @@ export class PreviewExtensionService {
     if (id === 'preview-dwg') {
       await this.dwgConvert.killAll().catch(() => undefined)
     }
+    if (id === 'preview-blend') {
+      await this.blendExtract.killAll().catch(() => undefined)
+      this.blenderPortable.cancel()
+    }
     this.emit({ type: 'close-preview', id })
     await this.installer.removeIdDir(id).catch(() => false)
     this.manifests.delete(`${id}@${record.installedVersion}`)
@@ -373,6 +478,95 @@ export class PreviewExtensionService {
     this.persist()
     this.emit({ type: 'state-changed', item: await this.buildView(id) })
     return { uninstalled: true }
+  }
+
+  async setBlenderCustomPath(rawPath: string | null): Promise<{ ok: boolean; version?: string; error?: string }> {
+    const normalized = typeof rawPath === 'string' && rawPath.trim() ? rawPath.trim() : null
+    if (!normalized) {
+      await this.saveBlendCustomPath(null)
+      this.blendExtract.clearVersionCache()
+      const item = await this.buildView('preview-blend')
+      this.emit({ type: 'state-changed', item })
+      return { ok: true }
+    }
+    if (!/\.exe$/i.test(normalized)) {
+      throw new Error('请选择 blender.exe 可执行文件')
+    }
+    try {
+      const runtime = await this.blendExtract.probeRuntime(normalized, 'custom')
+      await this.saveBlendCustomPath(normalized)
+      this.blendLastError = undefined
+      const item = await this.buildView('preview-blend')
+      this.emit({ type: 'state-changed', item })
+      return { ok: true, version: runtime.version }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      throw new Error(`所选程序无法作为 Blender 预览运行时：${message}`)
+    }
+  }
+
+  async downloadBlenderRuntime(): Promise<{ ready: boolean; version?: string }> {
+    const record = this.state['preview-blend']
+    if (!record || !record.enabled) throw new Error('请先安装并启用 Blender 预览扩展')
+    const spec = await this.getBlenderPortableInfo()
+    try {
+      const result = await this.blenderPortable.install(spec, (progress) => {
+        this.throttleEmit(
+          'blender-runtime',
+          {
+            type: 'converter-progress',
+            id: 'preview-blend',
+            phase: progress.phase,
+            receivedBytes: progress.receivedBytes,
+            totalBytes: progress.totalBytes
+          },
+          progress.phase !== 'downloading'
+        )
+      })
+      this.blendExtract.clearVersionCache()
+      const runtime = await this.blendExtract.probeRuntime(result.exePath, 'portable')
+      this.blendLastError = undefined
+      const item = await this.buildView('preview-blend')
+      this.emit({ type: 'converter-finished', id: 'preview-blend', ok: true, item })
+      this.emit({ type: 'state-changed', item })
+      return { ready: true, version: runtime.version }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      this.blendLastError = message
+      this.emit({
+        type: 'converter-finished',
+        id: 'preview-blend',
+        ok: false,
+        error: message,
+        item: await this.buildView('preview-blend')
+      })
+      throw error
+    } finally {
+      this.progressThrottle.delete('blender-runtime')
+    }
+  }
+
+  cancelBlenderRuntimeDownload(): { cancelled: boolean } {
+    const cancelled = this.blenderPortable.cancel()
+    if (cancelled) {
+      this.emit({
+        type: 'converter-finished',
+        id: 'preview-blend',
+        ok: false,
+        error: '便携版下载已取消'
+      })
+    }
+    return { cancelled }
+  }
+
+  async cancelBlendPreparation(input: {
+    workspaceRoot: string
+    relativePath: string
+  }): Promise<{ cancelled: boolean }> {
+    assertWorkspaceAccessible(input.workspaceRoot)
+    const absolutePath = await assertSafePath(input.workspaceRoot, input.relativePath)
+    await this.blendExtract.killForBlendPath(absolutePath)
+    return { cancelled: true }
   }
 
   private async resolveDwgConverterInfo(): Promise<PreviewExtensionDwgConverterInfo> {
@@ -512,6 +706,84 @@ export class PreviewExtensionService {
       )
     }
     const fileName = basename(absolutePath)
+
+    if (id === 'preview-blend') {
+      const thumbPromise = extractBlendThumbnailFromFile(absolutePath).catch(() => null)
+      const cached = await this.blendExtract.findFreshCache(absolutePath)
+      if (cached && !cached.stale) {
+        const bin = await readFile(cached.binPath)
+        if (bin.byteLength <= 512 * 1024 * 1024) {
+          const thumb = await thumbPromise
+          return {
+            bytes: new Uint8Array(bin),
+            fileName,
+            extensionId: id,
+            size: bin.byteLength,
+            mtime: info.mtimeMs,
+            convertedFromBlend: true,
+            ...(thumb ? { blendThumbnailPng: new Uint8Array(thumb.png) } : {}),
+            fileKey: cached.fileKey,
+            cacheHit: true
+          }
+        }
+      }
+      const runtime = await this.resolveBlenderRuntime()
+      if (runtime) {
+        try {
+          const converted = await this.blendExtract.convert({ blendPath: absolutePath, runtime })
+          const bin = await readFile(converted.binPath)
+          const thumb = await thumbPromise
+          this.blendLastError = undefined
+          return {
+            bytes: new Uint8Array(bin),
+            fileName,
+            extensionId: id,
+            size: bin.byteLength,
+            mtime: info.mtimeMs,
+            convertedFromBlend: true,
+            ...(thumb ? { blendThumbnailPng: new Uint8Array(thumb.png) } : {}),
+            fileKey: converted.fileKey,
+            cacheHit: converted.cached,
+            warnings: converted.warnings
+          }
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          if (/取消/.test(message)) throw error
+          this.blendLastError = message
+          const thumb = await thumbPromise
+          if (thumb) {
+            return {
+              bytes: new Uint8Array(thumb.png),
+              fileName,
+              extensionId: id,
+              size: thumb.png.byteLength,
+              mtime: info.mtimeMs,
+              blendFallbackThumbnail: true,
+              warnings: [`三维预览生成失败，已降级显示内嵌预览图：${message}`]
+            }
+          }
+          throw new Error(`Blender 预览生成失败：${message}`)
+        }
+      }
+      const spec = await this.getBlenderPortableInfo()
+      const portableInfo: PreviewExtensionBlenderRuntimeInfo = {
+        portableVersion: spec.version,
+        portableDownloadSizeBytes: spec.sizeBytes,
+        portableLicenseNote: spec.licenseNote,
+        portableHomepage: spec.homepage,
+        portableReady: false,
+        downloading: this.blenderPortable.downloading,
+        lastError: this.blendLastError ?? (this.blendCustomPath ? '自定义 Blender 路径当前不可用' : undefined)
+      }
+      const thumb = await thumbPromise
+      return {
+        needsConverter: true,
+        converterKind: 'blender-runtime',
+        converter: portableInfo,
+        ...(thumb ? { blendThumbnailPng: new Uint8Array(thumb.png) } : {})
+      }
+    }
+
     if (id !== 'preview-dwg') {
       const bytes = await readFile(absolutePath)
       return {
@@ -551,6 +823,17 @@ export class PreviewExtensionService {
     }
   }
 
+  async prepareBlendThumbnail(input: {
+    workspaceRoot: string
+    relativePath: string
+  }): Promise<{ png: Uint8Array | null }> {
+    assertWorkspaceAccessible(input.workspaceRoot)
+    const absolutePath = await assertSafePath(input.workspaceRoot, input.relativePath)
+    if (!absolutePath.toLowerCase().endsWith('.blend')) return { png: null }
+    const extracted = await extractBlendThumbnailFromFile(absolutePath).catch(() => null)
+    return { png: extracted ? new Uint8Array(extracted.png) : null }
+  }
+
   /** 协议 handler 专用：仅已安装、启用、版本一致的扩展目录可被预览 Session 读取。 */
   async getEnabledExtension(
     idRaw: string,
@@ -576,5 +859,7 @@ export class PreviewExtensionService {
     for (const controller of this.installControllers.values()) controller.abort()
     this.installControllers.clear()
     await this.dwgConvert.killAll().catch(() => undefined)
+    await this.blendExtract.killAll().catch(() => undefined)
+    this.blenderPortable.cancel()
   }
 }

@@ -2,10 +2,14 @@ import { useEffect } from 'react'
 import { AppIcon } from './icons/AppIcon'
 import { FileExtensionIcon } from './workbench/FileTypeIcon'
 import {
+  cancelBlenderRuntimeDownloadExtension,
+  clearBlenderCustomPathExtension,
+  downloadBlenderRuntimeExtension,
   cancelPreviewExtensionInstall,
   downloadDwgConverterExtension,
   installPreviewExtension,
   loadPreviewExtensions,
+  pickBlenderPathExtension,
   setPreviewExtensionEnabled,
   uninstallPreviewExtension,
   usePreviewExtensionsStore
@@ -137,6 +141,45 @@ function ExtensionCard({ item }: { item: PreviewExtensionView }): JSX.Element {
               <span>下载转换器</span>
             </button>
           )}
+          {item.id === 'preview-blend' && item.status !== 'not_installed' && item.enabled && item.blender && (
+            <>
+              {item.blender.runtimeStatus === 'missing' || item.blender.portableDownloading ? (
+                <button
+                  type="button"
+                  className={secondaryButtonClass}
+                  disabled={busy}
+                  onClick={() =>
+                    item.blender?.portableDownloading
+                      ? void cancelBlenderRuntimeDownloadExtension()
+                      : void downloadBlenderRuntimeExtension()
+                  }
+                >
+                  <AppIcon name={item.blender.portableDownloading ? 'close' : 'cloud_download'} size={14} />
+                  <span>{item.blender.portableDownloading ? '取消下载' : '下载便携版'}</span>
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className={secondaryButtonClass}
+                disabled={busy}
+                title="选择 blender.exe"
+                onClick={() => void pickBlenderPathExtension()}
+              >
+                <AppIcon name="folder_open" size={14} />
+                <span>指定路径</span>
+              </button>
+              {item.blender.runtimeSource === 'custom' && (
+                <button
+                  type="button"
+                  className={secondaryButtonClass}
+                  disabled={busy}
+                  onClick={() => void clearBlenderCustomPathExtension()}
+                >
+                  恢复自动
+                </button>
+              )}
+            </>
+          )}
         </div>
       </div>
       <div className="text-caption text-fg-muted">
@@ -151,6 +194,19 @@ function ExtensionCard({ item }: { item: PreviewExtensionView }): JSX.Element {
           ? ` · 可更新至 ${item.availableVersion}`
           : ''}
       </div>
+      {item.id === 'preview-blend' && item.blender && (
+        <div className="text-caption text-fg-muted">
+          {item.blender.runtimeStatus === 'missing'
+            ? `未检测到 Blender 运行时 · 可下载官方便携版（约 ${formatMegabytes(item.blender.portableDownloadSizeBytes)}）`
+            : `已检测到 Blender ${item.blender.runtimeVersion ?? ''}（${
+                item.blender.runtimeSource === 'portable'
+                  ? '官方便携版'
+                  : item.blender.runtimeSource === 'custom'
+                    ? '自定义路径'
+                    : '本机安装'
+              }）`}
+        </div>
+      )}
 
       {installing && installProgress && (
         <div className="h-1 w-full overflow-hidden rounded-full bg-surface-active">
@@ -162,11 +218,17 @@ function ExtensionCard({ item }: { item: PreviewExtensionView }): JSX.Element {
       )}
       {converting && (
         <div className="text-caption text-fg-muted">
-          {converting.phase === 'downloading'
-            ? `正在下载 DWG 转换器 ${formatPercent(converting.receivedBytes, converting.totalBytes)}%`
-            : converting.phase === 'verifying'
-              ? '正在校验转换器哈希'
-              : '正在解压转换器'}
+          {item.id === 'preview-blend'
+            ? converting.phase === 'downloading'
+              ? `正在下载便携版 Blender ${formatPercent(converting.receivedBytes, converting.totalBytes)}%`
+              : converting.phase === 'verifying'
+                ? '正在校验便携版哈希'
+                : '正在解压便携版'
+            : converting.phase === 'downloading'
+              ? `正在下载 DWG 转换器 ${formatPercent(converting.receivedBytes, converting.totalBytes)}%`
+              : converting.phase === 'verifying'
+                ? '正在校验转换器哈希'
+                : '正在解压转换器'}
         </div>
       )}
       {error && <div className="text-caption text-fg-muted">{error}</div>}

@@ -4,6 +4,7 @@ import { defineConfig } from 'vitest/config'
 export default defineConfig({
   test: {
     include: [
+      'extensions/preview-shared/**/*.test.ts',
       'src/renderer/src/components/workbench/markdown/**/*.test.ts',
       'src/renderer/src/styles/themeTokens.test.ts',
       'src/renderer/src/utils/diff*.test.ts',

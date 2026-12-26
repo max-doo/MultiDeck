@@ -489,14 +489,23 @@ function parse(payload: { bytes: ArrayBuffer; theme: 'light' | 'dark' }): void {
   if (ctx.unsupported3d > 0) ctx.warnings.push('部分三维实体未展开，仅显示线框与可解析面片')
   if (ctx.stats.entities === 0) ctx.warnings.push('文件中没有可显示的图元')
 
+  // 测绘图常带很大的绝对坐标，先用双精度平移，再存入渲染与捕捉共用的 Float32。
+  const bounds = ctx.bounds.result()
+  const origin = bounds ? bounds.min.map((v, i) => (v + bounds.max[i]) / 2) : [0, 0, 0]
+  const local = (values: number[]): Float32Array =>
+    Float32Array.from(values, (v, index) => v - origin[index % 3])
+  for (const text of ctx.texts) {
+    text.x -= origin[0]
+    text.y -= origin[1]
+    text.z -= origin[2]
+  }
   const outputLayers = [...ctx.buckets.values()].map((bucket) => ({
     name: bucket.name,
     color: bucket.color,
     adaptive: bucket.adaptive,
-    segments: new Float32Array(bucket.segments),
-    triangles: new Float32Array(bucket.triangles)
+    segments: local(bucket.segments),
+    triangles: local(bucket.triangles)
   }))
-  const bounds = ctx.bounds.result()
   const transfer: Transferable[] = []
   for (const layer of outputLayers) {
     if (layer.segments.byteLength > 0) transfer.push(layer.segments.buffer)
@@ -504,9 +513,13 @@ function parse(payload: { bytes: ArrayBuffer; theme: 'light' | 'dark' }): void {
   }
   const message = {
     type: 'loaded',
+    lengthUnit: [
+      undefined, 'in', 'ft', 'mi', 'mm', 'cm', 'm', 'km', 'μin', 'mil', 'yd', 'Å', 'nm',
+      'μm', 'dm', 'dam', 'hm', 'Gm', 'au', 'ly', 'pc', 'ft (US)', 'in (US)', 'yd (US)', 'mi (US)'
+    ][Number(dxf.header?.$INSUNITS)],
     layers: outputLayers.map((layer) => ({ ...layer, color: layer.color.map((value) => Math.round(value)) })),
     texts: ctx.texts,
-    bounds: bounds ? [...bounds.min, ...bounds.max] : null,
+    bounds: bounds ? [...bounds.min, ...bounds.max].map((v, i) => v - origin[i % 3]) : null,
     stats: ctx.stats,
     warnings: clampWarnings(ctx.warnings),
     capabilities: { twoD: true, threeD: true, texts: true }

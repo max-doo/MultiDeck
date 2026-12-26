@@ -86,6 +86,12 @@ function handleEvent(event: PreviewExtensionEvent): void {
       const next = { ...state.converterProgress }
       delete next[event.id]
       setState({ converterProgress: next })
+      if (!event.ok && !event.item) {
+        setState({ errors: { ...state.errors, [event.id]: event.error ?? '转换器准备失败' } })
+      }
+      if (event.ok) {
+        setState({ errors: { ...state.errors, [event.id]: undefined } })
+      }
       if (event.item) updateItem(event.item)
       break
     }
@@ -172,6 +178,42 @@ export async function downloadDwgConverterExtension(id: PreviewExtensionId): Pro
   const response = await window.api.previewExt.downloadDwgConverter(id)
   if (!response.success) {
     setState({ errors: { ...state.errors, [id]: response.error ?? '转换器下载失败' } })
+  }
+}
+
+export async function downloadBlenderRuntimeExtension(): Promise<void> {
+  ensureSubscribed()
+  const id: PreviewExtensionId = 'preview-blend'
+  setState({
+    errors: { ...state.errors, [id]: undefined },
+    converterProgress: { ...state.converterProgress, [id]: { phase: 'downloading' } }
+  })
+  const response = await window.api.previewExt.downloadBlenderRuntime()
+  const next = { ...state.converterProgress }
+  delete next[id]
+  setState({ converterProgress: next })
+  if (!response.success) {
+    setState({ errors: { ...state.errors, [id]: response.error ?? '便携版 Blender 下载失败' } })
+  }
+}
+
+export async function cancelBlenderRuntimeDownloadExtension(): Promise<void> {
+  await window.api.previewExt.cancelBlenderRuntime()
+}
+
+export async function pickBlenderPathExtension(): Promise<void> {
+  ensureSubscribed()
+  const response = await window.api.previewExt.pickBlenderCustomPath()
+  if (!response.success && response.error) {
+    setState({ errors: { ...state.errors, 'preview-blend': response.error } })
+  }
+}
+
+export async function clearBlenderCustomPathExtension(): Promise<void> {
+  ensureSubscribed()
+  const response = await window.api.previewExt.setBlenderCustomPath(null)
+  if (!response.success) {
+    setState({ errors: { ...state.errors, 'preview-blend': response.error ?? '重置失败' } })
   }
 }
 

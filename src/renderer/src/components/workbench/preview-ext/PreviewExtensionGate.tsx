@@ -121,7 +121,9 @@ export function PreviewExtensionGate({
         description={
           error
             ? `安装失败：${error}`
-            : `官方扩展 · 约 ${formatMegabytes(item.downloadSizeBytes)} · 仅本地解析${item.note ? ` · ${item.note}` : ''}`
+            : extensionId === 'preview-blend'
+              ? `官方扩展 · 扩展包约 ${formatMegabytes(item.downloadSizeBytes)} · 调用本机 Blender 渲染${item.note ? ` · ${item.note}` : ''}`
+              : `官方扩展 · 约 ${formatMegabytes(item.downloadSizeBytes)} · 仅本地解析${item.note ? ` · ${item.note}` : ''}`
         }
         actionLabel={error ? '重试安装' : '安装预览扩展'}
         actionIcon="download"

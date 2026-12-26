@@ -126,6 +126,10 @@ export function isPreviewExtRequestUrl(rawUrl: string): boolean {
   }
 }
 
+export function isPreviewExtPermissionAllowed(permission: string, rawUrl: string): boolean {
+  return permission === 'pointerLock' && isPreviewExtRequestUrl(rawUrl)
+}
+
 let activePreviewExtensionService: PreviewExtensionService | null = null
 
 export function setPreviewExtensionProtocolService(service: PreviewExtensionService | null): void {

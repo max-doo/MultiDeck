@@ -282,6 +282,11 @@ export function extractRhinoGeometry(
 ): WorkerLoadedMessage {
   const file = rhino.File3dm.fromByteArray(bytes)
   if (!file) throw new Error('不是有效的 3DM 文件')
+  const units = file.settings?.modelUnitSystem
+  const lengthUnit = [
+    undefined, 'μm', 'mm', 'cm', 'm', 'km', 'μin', 'mil', 'in', 'ft', 'mi', undefined,
+    'Å', 'nm', 'dm', 'dam', 'hm', 'Mm', 'Gm', 'yd', 'pt', 'pc', 'nmi', 'au', 'ly', 'pc'
+  ][units?.value ?? units]
   const warnings: string[] = []
   const buckets = new Map<number, Bucket>()
   const bounds = createBoundsAccumulator()
@@ -1092,6 +1097,7 @@ export function extractRhinoGeometry(
 
   return {
     type: 'loaded',
+    lengthUnit,
     layers,
     texts: [],
     bounds: box ? [box.min[0], box.min[1], box.min[2], box.max[0], box.max[1], box.max[2]] : null,

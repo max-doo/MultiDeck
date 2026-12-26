@@ -92,12 +92,12 @@ function parsePackageEntry(raw: unknown): PreviewExtensionPackageEntry | null {
 
 function parseExternalConverter(raw: unknown): PreviewExtensionExternalConverter | null {
   if (!isRecord(raw)) return null
-  if (raw.id !== 'libredwg-win64') return null
+  if (raw.id !== 'libredwg-win64' && raw.id !== 'blender-portable-win64') return null
   if (typeof raw.version !== 'string' || typeof raw.url !== 'string') return null
   if (!isPositiveSafeInteger(raw.sizeBytes) || !isSha256Hex(raw.sha256)) return null
   if (typeof raw.homepage !== 'string' || typeof raw.licenseNote !== 'string') return null
   return {
-    id: 'libredwg-win64',
+    id: raw.id,
     version: raw.version,
     url: raw.url,
     sizeBytes: raw.sizeBytes,
@@ -134,7 +134,12 @@ export function parsePreviewExtensionIndex(value: unknown): PreviewExtensionInde
     if (value.externalTools.dwgConverter !== undefined) {
       const converter = parseExternalConverter(value.externalTools.dwgConverter)
       if (!converter) return null
-      externalTools = { dwgConverter: converter }
+      externalTools = { ...externalTools, dwgConverter: converter }
+    }
+    if (value.externalTools.blenderPortable !== undefined) {
+      const blenderPortable = parseExternalConverter(value.externalTools.blenderPortable)
+      if (!blenderPortable || blenderPortable.id !== 'blender-portable-win64') return null
+      externalTools = { ...externalTools, blenderPortable }
     }
   }
   return { schemaVersion: 1, generatedAt: value.generatedAt, packages, externalTools }

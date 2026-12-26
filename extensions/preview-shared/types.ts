@@ -48,8 +48,37 @@ export interface WorkerCapabilities {
   texts: boolean
 }
 
+export interface WorkerInstancedGroup {
+  start: number
+  count: number
+  materialIndex: number
+}
+
+export interface WorkerInstancedMeshDef {
+  positions: Float32Array
+  indices: Uint32Array
+  groups: WorkerInstancedGroup[]
+  bbox: [number, number, number, number, number, number]
+}
+
+export interface WorkerInstancedMaterialDef {
+  color: [number, number, number]
+  opacity: number
+  adaptive: boolean
+}
+
+export interface WorkerInstancedBatch {
+  meshIndex: number
+  /** 对应 payload.layers 中该批实例所属的图层键（id ?? name）。 */
+  layerKey: string
+  /** 每 16 个 float 为一个列主序 4x4 世界矩阵。 */
+  matrices: Float32Array
+}
+
 export interface WorkerLoadedMessage {
   type: 'loaded'
+  /** 渲染坐标对应的长度单位，未声明时按模型单位显示。 */
+  lengthUnit?: string
   layers: WorkerLayer[]
   texts: WorkerText[]
   bounds: [number, number, number, number, number, number] | null
@@ -61,6 +90,12 @@ export interface WorkerLoadedMessage {
   warnings: string[]
   capabilities: WorkerCapabilities
   thumbnailOnly?: boolean
+  /** 可选：共享网格 + 多实例复用（如 Blender 模型），由 shell 直接构建 InstancedMesh。 */
+  instanced?: {
+    meshes: WorkerInstancedMeshDef[]
+    materials: WorkerInstancedMaterialDef[]
+    batches: WorkerInstancedBatch[]
+  }
 }
 
 export interface WorkerProgressMessage {

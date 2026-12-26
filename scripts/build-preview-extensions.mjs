@@ -85,6 +85,15 @@ const EXTENSIONS = [
     fileSizeLimitBytes: 128 * 1024 * 1024,
     twoD: true,
     threeD: false
+  },
+  {
+    id: 'preview-blend',
+    version: '1.0.0',
+    displayName: 'Blender 模型预览',
+    extensions: ['.blend'],
+    fileSizeLimitBytes: 512 * 1024 * 1024,
+    twoD: false,
+    threeD: true
   }
 ]
 

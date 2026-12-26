@@ -1,4 +1,4 @@
-import { ipcMain, type IpcMainInvokeEvent } from 'electron'
+import { dialog, ipcMain, type IpcMainInvokeEvent } from 'electron'
 import type { IpcContext } from './context'
 import {
   isPreviewExtensionId,
@@ -52,6 +52,48 @@ export function registerPreviewExtensionIpc(context: IpcContext): void {
   handle('preview-ext:download-dwg-converter', (input) =>
     service.downloadDwgConverter(parseExtensionId(input))
   )
+  handle('preview-ext:download-blender-runtime', () => service.downloadBlenderRuntime())
+  handle('preview-ext:cancel-blender-runtime', () => service.cancelBlenderRuntimeDownload())
+  handle('preview-ext:set-blender-path', (input) => {
+    const value = (input as { path?: unknown } | null)?.path
+    if (value !== null && typeof value !== 'string') throw new Error('Blender 路径参数无效')
+    return service.setBlenderCustomPath(value)
+  })
+  handle('preview-ext:pick-blender-path', async () => {
+    const win = context.getMainWindow()
+    const options: Electron.OpenDialogOptions = {
+      title: '选择 Blender 可执行文件 (blender.exe)',
+      properties: ['openFile'],
+      filters: [{ name: 'Blender 可执行文件', extensions: ['exe'] }]
+    }
+    const result = win && !win.isDestroyed()
+      ? await dialog.showOpenDialog(win, options)
+      : await dialog.showOpenDialog(options)
+    const selected = result.canceled ? null : (result.filePaths[0] ?? null)
+    if (!selected) return { ok: false, cancelled: true }
+    const resultInfo = await service.setBlenderCustomPath(selected)
+    return { ...resultInfo, path: selected }
+  })
+  handle('preview-ext:prepare-blend-thumbnail', (input) => {
+    const payload = input as { workspaceRoot?: unknown; relativePath?: unknown } | null
+    if (!payload || typeof payload.workspaceRoot !== 'string' || typeof payload.relativePath !== 'string') {
+      throw new Error('缩略图请求参数无效')
+    }
+    return service.prepareBlendThumbnail({
+      workspaceRoot: payload.workspaceRoot,
+      relativePath: payload.relativePath
+    })
+  })
+  handle('preview-ext:cancel-blend-prepare', (input) => {
+    const payload = input as { workspaceRoot?: unknown; relativePath?: unknown } | null
+    if (!payload || typeof payload.workspaceRoot !== 'string' || typeof payload.relativePath !== 'string') {
+      throw new Error('取消请求参数无效')
+    }
+    return service.cancelBlendPreparation({
+      workspaceRoot: payload.workspaceRoot,
+      relativePath: payload.relativePath
+    })
+  })
   handle('preview-ext:prepare-file', (input) => {
     const payload = input as Partial<PreviewExtensionPrepareFileInput> | null
     if (

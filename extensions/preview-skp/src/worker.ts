@@ -12,6 +12,14 @@ type Mat4 = number[]
 type Rgb = [number, number, number]
 
 const IDENTITY: Mat4 = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+// 列主序绕 X 轴 +90° 右手旋转（行列式 +1，不翻转绕序）：将 openskp 输出的 glTF Y-up
+// (x, y, z)_gltf 映射为 (x, -z, y)_zup，与渲染壳及其他 3D 扩展统一 Z-up。
+const GLTF_TO_ZUP: Mat4 = [
+  1, 0, 0, 0,
+  0, 0, 1, 0,
+  0, -1, 0, 0,
+  0, 0, 0, 1
+]
 const MAX_TRIANGLES = 8_000_000
 const MAX_INSTANCES = 100_000
 const MAX_DEPTH = 16
@@ -284,7 +292,7 @@ async function parse(payload: { bytes: ArrayBuffer }): Promise<void> {
       }
     }
 
-    walk(scene.sceneHierarchy, IDENTITY, 0)
+    walk(scene.sceneHierarchy, GLTF_TO_ZUP, 0)
 
     if (stats.triangles === 0 && stats.segments === 0) {
       throw new Error('模型中没有可显示的几何体')
@@ -311,6 +319,7 @@ async function parse(payload: { bytes: ArrayBuffer }): Promise<void> {
     const box = bounds.result()
     const result: WorkerLoadedMessage = {
       type: 'loaded',
+      lengthUnit: 'm',
       layers,
       texts: [],
       bounds: box ? [box.min[0], box.min[1], box.min[2], box.max[0], box.max[1], box.max[2]] : null,

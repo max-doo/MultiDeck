@@ -32,6 +32,17 @@ const OFFICIAL_DWG_CONVERTER = {
   licenseNote: 'GNU LibreDWG 以 GPL-3.0 发布，另含 libiconv（LGPL-2.1）组件'
 }
 
+// Blender 官方便携版原包（不镜像、不重打包）：Windows x64 ZIP，大小与 SHA-256 来自 Blender 官方 sha256 清单。
+const OFFICIAL_BLENDER_PORTABLE = {
+  id: 'blender-portable-win64',
+  version: '5.2.6',
+  url: 'https://download.blender.org/release/Blender5.2/blender-5.2.6-windows-x64.zip',
+  sizeBytes: 405737032,
+  sha256: '005457c5228eb777adadc3587a8d8eef864cac730b92001f6cffd1918c1f033e',
+  homepage: 'https://download.blender.org/release/Blender5.2/',
+  licenseNote: 'Blender 以 GPL-3.0 发布，将从 Blender 官方服务器下载原包并校验哈希'
+}
+
 const ALL_PLATFORMS = ['win32-x64', 'win32-arm64', 'darwin-x64', 'darwin-arm64', 'linux-x64', 'linux-arm64']
 
 const argv = process.argv.slice(2)
@@ -69,7 +80,8 @@ const EXPECTED_EXTENSION_IDS = [
   'preview-3dm',
   'preview-skp',
   'preview-psd',
-  'preview-tiff'
+  'preview-tiff',
+  'preview-blend'
 ]
 const reportIds = new Set((report.extensions || []).map((entry) => entry.id))
 const missingIds = EXPECTED_EXTENSION_IDS.filter((id) => !reportIds.has(id))
@@ -82,7 +94,7 @@ if (missingIds.length > 0 || report.extensions.length !== EXPECTED_EXTENSION_IDS
 
 function platformEntries(platform) {
   return report.extensions
-    .filter((entry) => platform === 'win32-x64' || entry.id !== 'preview-dwg')
+    .filter((entry) => platform === 'win32-x64' || (entry.id !== 'preview-dwg' && entry.id !== 'preview-blend'))
     .map((entry) => ({
       id: entry.id,
       version: entry.version,
@@ -98,7 +110,7 @@ const index = {
   schemaVersion: 1,
   generatedAt: new Date().toISOString(),
   packages: Object.fromEntries(ALL_PLATFORMS.map((platform) => [platform, platformEntries(platform)])),
-  externalTools: { dwgConverter: OFFICIAL_DWG_CONVERTER }
+  externalTools: { dwgConverter: OFFICIAL_DWG_CONVERTER, blenderPortable: OFFICIAL_BLENDER_PORTABLE }
 }
 
 if (!keyFile || !existsSync(keyFile)) {

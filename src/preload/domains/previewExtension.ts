@@ -28,6 +28,27 @@ export const previewExtensionApi = {
       ipcRenderer.invoke('preview-ext:uninstall', { id }),
     downloadDwgConverter: (id: PreviewExtensionId): Promise<PreviewExtResult<{ ready: boolean }>> =>
       ipcRenderer.invoke('preview-ext:download-dwg-converter', { id }),
+    downloadBlenderRuntime: (): Promise<PreviewExtResult<{ ready: boolean; version?: string }>> =>
+      ipcRenderer.invoke('preview-ext:download-blender-runtime'),
+    cancelBlenderRuntime: (): Promise<PreviewExtResult<{ cancelled: boolean }>> =>
+      ipcRenderer.invoke('preview-ext:cancel-blender-runtime'),
+    setBlenderCustomPath: (
+      path: string | null
+    ): Promise<PreviewExtResult<{ ok: boolean; version?: string }>> =>
+      ipcRenderer.invoke('preview-ext:set-blender-path', { path }),
+    pickBlenderCustomPath: (): Promise<
+      PreviewExtResult<{ ok: boolean; cancelled?: boolean; version?: string; path?: string }>
+    > => ipcRenderer.invoke('preview-ext:pick-blender-path'),
+    prepareBlendThumbnail: (input: {
+      workspaceRoot: string
+      relativePath: string
+    }): Promise<PreviewExtResult<{ png: Uint8Array | null }>> =>
+      ipcRenderer.invoke('preview-ext:prepare-blend-thumbnail', input),
+    cancelBlendPrepare: (input: {
+      workspaceRoot: string
+      relativePath: string
+    }): Promise<PreviewExtResult<{ cancelled: boolean }>> =>
+      ipcRenderer.invoke('preview-ext:cancel-blend-prepare', input),
     prepareFile: (
       input: PreviewExtensionPrepareFileInput
     ): Promise<PreviewExtResult<PreviewExtensionPreparedFile>> => ipcRenderer.invoke('preview-ext:prepare-file', input),

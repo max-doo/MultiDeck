@@ -27,6 +27,7 @@ import { matchBrowserShortcut } from '../shared/utils/browserShortcuts'
 import type { NoteManager } from './noteManager'
 import { hasActiveNativeDownloadContext } from './services/ImageDownloadService'
 import { PREVIEW_EXTENSION_PARTITION } from '../shared/types/previewExtension'
+import { isPreviewExtPermissionAllowed } from './services/previewExt/previewExtProtocol'
 
 let noteManagerInstance: NoteManager | null = null
 export function setNoteManager(manager: NoteManager): void {
@@ -1293,8 +1294,12 @@ export function registerWebviewHandlers(webContents: Electron.WebContents): void
             webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
             webContents.on('will-navigate', (event) => event.preventDefault())
             webContents.on('will-redirect', (event) => event.preventDefault())
-            webContents.session.setPermissionRequestHandler((_wc, _permission, callback) => callback(false))
-            webContents.session.setPermissionCheckHandler(() => false)
+            webContents.session.setPermissionRequestHandler((wc, permission, callback) =>
+                callback(isPreviewExtPermissionAllowed(permission, wc.getURL()))
+            )
+            webContents.session.setPermissionCheckHandler((wc, permission, requestingOrigin) =>
+                isPreviewExtPermissionAllowed(permission, requestingOrigin || wc?.getURL() || '')
+            )
         } catch {
             // guest 可能在注册瞬间被销毁
         }

@@ -11,7 +11,8 @@ export const PREVIEW_EXTENSION_IDS = [
   'preview-3dm',
   'preview-skp',
   'preview-psd',
-  'preview-tiff'
+  'preview-tiff',
+  'preview-blend'
 ] as const
 
 export type PreviewExtensionId = (typeof PREVIEW_EXTENSION_IDS)[number]
@@ -39,7 +40,7 @@ export const PREVIEW_EXTENSION_GUEST_EVENT = 'preview-ext:event'
 export const PREVIEW_EXTENSION_LOAD_TIMEOUT_MS = 20_000
 
 export interface PreviewExtensionExternalConverter {
-  id: 'libredwg-win64'
+  id: 'libredwg-win64' | 'blender-portable-win64'
   version: string
   url: string
   sizeBytes: number
@@ -64,6 +65,7 @@ export interface PreviewExtensionIndex {
   packages: Partial<Record<PreviewExtensionPlatform, PreviewExtensionPackageEntry[]>>
   externalTools?: {
     dwgConverter?: PreviewExtensionExternalConverter
+    blenderPortable?: PreviewExtensionExternalConverter
   }
 }
 
@@ -172,6 +174,17 @@ export const PREVIEW_EXTENSION_BUILTINS: readonly PreviewExtensionBuiltinMeta[] 
     fileSizeLimitBytes: 128 * 1024 * 1024,
     twoD: true,
     threeD: false
+  },
+  {
+    id: 'preview-blend',
+    displayName: 'Blender 模型预览',
+    description: '调用本机或官方便携版 Blender 解析模型，支持集合显隐与三维旋转',
+    extensions: ['.blend'],
+    fileSizeLimitBytes: 512 * 1024 * 1024,
+    twoD: false,
+    threeD: true,
+    platforms: ['win32-x64'],
+    platformNote: 'Blender 便携版按需下载当前支持 Windows x64'
   }
 ]
 
@@ -183,7 +196,8 @@ export const PREVIEW_EXTENSION_BY_FILE_EXT: Readonly<Record<string, PreviewExten
   '.psd': 'preview-psd',
   '.psb': 'preview-psd',
   '.tif': 'preview-tiff',
-  '.tiff': 'preview-tiff'
+  '.tiff': 'preview-tiff',
+  '.blend': 'preview-blend'
 }
 
 export function isPreviewExtensionId(value: unknown): value is PreviewExtensionId {
@@ -244,6 +258,17 @@ export interface PreviewExtensionView {
     licenseNote: string
     homepage: string
   }
+  blender?: {
+    runtimeStatus: 'ready' | 'missing' | 'portable-ready'
+    runtimeVersion: string | null
+    runtimeSource: 'system' | 'custom' | 'portable' | null
+    portableVersion: string
+    portableDownloadSizeBytes: number
+    portableLicenseNote: string
+    portableHomepage: string
+    portableDownloading: boolean
+    lastError?: string
+  }
 }
 
 export interface PreviewExtensionCatalogState {
@@ -279,7 +304,7 @@ export type PreviewExtensionEvent =
   | {
       type: 'converter-progress'
       id: PreviewExtensionId
-      phase: 'downloading' | 'verifying' | 'extracting'
+      phase: 'downloading' | 'verifying' | 'extracting' | 'hashing'
       receivedBytes?: number
       totalBytes?: number
     }
@@ -303,6 +328,17 @@ export interface PreviewExtensionDwgConverterInfo {
   homepage: string
 }
 
+export interface PreviewExtensionBlenderRuntimeInfo {
+  portableVersion: string
+  portableDownloadSizeBytes: number
+  portableLicenseNote: string
+  portableHomepage: string
+  portableReady: boolean
+  downloading: boolean
+  downloadPercent?: number
+  lastError?: string
+}
+
 export interface PreviewExtensionPrepareFileInput {
   workspaceRoot: string
   relativePath: string
@@ -314,9 +350,16 @@ export interface PreviewExtensionPrepareFileInput {
 export type PreviewExtensionPreparedFile =
   | {
       needsConverter: true
+      converterKind?: 'dwg'
       converter: PreviewExtensionDwgConverterInfo
       convertedFromDwg?: boolean
       warnings?: string[]
+    }
+  | {
+      needsConverter: true
+      converterKind: 'blender-runtime'
+      converter: PreviewExtensionBlenderRuntimeInfo
+      blendThumbnailPng?: Uint8Array
     }
   | {
       needsConverter?: false
@@ -326,6 +369,12 @@ export type PreviewExtensionPreparedFile =
       size: number
       mtime: number
       convertedFromDwg?: boolean
+      convertedFromBlend?: boolean
+      blendThumbnailPng?: Uint8Array
+      blendFallbackThumbnail?: boolean
+      fileKey?: string
+      stale?: boolean
+      cacheHit?: boolean
       warnings?: string[]
     }
 
@@ -350,6 +399,13 @@ export type PreviewViewCommand =
   | 'preset-iso'
   | 'reset-view'
   | 'toggle-wireframe'
+  | 'toggle-measure'
+  | 'toggle-walkthrough'
+  | 'toggle-sky'
+  | 'set-projection-perspective'
+  | 'set-projection-ortho'
+  | 'toggle-projection'
+  | 'toggle-shadows'
   | 'toggle-text'
   | 'zoom-in'
   | 'zoom-out'
@@ -363,6 +419,7 @@ export type PreviewHostMessage =
   | { type: 'command'; loadToken: string; command: PreviewViewCommand }
   | { type: 'set-layers'; loadToken: string; hiddenLayers: string[] }
   | { type: 'set-theme'; loadToken: string; theme: PreviewThemeMode }
+  | { type: 'set-sun'; loadToken: string; azimuth: number; elevation: number }
 
 export interface PreviewGuestLayer {
   name: string
@@ -391,6 +448,7 @@ export interface PreviewGuestStats {
 }
 
 export interface PreviewGuestCapabilities {
+  measure?: boolean
   twoD: boolean
   threeD: boolean
   texts: boolean
@@ -417,6 +475,14 @@ export type PreviewExtensionGuestEvent =
       loadToken: string
       mode: '2d' | '3d'
       wireframe: boolean
+      measuring?: boolean
+      walkthrough?: boolean
+      skyEnabled?: boolean
+      projection?: 'perspective' | 'ortho'
+      shadowsEnabled?: boolean
+      sunAzimuth?: number
+      sunElevation?: number
+      textVisible?: boolean
       zoom?: number
       checkerboard?: boolean
       composited?: boolean
@@ -507,11 +573,31 @@ export function parsePreviewGuestEvent(
       typeof value.height === 'number' && Number.isFinite(value.height) && value.height > 0
         ? Math.min(1_000_000, Math.floor(value.height))
         : undefined
+    const projection =
+      value.projection === 'perspective' || value.projection === 'ortho'
+        ? value.projection
+        : undefined
+    const sunAzimuth =
+      typeof value.sunAzimuth === 'number' && Number.isFinite(value.sunAzimuth)
+        ? Math.min(360, Math.max(0, value.sunAzimuth))
+        : undefined
+    const sunElevation =
+      typeof value.sunElevation === 'number' && Number.isFinite(value.sunElevation)
+        ? Math.min(89, Math.max(5, value.sunElevation))
+        : undefined
     return {
       type: 'view-state',
       loadToken: expectedToken,
       mode: value.mode,
       wireframe,
+      ...(typeof value.measuring === 'boolean' ? { measuring: value.measuring } : {}),
+      ...(typeof value.walkthrough === 'boolean' ? { walkthrough: value.walkthrough } : {}),
+      ...(typeof value.skyEnabled === 'boolean' ? { skyEnabled: value.skyEnabled } : {}),
+      ...(projection === undefined ? {} : { projection }),
+      ...(typeof value.shadowsEnabled === 'boolean' ? { shadowsEnabled: value.shadowsEnabled } : {}),
+      ...(sunAzimuth === undefined ? {} : { sunAzimuth }),
+      ...(sunElevation === undefined ? {} : { sunElevation }),
+      ...(typeof value.textVisible === 'boolean' ? { textVisible: value.textVisible } : {}),
       ...(zoom === undefined ? {} : { zoom }),
       ...(checkerboard === undefined ? {} : { checkerboard }),
       ...(composited === undefined ? {} : { composited }),
@@ -609,6 +695,7 @@ export function parsePreviewGuestEvent(
         twoD: caps.twoD === true,
         threeD: caps.threeD === true,
         texts: caps.texts === true,
+        ...(caps.measure === true ? { measure: true } : {}),
         ...(caps.canvas2d === true ? { canvas2d: true } : {})
       },
       thumbnailOnly: value.thumbnailOnly === true

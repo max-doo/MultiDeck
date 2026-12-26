@@ -38,6 +38,7 @@ import {
 import { PREVIEW_EXTENSION_PARTITION } from '../shared/types/previewExtension'
 import {
   handlePreviewExtProtocolRequestWithActiveService,
+  isPreviewExtPermissionAllowed,
   isPreviewExtRequestUrl
 } from './services/previewExt/previewExtProtocol'
 import { initWorkbenchDownloadService } from './services/workbenchDownloadService'
@@ -655,8 +656,12 @@ if (!gotTheLock) {
       previewSession.webRequest.onBeforeRequest((details, callback) => {
         callback({ cancel: !isPreviewExtRequestUrl(details.url) })
       })
-      previewSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false))
-      previewSession.setPermissionCheckHandler(() => false)
+      previewSession.setPermissionRequestHandler((wc, permission, callback) =>
+        callback(isPreviewExtPermissionAllowed(permission, wc.getURL()))
+      )
+      previewSession.setPermissionCheckHandler((wc, permission, requestingOrigin) =>
+        isPreviewExtPermissionAllowed(permission, requestingOrigin || wc?.getURL() || '')
+      )
     } catch (err) {
       console.error('[Main] 注册 preview-ext 协议失败:', err)
     }

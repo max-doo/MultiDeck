@@ -403,7 +403,7 @@ describe('PreviewExtensionService', () => {
     const { service, installRoot, events, getState } = await createService(fixture)
 
     const before = await service.list()
-    expect(before.items).toHaveLength(6)
+    expect(before.items).toHaveLength(7)
     expect(before.items.every((item) => item.status === 'not_installed')).toBe(true)
     expect(before.catalog.error).toBeUndefined()
 
@@ -574,7 +574,7 @@ describe('PreviewExtensionService', () => {
     const startedAt = Date.now()
     const result = await service.list()
     expect(Date.now() - startedAt).toBeLessThan(1000)
-    expect(result.items).toHaveLength(6)
+    expect(result.items).toHaveLength(7)
     expect(fetchCalls).toBe(1)
 
     await service.dispose()
@@ -705,7 +705,7 @@ describe('PreviewExtensionService', () => {
     await service.init()
 
     const first = await service.list()
-    expect(first.items).toHaveLength(6)
+    expect(first.items).toHaveLength(7)
     await new Promise((resolve) => setTimeout(resolve, 100))
     const errEvent = events.find((event) => event.type === 'catalog-updated')
     expect(errEvent?.type).toBe('catalog-updated')
