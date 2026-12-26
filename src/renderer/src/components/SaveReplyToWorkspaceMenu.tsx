@@ -3,6 +3,7 @@ import { useSaveReplyStore } from '../store/saveReplyStore'
 import { useAppStore } from '../store/appStore'
 import { useWorkbenchStore } from '../store/workbenchStore'
 import { AppIcon } from './icons/AppIcon'
+import { hasActiveCanvasForWorkspace, requestAddExcerptToCanvas } from './workbench/canvas/canvasCaptureBus'
 
 /**
  * 多 AI/总结页「存为新文档」的工作区选择浮层。
@@ -185,6 +186,35 @@ export default function SaveReplyToWorkspaceMenu(): JSX.Element | null {
             aria-label="选择保存到的工作区"
           >
           <div className="px-3 py-2 text-label font-medium text-fg-muted">保存到工作区</div>
+          {hasActiveCanvasForWorkspace(rootsInfo?.activeRoot ?? useWorkbenchStore.getState().workspacePath) && request.replyMd?.trim() && (
+            <div className="px-1.5 pb-1.5 border-b border-border-subtle">
+              <button
+                type="button"
+                onClick={() => {
+                  const targetRoot = rootsInfo?.activeRoot ?? useWorkbenchStore.getState().workspacePath
+                  const ok = requestAddExcerptToCanvas(
+                    request.replyMd,
+                    {
+                      type: 'web-ai',
+                      platform: models.find((m) => m.id === request.platformId)?.name || request.platformId || '网页 AI',
+                      url: request.conversationUrl || undefined
+                    },
+                    targetRoot
+                  )
+                  closeSaveMenu()
+                  if (ok) {
+                    setToast({ type: 'success', message: '已摘入当前画布' })
+                    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current)
+                    toastTimerRef.current = window.setTimeout(() => setToast(null), 2600)
+                  }
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-accent-purple hover:bg-surface-subtle transition-colors"
+              >
+                <AppIcon name="layers" size={16} />
+                <span className="text-body font-medium">摘入当前画布</span>
+              </button>
+            </div>
+          )}
           <div className="max-h-[260px] overflow-y-auto px-1.5 pb-1.5">
             {!rootsInfo && !rootsError && (
               <div className="px-3 py-5 text-center text-caption text-fg-muted/70">读取中…</div>
@@ -246,7 +276,7 @@ export default function SaveReplyToWorkspaceMenu(): JSX.Element | null {
           <span className="min-w-0 flex-1 truncate text-label">
             {toast.message}{toast.fileName ? `/${toast.fileName}` : ''}
           </span>
-          {toast.type === 'success' && (
+          {toast.type === 'success' && Boolean(toast.fileName && toast.root) && (
             <button
               type="button"
               onClick={handleRevealInWorkbench}

@@ -25,6 +25,7 @@ import { isDefaultWorkbenchFolderPath, isMultideckPath, isMultideckProtectedPath
 import { buildBlankDocx } from '../../vendor/genoffice/docx-engine/src/blank'
 import { blankXlsxBuffer } from '../../vendor/genoffice/xlsx-gateway/src/gateway/csv-import-xlsx'
 import { serializeMindmapFile } from '../../../shared/utils/mindmapFile'
+import { createEmptyCanvasDocument, serializeCanvasDocument } from '../../../shared/utils/canvasFile'
 import { recordWorkspaceMove } from '../gitService'
 import { GIT_META_FILE_NAMES, HARD_HIDDEN_OS_NAMES, isUnconditionalNoiseDirName } from '../workbenchVisibility'
 import {
@@ -224,6 +225,8 @@ export async function createNode(
         serializeMindmapFile({ id: randomUUID(), source: '', title: stem, updatedAt: Date.now() }, `# ${stem}\n`),
         'utf-8'
       )
+    } else if (createExt === '.canvas') {
+      await fsWriteFile(safePath, serializeCanvasDocument(createEmptyCanvasDocument()), 'utf-8')
     } else if (createExt === '.drawio' || createExt === '.dio') {
       // 未压缩空图的标准结构（drawio 桌面版 uncompressed 保存格式）：
       // 纯空 <diagram/> 没有模型可解码，必须带最小 mxGraphModel/root 骨架。

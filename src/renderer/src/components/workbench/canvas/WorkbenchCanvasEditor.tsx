@@ -1,0 +1,2089 @@
+/**
+ * MultiDeck 无限画布编辑器主组件（一期完整闭环）：
+ * - 文档工作台 & 自由组合文件面板双宿主通用
+ * - 嵌套 .canvas 子画布钻入与面包屑返回
+ * - 文件树文件/文件夹拖入（文件夹一键变分组 + 子卡片）
+ * - 剪贴板截图 Ctrl+V 落盘 画布资源/<画布名>/ 与本地图片导入
+ * - 非阻塞侧滑伴读抽屉（短 MD 卡片内轻编辑 + 块拖摘）
+ * - 画布内 AI 文字提问（API 流式优先 + 网页 AI 可选，结果不遮挡微调）
+ * - 悬浮栏「发往右侧 AI / 发往 Agent」（不自动发送）
+ * - 顶栏生成记录 Popover、分区大纲与打包为子画布、JSON v3 / 通用副本导出
+ */
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+  type MouseEvent,
+  type PointerEvent
+} from 'react'
+import {
+  CANVAS_OUTPUT_DIR,
+  type CanvasAiConfig,
+  type CanvasAiNodeMultideck,
+  type CanvasAiOutputMode,
+  type CanvasAiTarget,
+  type CanvasDocument,
+  type CanvasEdge,
+  type CanvasExcerptSource,
+  type CanvasFileNode,
+  type CanvasGroupNode,
+  type CanvasNode,
+  type CanvasRunMaterial,
+  type CanvasSide,
+  type CanvasTargetOption,
+  type CanvasTextNode
+} from '../../../../../shared/types/canvas'
+import { getFileCategory, type WorkbenchFileNode } from '../../../../../shared/types/workbench'
+import {
+  computeInputDigest,
+  computeNodeStaleState,
+  computeNodesBounds,
+  findNonOverlappingPosition,
+  groupContainsNode,
+  isAiCanvasNode,
+  parseCanvasDocument,
+  rectsOverlap,
+  serializeCanvasDocument,
+  wouldCreateAiCycle
+} from '../../../../../shared/utils/canvasFile'
+import { useWorkbenchStore } from '../../../store/workbenchStore'
+import { useWorkbenchPaneStoreApi } from '../../../store/workbenchPaneContext'
+import { AppIcon } from '../../icons/AppIcon'
+import { sendSelectionToWorkbenchAgent } from '../agentSelection'
+import { MC_MARKDOWN_BLOCK_MIME, endMarkdownBlockDrag, peekMarkdownBlockDrag } from '../markdown/blockDragState'
+import { useIsMarkdownDarkCanvas } from '../markdown/darkCanvasContext'
+import WorkbenchImageLightbox, { type LightboxImageItem } from '../WorkbenchImageLightbox'
+import { CanvasEdges, anchorOf, nearestSide, nodeMid } from './CanvasEdges'
+import { CanvasEdgeModal, CanvasRunsPopover } from './CanvasModals'
+import { CanvasNodeCard } from './CanvasNodeCard'
+import { CanvasViewport, type CanvasViewportState } from './CanvasViewport'
+import { registerCanvasHandle, touchCanvasHandle } from './canvasCaptureBus'
+import { canvasDocKeyOf, useCanvasDocStore } from './canvasDocStore'
+
+interface DragInteraction {
+  kind: 'move' | 'resize' | 'box' | 'wire'
+  startClientX: number
+  startClientY: number
+  startWorld: { x: number; y: number }
+  beforeDoc: CanvasDocument
+  prevSelection: Set<string>
+  moved: boolean
+  nodeId?: string
+  side?: CanvasSide
+  items?: Array<{ id: string; x: number; y: number }>
+  origRect?: { x: number; y: number; width: number; height: number }
+  wireStart?: { x: number; y: number; dx: number; dy: number }
+}
+
+function makeId(prefix = 'n'): string {
+  const rand = typeof crypto !== 'undefined' && crypto.randomUUID
+    ? crypto.randomUUID().replace(/-/g, '').slice(0, 12)
+    : `${Date.now().toString(16)}${Math.random().toString(16).slice(2, 6)}`
+  return `${prefix}_${rand}`
+}
+
+function baseName(p: string): string {
+  return p.split('/').pop() || p
+}
+
+function formatTimeStamp(): string {
+  const d = new Date()
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+}
+
+function findNodeInTree(tree: readonly WorkbenchFileNode[], relPath: string): WorkbenchFileNode | null {
+  const target = relPath.replace(/\\/g, '/').toLowerCase()
+  for (const node of tree) {
+    if (node.path.replace(/\\/g, '/').toLowerCase() === target) return node
+    if (node.children?.length) {
+      const hit = findNodeInTree(node.children, relPath)
+      if (hit) return hit
+    }
+  }
+  return null
+}
+
+export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: boolean }): JSX.Element {
+  const wbStoreApi = useWorkbenchPaneStoreApi()
+  const workspacePath = useWorkbenchStore((s) => s.workspacePath)
+  const rootTabFilePath = useWorkbenchStore((s) => s.activeFilePath)
+  const fileTree = useWorkbenchStore((s) => s.fileTree)
+  const openFile = useWorkbenchStore((s) => s.openFile)
+  const loadFileTree = useWorkbenchStore((s) => s.loadFileTree)
+  const askAi = useWorkbenchStore((s) => s.askAi)
+  const isDark = useIsMarkdownDarkCanvas()
+
+  // 子画布导航栈（每个窗格独立）
+  const [navStack, setNavStack] = useState<string[]>(() => (rootTabFilePath ? [rootTabFilePath] : []))
+  useEffect(() => {
+    if (rootTabFilePath) {
+      setNavStack([rootTabFilePath])
+      setSelectedIds(new Set())
+      setSelectedEdgeId(null)
+      setLightboxIndex(null)
+    }
+  }, [rootTabFilePath])
+
+  const activeCanvasPath = navStack[navStack.length - 1] ?? rootTabFilePath ?? ''
+  const docKey = workspacePath && activeCanvasPath ? canvasDocKeyOf(workspacePath, activeCanvasPath) : ''
+  const docEntry = useCanvasDocStore((s) => (docKey ? s.entries[docKey] : undefined))
+  const ensureLoaded = useCanvasDocStore((s) => s.ensureLoaded)
+  const applyMutation = useCanvasDocStore((s) => s.applyMutation)
+  const undoDoc = useCanvasDocStore((s) => s.undo)
+  const redoDoc = useCanvasDocStore((s) => s.redo)
+  const flushSave = useCanvasDocStore((s) => s.flushSave)
+  const resolveConflictReload = useCanvasDocStore((s) => s.resolveConflictReload)
+  const resolveConflictOverwrite = useCanvasDocStore((s) => s.resolveConflictOverwrite)
+  const handleExternalChange = useCanvasDocStore((s) => s.handleExternalChange)
+  const registerStartedRun = useCanvasDocStore((s) => s.registerStartedRun)
+
+  // 每窗格独立的视口与交互态
+  const [viewportByPath, setViewportByPath] = useState<Record<string, CanvasViewportState>>({})
+  const viewport: CanvasViewportState = viewportByPath[activeCanvasPath] ?? { x: 80, y: 80, k: 1 }
+  const setViewport = useCallback(
+    (next: CanvasViewportState) => {
+      if (!activeCanvasPath) return
+      setViewportByPath((prev) => ({ ...prev, [activeCanvasPath]: next }))
+    },
+    [activeCanvasPath]
+  )
+
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set())
+  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null)
+  const [editingInlineId, setEditingInlineId] = useState<string | null>(null)
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
+  const [sectionsOpen, setSectionsOpen] = useState(false)
+  const [runsOpen, setRunsOpen] = useState(false)
+  const [editingEdge, setEditingEdge] = useState<CanvasEdge | null>(null)
+  const [isFocus, setIsFocus] = useState(false)
+  const [toast, setToast] = useState<string | null>(null)
+  const [availableTargets, setAvailableTargets] = useState<CanvasTargetOption[]>([])
+  const [rubberBox, setRubberBox] = useState<{ left: number; top: number; width: number; height: number } | null>(null)
+  const [wirePreview, setWirePreview] = useState<{
+    fromX: number; fromY: number; fromDx: number; fromDy: number; toX: number; toY: number
+  } | null>(null)
+  const [wireTargetId, setWireTargetId] = useState<string | null>(null)
+  const [wireCreateMenu, setWireCreateMenu] = useState<{
+    screenX: number; screenY: number; worldX: number; worldY: number; fromNodeId: string; fromSide: CanvasSide
+  } | null>(null)
+  const [addInputMenu, setAddInputMenu] = useState<{ nodeId: string; x: number; y: number } | null>(null)
+  const [fileCache, setFileCache] = useState<Record<string, { text?: string; imageUrl?: string }>>({})
+  const [subCanvasCache, setSubCanvasCache] = useState<
+    Record<string, { nodes: Array<{ x: number; y: number; width: number; height: number; type: string }>; contentCount: number; groupCount: number }>
+  >({})
+
+  const containerRef = useRef<HTMLDivElement>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
+  const dragRef = useRef<DragInteraction | null>(null)
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const handleInstanceIdRef = useRef(makeId('cnv_inst'))
+  const fittedPathsRef = useRef<Set<string>>(new Set())
+  const recentTargetRef = useRef<CanvasAiTarget | null>(null)
+  const attemptedFilesRef = useRef<Set<string>>(new Set())
+  const wireTargetIdRef = useRef<string | null>(null)
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg)
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
+    toastTimerRef.current = setTimeout(() => setToast(null), 2400)
+  }, [])
+
+  // 初始加载画布
+  useEffect(() => {
+    attemptedFilesRef.current.clear()
+    setFileCache({})
+    setSubCanvasCache({})
+  }, [workspacePath])
+
+  useEffect(() => {
+    if (!workspacePath || !activeCanvasPath) return
+    void ensureLoaded(workspacePath, activeCanvasPath)
+  }, [workspacePath, activeCanvasPath, ensureLoaded])
+
+  // 加载可用 AI 渠道（API 优先，网页 AI 可选）
+  useEffect(() => {
+    if (!isActive) return
+    let alive = true
+    void window.api.workbench.canvasTargets('text').then((res) => {
+      if (!alive || !res.success || !res.data) return
+      setAvailableTargets(res.data)
+      if (!recentTargetRef.current) {
+        const firstApi = res.data.find((t) => t.channel === 'api' && t.available)
+        const firstAny = res.data.find((t) => t.available)
+        recentTargetRef.current = firstApi?.target ?? firstAny?.target ?? null
+      }
+    }).catch(() => undefined)
+    return () => { alive = false }
+  }, [isActive])
+
+  // 注册 canvasSaveHandler 接管 Ctrl+S / 切标签 / 退出保存
+  useEffect(() => {
+    const store = wbStoreApi.getState()
+    const handler = async () => {
+      if (!workspacePath || !activeCanvasPath) return { saved: true as const }
+      const ok = await flushSave(workspacePath, activeCanvasPath)
+      if (!ok) {
+        const entry = useCanvasDocStore.getState().entries[canvasDocKeyOf(workspacePath, activeCanvasPath)]
+        return {
+          saved: false as const,
+          reason: (entry?.conflict ? 'conflict' : 'error') as 'conflict' | 'error',
+          error: entry?.saveError || '画布保存失败'
+        }
+      }
+      return { saved: true as const }
+    }
+    store.setCanvasSaveHandler(handler)
+    return () => {
+      if (wbStoreApi.getState().canvasSaveHandler === handler) {
+        wbStoreApi.getState().setCanvasSaveHandler(null)
+      }
+    }
+  }, [wbStoreApi, workspacePath, activeCanvasPath, flushSave])
+
+  // 外部变更监听（如内置 canvas Skill 写入或外部工具编辑）
+  useEffect(() => {
+    if (!workspacePath || !activeCanvasPath) return
+    const unsub = window.api.workbench.onFsChanged((payload) => {
+      if (payload.workspaceRoot.replace(/\\/g, '/').toLowerCase() !== workspacePath.replace(/\\/g, '/').toLowerCase()) {
+        return
+      }
+      void handleExternalChange(workspacePath, activeCanvasPath)
+      // 同时清空引用文件预览缓存以反映最新磁盘内容
+      attemptedFilesRef.current.clear()
+      setFileCache({})
+      setSubCanvasCache({})
+    })
+    return unsub
+  }, [workspacePath, activeCanvasPath, handleExternalChange])
+
+  const doc = docEntry?.doc
+  const nodes = doc?.nodes ?? []
+  const edges = doc?.edges ?? []
+
+  // 按需读取画布内引用的文件内容 / 图片 URL / 子画布摘要
+  useEffect(() => {
+    if (!workspacePath || !doc) return
+    const paths = new Set<string>()
+    for (const n of doc.nodes) {
+      if (n.type === 'file') paths.add(n.file)
+    }
+
+    for (const rel of paths) {
+      const lower = rel.toLowerCase()
+      if (lower.endsWith('.canvas')) {
+        if (subCanvasCache[rel] || attemptedFilesRef.current.has(`sub:${rel}`)) continue
+        attemptedFilesRef.current.add(`sub:${rel}`)
+        void window.api.workbench.canvasRead(workspacePath, rel).then((res) => {
+          if (!res.success || !res.data) return
+          const parsed = parseCanvasDocument(res.data.content)
+          if (!parsed.ok) return
+          setSubCanvasCache((prev) => ({
+            ...prev,
+            [rel]: {
+              nodes: parsed.doc.nodes.map((n) => ({ x: n.x, y: n.y, width: n.width, height: n.height, type: n.type })),
+              contentCount: parsed.doc.nodes.filter((n) => n.type !== 'group').length,
+              groupCount: parsed.doc.nodes.filter((n) => n.type === 'group').length
+            }
+          }))
+        }).catch(() => undefined)
+        continue
+      }
+      if (fileCache[rel] || attemptedFilesRef.current.has(`file:${rel}`)) continue
+      attemptedFilesRef.current.add(`file:${rel}`)
+      void window.api.workbench.readFile(workspacePath, rel).then((res) => {
+        if (res.success && res.data) {
+          setFileCache((prev) => ({
+            ...prev,
+            [rel]: {
+              text: res.data!.isBinary ? undefined : res.data!.content,
+              imageUrl: res.data!.fileUrl || res.data!.dataUrl
+            }
+          }))
+        }
+      }).catch(() => undefined)
+    }
+  }, [workspacePath, doc, fileCache, subCanvasCache])
+
+  const fitNodes = useCallback(
+    (targets?: readonly CanvasNode[]) => {
+      const el = containerRef.current
+      if (!el) return
+      const list = targets ?? doc?.nodes ?? []
+      const w = el.clientWidth || 800
+      const h = el.clientHeight || 600
+      const availW = Math.max(200, w - 72)
+      const availH = Math.max(180, h - 140)
+      if (list.length === 0) {
+        setViewport({ x: (availW + 72) / 2, y: h / 2, k: 1 })
+        return
+      }
+      const b = computeNodesBounds(list)
+      const k = Math.max(0.15, Math.min(1.1, availW / Math.max(120, b.width), availH / Math.max(120, b.height)))
+      setViewport({
+        x: (availW + 72) / 2 - (b.x + b.width / 2) * k,
+        y: h / 2 - (b.y + b.height / 2) * k - 4,
+        k
+      })
+    },
+    [doc?.nodes, setViewport]
+  )
+
+  // 首次加载某画布时自动 fit 居中
+  useEffect(() => {
+    if (!docEntry?.loaded || !activeCanvasPath) return
+    if (fittedPathsRef.current.has(activeCanvasPath)) return
+    fittedPathsRef.current.add(activeCanvasPath)
+    requestAnimationFrame(() => fitNodes(docEntry.doc.nodes))
+  }, [docEntry?.loaded, docEntry?.doc.nodes, activeCanvasPath, fitNodes])
+
+  const focusNode = useCallback(
+    (node: CanvasNode) => {
+      const el = containerRef.current
+      if (!el) return
+      const w = el.clientWidth || 800
+      const h = el.clientHeight || 600
+      const k = Math.max(0.55, Math.min(1.1, viewport.k))
+      const c = nodeMid(node)
+      setViewport({ x: w / 2 - c.x * k, y: h / 2 - c.y * k, k })
+    },
+    [viewport.k, setViewport]
+  )
+
+  const worldFromClient = useCallback(
+    (clientX: number, clientY: number) => {
+      const rect = containerRef.current?.getBoundingClientRect()
+      const lx = clientX - (rect?.left ?? 0)
+      const ly = clientY - (rect?.top ?? 0)
+      return { x: (lx - viewport.x) / viewport.k, y: (ly - viewport.y) / viewport.k }
+    },
+    [viewport]
+  )
+
+  // ---------------- 跨面板添加辅助 ----------------
+  const addFilesOrFolders = useCallback(
+    (fileNodes: readonly WorkbenchFileNode[], dropWorld?: { x: number; y: number }) => {
+      if (!workspacePath || !activeCanvasPath || !doc) return
+      const addedIds: string[] = []
+      applyMutation(workspacePath, activeCanvasPath, (draft) => {
+        for (const fn of fileNodes) {
+          if (fn.isDirectory) {
+            const directFiles = (fn.children ?? []).filter((c) => !c.isDirectory)
+            const cols = Math.min(2, Math.max(1, directFiles.length))
+            const cw = 256
+            const ch = 188
+            const gap = 18
+            const pad = 20
+            const rows = Math.max(1, Math.ceil(directFiles.length / cols))
+            const gw = cols * cw + (cols - 1) * gap + pad * 2
+            const gh = rows * ch + (rows - 1) * gap + pad * 2
+            const pos = dropWorld
+              ? { x: Math.round(dropWorld.x - gw / 2), y: Math.round(dropWorld.y - gh / 2) }
+              : findNonOverlappingPosition(draft.nodes, gw, gh)
+            const groupNode: CanvasGroupNode = {
+              id: makeId('grp'),
+              type: 'group',
+              label: fn.name,
+              color: '5',
+              x: pos.x,
+              y: pos.y,
+              width: gw,
+              height: gh
+            }
+            draft.nodes.unshift(groupNode)
+            directFiles.forEach((child, idx) => {
+              const col = idx % cols
+              const row = Math.floor(idx / cols)
+              const fNode: CanvasFileNode = {
+                id: makeId('file'),
+                type: 'file',
+                file: child.path.replace(/\\/g, '/'),
+                x: pos.x + pad + col * (cw + gap),
+                y: pos.y + pad + row * (ch + gap),
+                width: cw,
+                height: ch,
+                multideck: { groupId: groupNode.id }
+              }
+              draft.nodes.push(fNode)
+            })
+            addedIds.push(groupNode.id)
+          } else {
+            const rel = fn.path.replace(/\\/g, '/')
+            if (rel === activeCanvasPath) continue
+            const isSub = rel.toLowerCase().endsWith('.canvas')
+            const w = 268
+            const h = isSub ? 172 : 204
+            const pos = dropWorld
+              ? { x: Math.round(dropWorld.x - w / 2), y: Math.round(dropWorld.y - h / 2) }
+              : findNonOverlappingPosition(draft.nodes, w, h)
+            const fNode: CanvasFileNode = {
+              id: makeId('file'),
+              type: 'file',
+              file: rel,
+              x: pos.x,
+              y: pos.y,
+              width: w,
+              height: h
+            }
+            draft.nodes.push(fNode)
+            addedIds.push(fNode.id)
+          }
+        }
+      })
+      if (addedIds.length) {
+        setSelectedIds(new Set(addedIds))
+        showToast(`已添加 ${addedIds.length} 项到画布`)
+      }
+    },
+    [workspacePath, activeCanvasPath, doc, applyMutation, showToast]
+  )
+
+  const addExcerptCard = useCallback(
+    (text: string, source: CanvasExcerptSource, dropWorld?: { x: number; y: number }) => {
+      if (!workspacePath || !activeCanvasPath || !text.trim()) return
+      const clean = text.trim()
+      const w = 280
+      const h = Math.max(124, Math.min(240, 88 + Math.ceil(clean.length / 26) * 20))
+      const newId = makeId('exc')
+      applyMutation(workspacePath, activeCanvasPath, (draft) => {
+        const pos = dropWorld
+          ? { x: Math.round(dropWorld.x - w / 2), y: Math.round(dropWorld.y - h / 2) }
+          : findNonOverlappingPosition(draft.nodes, w, h)
+        const card: CanvasTextNode = {
+          id: newId,
+          type: 'text',
+          text: clean,
+          x: pos.x,
+          y: pos.y,
+          width: w,
+          height: h,
+          color: source.type === 'web-ai' ? '4' : source.type === 'browser' ? '5' : '3',
+          multideck: { kind: 'excerpt', source: { ...source, capturedAt: formatTimeStamp() } }
+        }
+        draft.nodes.push(card)
+      })
+      setSelectedIds(new Set([newId]))
+      showToast(`已摘入画布：${source.platform || (source.path ? baseName(source.path) : '网页')}`)
+    },
+    [workspacePath, activeCanvasPath, applyMutation, showToast]
+  )
+
+  // 注册跨面板投递句柄
+  useEffect(() => {
+    if (!workspacePath || !activeCanvasPath) return
+    const unregister = registerCanvasHandle(handleInstanceIdRef.current, {
+      workspacePath,
+      canvasPath: activeCanvasPath,
+      addFiles: (ns) => addFilesOrFolders(ns),
+      addExcerpt: (t, s) => addExcerptCard(t, s),
+      lastActiveAt: Date.now()
+    })
+    return unregister
+  }, [workspacePath, activeCanvasPath, addFilesOrFolders, addExcerptCard])
+
+  useEffect(() => {
+    if (isActive) touchCanvasHandle(handleInstanceIdRef.current)
+  }, [isActive, activeCanvasPath])
+
+  // ---------------- 创建文本 / 分组 / AI 节点 ----------------
+  const createTextNode = useCallback(
+    (worldPos?: { x: number; y: number }, wireFrom?: { fromNodeId: string; fromSide: CanvasSide }) => {
+      if (!workspacePath || !activeCanvasPath) return
+      const id = makeId('txt')
+      const w = 256
+      const h = 132
+      applyMutation(workspacePath, activeCanvasPath, (draft) => {
+        const pos = worldPos
+          ? { x: Math.round(worldPos.x - w / 2), y: Math.round(worldPos.y - h / 2) }
+          : findNonOverlappingPosition(draft.nodes, w, h)
+        draft.nodes.push({ id, type: 'text', text: '', x: pos.x, y: pos.y, width: w, height: h })
+        if (wireFrom) {
+          draft.edges.push({
+            id: makeId('edge'),
+            fromNode: wireFrom.fromNodeId,
+            fromSide: wireFrom.fromSide,
+            toNode: id,
+            toSide: 'left'
+          })
+        }
+      })
+      setSelectedIds(new Set([id]))
+      setEditingInlineId(id)
+    },
+    [workspacePath, activeCanvasPath, applyMutation]
+  )
+
+  const createAiTextNode = useCallback(
+    (output: CanvasAiOutputMode = 'text', explicitSources?: readonly CanvasNode[], worldPos?: { x: number; y: number }) => {
+      if (!workspacePath || !activeCanvasPath || !doc) return
+      const sourceNodes = explicitSources ?? doc.nodes.filter((n) => selectedIds.has(n.id))
+      const expanded: CanvasNode[] = []
+      for (const s of sourceNodes) {
+        if (s.type === 'group') {
+          expanded.push(...doc.nodes.filter((m) => m.type !== 'group' && groupContainsNode(s, m)))
+        } else {
+          expanded.push(s)
+        }
+      }
+      const uniqueSources = [...new Map(expanded.map((n) => [n.id, n])).values()]
+      const target: CanvasAiTarget =
+        recentTargetRef.current ??
+        availableTargets.find((t) => t.available)?.target ?? {
+          kind: 'api',
+          providerId: 'openai',
+          modelId: 'gpt-4.1',
+          label: '待配置模型'
+        }
+      const inputs = uniqueSources.map((s) => ({
+        id: makeId('in'),
+        nodeId: s.id,
+        role: 'context' as const,
+        scope: 'full'
+      }))
+      const id = makeId('ai')
+      const w = 356
+      const h = 252
+      let created: CanvasNode | null = null
+      applyMutation(workspacePath, activeCanvasPath, (draft) => {
+        const preferred = worldPos
+          ? { x: Math.round(worldPos.x - w / 2), y: Math.round(worldPos.y - h / 2) }
+          : uniqueSources.length
+            ? (() => {
+                const b = computeNodesBounds(uniqueSources)
+                return { x: Math.round(b.x + b.width + 56), y: Math.round(b.y + b.height / 2 - h / 2) }
+              })()
+            : undefined
+        const pos = findNonOverlappingPosition(draft.nodes, w, h, preferred, 24)
+        created = {
+          id,
+          type: 'text',
+          text: '',
+          x: pos.x,
+          y: pos.y,
+          width: w,
+          height: h,
+          multideck: {
+            kind: 'ai-node',
+            modality: 'text',
+            current: null,
+            history: [],
+            editing: true,
+            draft: {
+              target,
+              prompt: output === 'map' ? '按主题梳理选中材料，生成三级思维导图。' : '',
+              output,
+              inputs
+            }
+          }
+        }
+        draft.nodes.push(created)
+      })
+      setSelectedIds(new Set([id]))
+      if (created) focusNode(created)
+    },
+    [workspacePath, activeCanvasPath, doc, selectedIds, availableTargets, applyMutation, focusNode]
+  )
+
+  const createGroupFromSelection = useCallback(() => {
+    if (!workspacePath || !activeCanvasPath || !doc) return
+    const items = doc.nodes.filter((n) => selectedIds.has(n.id))
+    const b = items.length ? computeNodesBounds(items) : { x: 0, y: 0, width: 320, height: 220 }
+    const gId = makeId('grp')
+    applyMutation(workspacePath, activeCanvasPath, (draft) => {
+      draft.nodes.unshift({
+        id: gId,
+        type: 'group',
+        label: '新分区',
+        color: '5',
+        x: Math.round(b.x - 20),
+        y: Math.round(b.y - 24),
+        width: Math.round(b.width + 40),
+        height: Math.round(b.height + 44)
+      })
+    })
+    setSelectedIds(new Set([gId]))
+  }, [workspacePath, activeCanvasPath, doc, selectedIds, applyMutation])
+
+  const packGroupToSubCanvas = useCallback(
+    async (groupNode: CanvasNode) => {
+      if (!workspacePath || !activeCanvasPath || !doc || groupNode.type !== 'group') return
+      const members = doc.nodes.filter((n) => n.type !== 'group' && groupContainsNode(groupNode, n))
+      if (members.length === 0) {
+        showToast('分组内暂无节点可打包')
+        return
+      }
+      const memberIds = new Set(members.map((m) => m.id))
+      const safeLabel = (groupNode.label || '子画布').replace(/[<>:"/\\|?*]/g, '-')
+      const relPath = `子画布/${safeLabel}-${makeId('sub').slice(-4)}.canvas`
+      const subDoc: CanvasDocument = {
+        nodes: members.map((m) => ({
+          ...JSON.parse(JSON.stringify(m)),
+          x: Math.round(m.x - groupNode.x + 24),
+          y: Math.round(m.y - groupNode.y + 24)
+        })) as CanvasNode[],
+        edges: doc.edges
+          .filter((e) => memberIds.has(e.fromNode) && memberIds.has(e.toNode))
+          .map((e) => JSON.parse(JSON.stringify(e)) as CanvasEdge),
+        multideck: { version: 3 }
+      }
+      const saved = await window.api.workbench.canvasSave(
+        workspacePath,
+        relPath,
+        serializeCanvasDocument(subDoc),
+        null,
+        false
+      )
+      if (!saved.success || !saved.data?.saved) {
+        showToast(saved.error || '打包子画布失败')
+        return
+      }
+      const cardId = makeId('sub')
+      applyMutation(workspacePath, activeCanvasPath, (draft) => {
+        draft.nodes = draft.nodes.filter((n) => n.id !== groupNode.id && !memberIds.has(n.id))
+        draft.edges = draft.edges.filter((e) => !memberIds.has(e.fromNode) && !memberIds.has(e.toNode))
+        draft.nodes.push({
+          id: cardId,
+          type: 'file',
+          file: relPath,
+          x: groupNode.x,
+          y: groupNode.y,
+          width: 276,
+          height: 172
+        })
+      })
+      setSelectedIds(new Set([cardId]))
+      void loadFileTree()
+      showToast(`已打包为子画布：${baseName(relPath)}`)
+    },
+    [workspacePath, activeCanvasPath, doc, applyMutation, loadFileTree, showToast]
+  )
+
+  const deleteSelection = useCallback(() => {
+    if (!workspacePath || !activeCanvasPath) return
+    if (selectedIds.size === 0 && !selectedEdgeId) return
+    applyMutation(workspacePath, activeCanvasPath, (draft) => {
+      draft.nodes = draft.nodes.filter((n) => !selectedIds.has(n.id))
+      draft.edges = draft.edges.filter(
+        (e) => e.id !== selectedEdgeId && !selectedIds.has(e.fromNode) && !selectedIds.has(e.toNode)
+      )
+    })
+    setSelectedIds(new Set())
+    setSelectedEdgeId(null)
+  }, [workspacePath, activeCanvasPath, selectedIds, selectedEdgeId, applyMutation])
+
+  // ---------------- 保存引用文件（伴读抽屉 / 短 MD 轻编辑） ----------------
+  const saveReferencedFile = useCallback(
+    async (relativePath: string, nextContent: string) => {
+      if (!workspacePath) return
+      const res = await window.api.workbench.writeFile(workspacePath, relativePath, nextContent)
+      if (!res.success) {
+        showToast(res.error || '保存文件失败')
+        return
+      }
+      setFileCache((prev) => ({
+        ...prev,
+        [relativePath]: { ...(prev[relativePath] ?? {}), text: nextContent }
+      }))
+      showToast(`已保存并同步引用：${baseName(relativePath)}`)
+    },
+    [workspacePath, showToast]
+  )
+
+  // ---------------- 运行 AI 节点 ----------------
+  const resolveNodeContent = useCallback(
+    (node: CanvasNode): string | null => {
+      if (node.type === 'text') return node.text
+      if (node.type === 'link') return node.url
+      if (node.type === 'file') {
+        const cat = getFileCategory(node.file)
+        if (cat === 'image') return `image:${node.file}`
+        return fileCache[node.file]?.text ?? `file:${node.file}`
+      }
+      return node.label ?? ''
+    },
+    [fileCache]
+  )
+
+  const handleRunAiNode = useCallback(
+    async (node: CanvasNode) => {
+      if (!workspacePath || !activeCanvasPath || !doc) return
+      if (!node.multideck || !('kind' in node.multideck) || node.multideck.kind !== 'ai-node') return
+      const md = node.multideck as CanvasAiNodeMultideck
+      const cfg = md.draft ?? md.current
+      if (!cfg) return
+      if (!cfg.prompt.trim()) {
+        applyMutation(workspacePath, activeCanvasPath, (d) => {
+          const target = d.nodes.find((x) => x.id === node.id)
+          if (target?.multideck && 'kind' in target.multideck && target.multideck.kind === 'ai-node') {
+            target.multideck.error = '请输入提问或指令'
+          }
+        }, { recordUndo: false })
+        return
+      }
+
+      // 构建显式材料清单并刷新摘要
+      const byId = new Map(doc.nodes.map((n) => [n.id, n]))
+      const materials: CanvasRunMaterial[] = []
+      const updatedInputs = cfg.inputs.map((inp) => {
+        const src = byId.get(inp.nodeId)
+        if (!src) return inp
+        const rawContent = resolveNodeContent(src) ?? ''
+        const title =
+          src.type === 'file'
+            ? baseName(src.file)
+            : src.type === 'link'
+              ? src.url
+              : src.type === 'group'
+                ? src.label || '分组'
+                : src.text.split('\n')[0].replace(/^#+\s*/, '').slice(0, 20) || '文本'
+        if (src.type === 'file') {
+          const cat = getFileCategory(src.file)
+          materials.push({
+            id: inp.id,
+            nodeId: src.id,
+            title,
+            kind: cat === 'image' ? 'image' : 'file',
+            role: inp.role ?? 'context',
+            relativePath: src.file
+          })
+        } else if (src.type === 'link') {
+          materials.push({ id: inp.id, nodeId: src.id, title, kind: 'link', role: inp.role ?? 'context', url: src.url })
+        } else if (src.type === 'text') {
+          materials.push({ id: inp.id, nodeId: src.id, title, kind: 'text', role: inp.role ?? 'context', text: src.text })
+        }
+        return { ...inp, digest: computeInputDigest(rawContent, src.id, inp.role ?? 'context') }
+      })
+
+      recentTargetRef.current = cfg.target
+      applyMutation(
+        workspacePath,
+        activeCanvasPath,
+        (draft) => {
+          const t = draft.nodes.find((x) => x.id === node.id)
+          if (!t?.multideck || !('kind' in t.multideck) || t.multideck.kind !== 'ai-node') return
+          t.multideck.error = undefined
+          t.multideck.draft = { ...(t.multideck.draft ?? cfg), inputs: updatedInputs }
+        },
+        { recordUndo: false }
+      )
+
+      const res = await window.api.workbench.canvasRun({
+        workspaceRoot: workspacePath,
+        canvasPath: activeCanvasPath,
+        nodeId: node.id,
+        clientRequestId: makeId('req'),
+        modality: 'text',
+        output: cfg.output,
+        target: cfg.target,
+        prompt: cfg.prompt,
+        materials
+      })
+      if (!res.success || !res.data) {
+        showToast(res.error || '发起生成失败')
+        return
+      }
+      registerStartedRun(res.data)
+    },
+    [workspacePath, activeCanvasPath, doc, resolveNodeContent, applyMutation, registerStartedRun, showToast]
+  )
+
+  const handleCancelRun = useCallback(async (runId: string) => {
+    await window.api.workbench.canvasCancel(runId)
+  }, [])
+
+  // ---------------- 文本转独立 Markdown 文档 ----------------
+  const handleConvertTextToDoc = useCallback(
+    async (node: CanvasNode) => {
+      if (!workspacePath || !activeCanvasPath || node.type !== 'text') return
+      const stem = (node.text.split('\n')[0].replace(/^#+\s*/, '').replace(/[<>:"/\\|?*]/g, '-').slice(0, 24) || '卡片笔记').trim()
+      const relPath = `${CANVAS_OUTPUT_DIR}/${stem}-${makeId('d').slice(-4)}.md`
+      const writeRes = await window.api.workbench.writeFile(workspacePath, relPath, node.text || `# ${stem}\n`)
+      if (!writeRes.success) {
+        showToast(writeRes.error || '转为文档失败')
+        return
+      }
+      applyMutation(workspacePath, activeCanvasPath, (draft) => {
+        const idx = draft.nodes.findIndex((n) => n.id === node.id)
+        if (idx === -1) return
+        draft.nodes[idx] = {
+          id: node.id,
+          type: 'file',
+          file: relPath,
+          x: node.x,
+          y: node.y,
+          width: Math.max(node.width, 260),
+          height: Math.max(node.height, 180)
+        }
+      })
+      void loadFileTree()
+      showToast(`已转为文档：${baseName(relPath)}`)
+    },
+    [workspacePath, activeCanvasPath, applyMutation, loadFileTree, showToast]
+  )
+
+  // ---------------- 剪贴板粘贴（截图优先）与外部拖放 ----------------
+  const saveAndInsertImage = useCallback(
+    async (payload: { dataUrl?: string; bytes?: Uint8Array; fileNamePrefix?: string; ext?: string }, dropWorld?: { x: number; y: number }) => {
+      if (!workspacePath || !activeCanvasPath) return
+      const saved = await window.api.workbench.canvasSaveAsset(workspacePath, activeCanvasPath, payload)
+      if (!saved.success || !saved.data) {
+        showToast(saved.error || '保存图片失败')
+        return
+      }
+      const asset = saved.data
+      setFileCache((prev) => ({ ...prev, [asset.relativePath]: { imageUrl: asset.fileUrl } }))
+      const imgId = makeId('img')
+      applyMutation(workspacePath, activeCanvasPath, (draft) => {
+        const pos = dropWorld
+          ? { x: Math.round(dropWorld.x - 140), y: Math.round(dropWorld.y - 100) }
+          : findNonOverlappingPosition(draft.nodes, 280, 200)
+        draft.nodes.push({
+          id: imgId,
+          type: 'file',
+          file: asset.relativePath,
+          x: pos.x,
+          y: pos.y,
+          width: 280,
+          height: 200
+        })
+      })
+      setSelectedIds(new Set([imgId]))
+      void loadFileTree()
+      showToast(`图片已落盘并插入：${baseName(asset.relativePath)}`)
+    },
+    [workspacePath, activeCanvasPath, applyMutation, loadFileTree, showToast]
+  )
+
+  useEffect(() => {
+    if (!isActive || !workspacePath || !activeCanvasPath) return
+    const onPaste = (e: ClipboardEvent): void => {
+      const target = e.target as HTMLElement | null
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return
+      const items = Array.from(e.clipboardData?.items ?? [])
+      const imgItem = items.find((it) => it.type.startsWith('image/'))
+      if (imgItem) {
+        const file = imgItem.getAsFile()
+        if (file) {
+          e.preventDefault()
+          const reader = new FileReader()
+          reader.onload = () => {
+            if (typeof reader.result === 'string') {
+              void saveAndInsertImage({ dataUrl: reader.result, fileNamePrefix: '截图' })
+            }
+          }
+          reader.readAsDataURL(file)
+          return
+        }
+      }
+      const text = e.clipboardData?.getData('text/plain')?.trim()
+      if (!text) return
+      e.preventDefault()
+      if (/^https?:\/\/\S+$/i.test(text)) {
+        const id = makeId('lnk')
+        applyMutation(workspacePath, activeCanvasPath, (draft) => {
+          const pos = findNonOverlappingPosition(draft.nodes, 272, 118)
+          draft.nodes.push({ id, type: 'link', url: text, x: pos.x, y: pos.y, width: 272, height: 118 })
+        })
+        setSelectedIds(new Set([id]))
+        return
+      }
+      const id = makeId('txt')
+      applyMutation(workspacePath, activeCanvasPath, (draft) => {
+        const pos = findNonOverlappingPosition(draft.nodes, 260, 136)
+        draft.nodes.push({ id, type: 'text', text, x: pos.x, y: pos.y, width: 260, height: 136 })
+      })
+      setSelectedIds(new Set([id]))
+    }
+    window.addEventListener('paste', onPaste)
+    return () => window.removeEventListener('paste', onPaste)
+  }, [isActive, workspacePath, activeCanvasPath, applyMutation, saveAndInsertImage])
+
+  const handleDrop = useCallback(
+    (e: DragEvent<HTMLDivElement>) => {
+      e.preventDefault()
+      const dropWorld = worldFromClient(e.clientX, e.clientY)
+
+      // 1. Markdown 编辑器块拖拽（真实 BlockNote 写入该 MIME 的值为标记 '1'，正文在 peekMarkdownBlockDrag / text/plain）
+      const hasMdMime = Array.from(e.dataTransfer.types ?? []).includes(MC_MARKDOWN_BLOCK_MIME)
+      const peeked = peekMarkdownBlockDrag()
+      if (hasMdMime || peeked) {
+        const rawMime = e.dataTransfer.getData(MC_MARKDOWN_BLOCK_MIME)
+        const mdBlockText =
+          peeked?.text ||
+          e.dataTransfer.getData('text/plain') ||
+          (rawMime && rawMime !== '1' ? rawMime : '')
+        if (mdBlockText) {
+          const sourcePath = e.dataTransfer.getData('application/x-multichat-block-source') || undefined
+          endMarkdownBlockDrag()
+          addExcerptCard(mdBlockText, { type: 'file', path: sourcePath }, dropWorld)
+          return
+        }
+      }
+
+      // 2. 文件树文件/文件夹拖拽
+      const wsFilesRaw = e.dataTransfer.getData('application/x-multichat-workspace-files')
+      if (wsFilesRaw) {
+        try {
+          const dragged = JSON.parse(wsFilesRaw) as Array<{ path: string; isDirectory: boolean; name: string }>
+          const resolved: WorkbenchFileNode[] = dragged.map((item) => {
+            const fromTree = findNodeInTree(fileTree, item.path)
+            if (fromTree) return fromTree
+            return {
+              id: item.path,
+              name: item.name,
+              path: item.path,
+              fullPath: item.path,
+              isDirectory: item.isDirectory
+            }
+          })
+          addFilesOrFolders(resolved, dropWorld)
+          return
+        } catch {
+          // fall through
+        }
+      }
+
+      // 3. 系统外部文件（图片）
+      const files = Array.from(e.dataTransfer.files ?? [])
+      for (const file of files) {
+        if (file.type.startsWith('image/')) {
+          const reader = new FileReader()
+          reader.onload = () => {
+            if (typeof reader.result === 'string') {
+              void saveAndInsertImage(
+                { dataUrl: reader.result, fileNamePrefix: file.name.replace(/\.[^.]+$/, '') || '图片' },
+                dropWorld
+              )
+            }
+          }
+          reader.readAsDataURL(file)
+        }
+      }
+    },
+    [worldFromClient, fileTree, addExcerptCard, addFilesOrFolders, saveAndInsertImage]
+  )
+
+  // ---------------- 指针拖动 / 缩放 / 框选 / 拖线 ----------------
+  const startNodeInteraction = useCallback(
+    (ev: PointerEvent<HTMLDivElement>, node: CanvasNode, action: 'move' | 'resize' | CanvasSide) => {
+      if (ev.button !== 0 || !doc) return
+      const target = ev.target as HTMLElement | null
+      if (action === 'move' && target?.closest('button,textarea,input,select,a,[data-canvas-no-drag]')) return
+      ev.stopPropagation()
+
+      const startWorld = worldFromClient(ev.clientX, ev.clientY)
+      const multi = ev.shiftKey || ev.ctrlKey || ev.metaKey
+      if (action === 'move') {
+        let nextSel = new Set(selectedIds)
+        if (multi && nextSel.has(node.id)) {
+          nextSel.delete(node.id)
+          setSelectedIds(nextSel)
+          return
+        }
+        if (!multi && !nextSel.has(node.id)) nextSel = new Set([node.id])
+        else nextSel.add(node.id)
+        setSelectedIds(nextSel)
+        setSelectedEdgeId(null)
+
+        const groups = doc.nodes.filter((n) => n.type === 'group' && nextSel.has(n.id))
+        const items = doc.nodes
+          .filter((n) => nextSel.has(n.id) || groups.some((g) => groupContainsNode(g, n)))
+          .map((n) => ({ id: n.id, x: n.x, y: n.y }))
+
+        dragRef.current = {
+          kind: 'move',
+          startClientX: ev.clientX,
+          startClientY: ev.clientY,
+          startWorld,
+          beforeDoc: JSON.parse(JSON.stringify(doc)) as CanvasDocument,
+          prevSelection: nextSel,
+          moved: false,
+          nodeId: node.id,
+          items
+        }
+      } else if (action === 'resize') {
+        dragRef.current = {
+          kind: 'resize',
+          startClientX: ev.clientX,
+          startClientY: ev.clientY,
+          startWorld,
+          beforeDoc: JSON.parse(JSON.stringify(doc)) as CanvasDocument,
+          prevSelection: new Set(selectedIds),
+          moved: false,
+          nodeId: node.id,
+          origRect: { x: node.x, y: node.y, width: node.width, height: node.height }
+        }
+      } else {
+        const a = anchorOf(node, action)
+        dragRef.current = {
+          kind: 'wire',
+          startClientX: ev.clientX,
+          startClientY: ev.clientY,
+          startWorld,
+          beforeDoc: JSON.parse(JSON.stringify(doc)) as CanvasDocument,
+          prevSelection: new Set(selectedIds),
+          moved: false,
+          nodeId: node.id,
+          side: action,
+          wireStart: { x: a.x, y: a.y, dx: a.dx, dy: a.dy }
+        }
+      }
+    },
+    [doc, selectedIds, worldFromClient]
+  )
+
+  const handleCanvasPointerDown = useCallback(
+    (ev: PointerEvent<HTMLDivElement>) => {
+      if (!doc) return
+      const startWorld = worldFromClient(ev.clientX, ev.clientY)
+      const prevSel = ev.shiftKey ? new Set(selectedIds) : new Set<string>()
+      if (!ev.shiftKey) {
+        setSelectedIds(new Set())
+        setSelectedEdgeId(null)
+      }
+      setWireCreateMenu(null)
+      setAddInputMenu(null)
+      dragRef.current = {
+        kind: 'box',
+        startClientX: ev.clientX,
+        startClientY: ev.clientY,
+        startWorld,
+        beforeDoc: JSON.parse(JSON.stringify(doc)) as CanvasDocument,
+        prevSelection: prevSel,
+        moved: false
+      }
+    },
+    [doc, selectedIds, worldFromClient]
+  )
+
+  useEffect(() => {
+    const onMove = (ev: globalThis.PointerEvent): void => {
+      const d = dragRef.current
+      if (!d || !workspacePath || !activeCanvasPath || !doc) return
+      if (!d.moved && Math.hypot(ev.clientX - d.startClientX, ev.clientY - d.startClientY) < 3) return
+      d.moved = true
+
+      const world = worldFromClient(ev.clientX, ev.clientY)
+      const dx = Math.round(world.x - d.startWorld.x)
+      const dy = Math.round(world.y - d.startWorld.y)
+
+      if (d.kind === 'move' && d.items) {
+        const posMap = new Map(d.items.map((it) => [it.id, { x: it.x + dx, y: it.y + dy }]))
+        applyMutation(
+          workspacePath,
+          activeCanvasPath,
+          (draft) => {
+            for (const n of draft.nodes) {
+              const p = posMap.get(n.id)
+              if (p) {
+                n.x = p.x
+                n.y = p.y
+              }
+            }
+          },
+          { recordUndo: false, skipScheduleSave: true }
+        )
+      } else if (d.kind === 'resize' && d.nodeId && d.origRect) {
+        const orig = d.origRect
+        applyMutation(
+          workspacePath,
+          activeCanvasPath,
+          (draft) => {
+            const target = draft.nodes.find((n) => n.id === d.nodeId)
+            if (!target) return
+            const minW = isAiCanvasNode(target) ? 316 : 160
+            const minH = isAiCanvasNode(target) ? 200 : 88
+            target.width = Math.max(minW, Math.round(orig.width + dx))
+            target.height = Math.max(minH, Math.round(orig.height + dy))
+          },
+          { recordUndo: false, skipScheduleSave: true }
+        )
+      } else if (d.kind === 'box') {
+        const rect = containerRef.current?.getBoundingClientRect()
+        const x = Math.min(d.startWorld.x, world.x)
+        const y = Math.min(d.startWorld.y, world.y)
+        const w = Math.abs(world.x - d.startWorld.x)
+        const h = Math.abs(world.y - d.startWorld.y)
+        setRubberBox({
+          left: x * viewport.k + viewport.x,
+          top: y * viewport.k + viewport.y,
+          width: w * viewport.k,
+          height: h * viewport.k
+        })
+        const next = new Set(d.prevSelection)
+        for (const n of doc.nodes) {
+          if (n.type !== 'group' && rectsOverlap(n, { x, y, width: w, height: h })) {
+            next.add(n.id)
+          }
+        }
+        setSelectedIds(next)
+        void rect
+      } else if (d.kind === 'wire' && d.wireStart) {
+        setWirePreview({
+          fromX: d.wireStart.x,
+          fromY: d.wireStart.y,
+          fromDx: d.wireStart.dx,
+          fromDy: d.wireStart.dy,
+          toX: world.x,
+          toY: world.y
+        })
+        const hitEl = document.elementFromPoint(ev.clientX, ev.clientY)
+        const hitId = hitEl?.closest('[data-canvas-node-id]')?.getAttribute('data-canvas-node-id') ?? null
+        const nextHit = hitId && hitId !== d.nodeId ? hitId : null
+        wireTargetIdRef.current = nextHit
+        setWireTargetId(nextHit)
+      }
+    }
+
+    const onUp = (ev: globalThis.PointerEvent): void => {
+      const d = dragRef.current
+      if (!d) return
+      dragRef.current = null
+      setRubberBox(null)
+      setWirePreview(null)
+      const hitTargetId = wireTargetIdRef.current
+      wireTargetIdRef.current = null
+      setWireTargetId(null)
+
+      if (!workspacePath || !activeCanvasPath || !doc) return
+
+      if ((d.kind === 'move' || d.kind === 'resize') && d.moved) {
+        applyMutation(workspacePath, activeCanvasPath, () => undefined, {
+          recordUndo: true,
+          beforeSnapshot: d.beforeDoc
+        })
+      } else if (d.kind === 'wire' && d.nodeId && d.side && d.moved) {
+        const world = worldFromClient(ev.clientX, ev.clientY)
+        const toNode = hitTargetId ? doc.nodes.find((n) => n.id === hitTargetId) : undefined
+        const fromNode = doc.nodes.find((n) => n.id === d.nodeId)
+        if (toNode && fromNode && toNode.id !== fromNode.id) {
+          if (isAiCanvasNode(toNode)) {
+            if (wouldCreateAiCycle(doc.nodes, fromNode.id, toNode.id)) {
+              showToast('禁止形成 AI 引用循环')
+              return
+            }
+            applyMutation(workspacePath, activeCanvasPath, (draft) => {
+              const target = draft.nodes.find((n) => n.id === toNode.id)
+              if (!target?.multideck || !('kind' in target.multideck) || target.multideck.kind !== 'ai-node') return
+              const cfg: CanvasAiConfig | null = target.multideck.editing
+                ? target.multideck.draft
+                : (target.multideck.draft ?? target.multideck.current)
+              if (!cfg || cfg.inputs.some((i) => i.nodeId === fromNode.id)) return
+              if (!target.multideck.draft) target.multideck.draft = JSON.parse(JSON.stringify(cfg)) as CanvasAiConfig
+              target.multideck.draft.inputs.push({ id: makeId('in'), nodeId: fromNode.id, role: 'context', scope: 'full' })
+              target.multideck.editing = true
+            })
+            showToast('已添加为 AI 引用材料')
+          } else {
+            const newEdgeId = makeId('edge')
+            applyMutation(workspacePath, activeCanvasPath, (draft) => {
+              draft.edges.push({
+                id: newEdgeId,
+                fromNode: fromNode.id,
+                fromSide: d.side,
+                toNode: toNode.id,
+                toSide: nearestSide(toNode, world)
+              })
+            })
+            setSelectedEdgeId(newEdgeId)
+          }
+        } else {
+          setWireCreateMenu({
+            screenX: ev.clientX,
+            screenY: ev.clientY,
+            worldX: world.x,
+            worldY: world.y,
+            fromNodeId: d.nodeId,
+            fromSide: d.side
+          })
+        }
+      }
+    }
+
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onUp)
+    return () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onUp)
+    }
+  }, [workspacePath, activeCanvasPath, doc, viewport, worldFromClient, applyMutation, showToast])
+
+  // ---------------- 键盘快捷键（严格受 isActive 门控） ----------------
+  useEffect(() => {
+    if (!isActive || !workspacePath || !activeCanvasPath) return
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.isComposing) return
+      const target = e.target as HTMLElement | null
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) {
+        return
+      }
+      if (e.key === 'Escape') {
+        if (lightboxIndex !== null) { setLightboxIndex(null); return }
+        if (wireCreateMenu) { setWireCreateMenu(null); return }
+        if (addInputMenu) { setAddInputMenu(null); return }
+        if (runsOpen) { setRunsOpen(false); return }
+        if (sectionsOpen) { setSectionsOpen(false); return }
+        if (isFocus) { setIsFocus(false); return }
+        setSelectedIds(new Set())
+        setSelectedEdgeId(null)
+        return
+      }
+      const mod = e.ctrlKey || e.metaKey
+      const k = e.key.toLowerCase()
+      if (mod && k === 's') {
+        e.preventDefault()
+        void flushSave(workspacePath, activeCanvasPath).then((ok) => showToast(ok ? '已保存画布' : '保存失败'))
+      } else if (mod && k === 'z') {
+        e.preventDefault()
+        if (e.shiftKey) redoDoc(workspacePath, activeCanvasPath)
+        else undoDoc(workspacePath, activeCanvasPath)
+      } else if (mod && k === 'g') {
+        e.preventDefault()
+        createGroupFromSelection()
+      } else if (!mod) {
+        if (k === 't') createTextNode()
+        else if (k === 'f') fitNodes()
+        else if (k === 'delete' || k === 'backspace') deleteSelection()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [
+    isActive,
+    workspacePath,
+    activeCanvasPath,
+    lightboxIndex,
+    wireCreateMenu,
+    addInputMenu,
+    runsOpen,
+    sectionsOpen,
+    isFocus,
+    flushSave,
+    undoDoc,
+    redoDoc,
+    createGroupFromSelection,
+    createTextNode,
+    fitNodes,
+    deleteSelection,
+    showToast
+  ])
+
+  const sendSelectionToRight = useCallback(
+    (kind: 'ai' | 'agent') => {
+      if (!doc) return
+      const picked = doc.nodes.filter((n) => selectedIds.has(n.id))
+      if (picked.length === 0) return
+      const summary = picked
+        .map((n) => {
+          if (n.type === 'file') return `[文件] ${n.file}`
+          if (n.type === 'link') return `[链接] ${n.url}`
+          if (n.type === 'group') return `[分组] ${n.label || '分组'}`
+          return n.text
+        })
+        .join('\n\n---\n\n')
+      if (kind === 'agent') {
+        sendSelectionToWorkbenchAgent(summary)
+      } else {
+        askAi(summary, 'ask')
+      }
+      showToast(`已发送 ${picked.length} 项到右侧${kind === 'agent' ? ' Agent' : '网页 AI'}（不自动发送）`)
+    },
+    [doc, selectedIds, askAi, showToast]
+  )
+
+  const handleExportCanvas = useCallback(
+    async (_plain: boolean, content: string) => {
+      if (!workspacePath || !activeCanvasPath) return
+      const base = baseName(activeCanvasPath).replace(/\.canvas$/i, '')
+      const defaultFileName = _plain ? `${base}.通用.canvas` : `${base}.canvas`
+      const res = await window.api.workbench.saveTextAs(workspacePath, {
+        defaultFileName,
+        content,
+        title: _plain ? '导出通用 JSON Canvas 1.0 副本' : '另存画布副本',
+        extensions: ['canvas', 'json']
+      })
+      if (res.success && res.data) {
+        showToast(`已导出 ${defaultFileName}`)
+      }
+    },
+    [workspacePath, activeCanvasPath, showToast]
+  )
+
+  const runList = useMemo(() => {
+    if (!docEntry) return []
+    return Object.values(docEntry.runs).sort((a, b) => b.createdAt - a.createdAt)
+  }, [docEntry])
+
+  const activeRunCount = useMemo(
+    () => runList.filter((r) => !['done', 'failed', 'cancelled'].includes(r.phase)).length,
+    [runList]
+  )
+
+  const selectedNodes = useMemo(
+    () => nodes.filter((n) => selectedIds.has(n.id)),
+    [nodes, selectedIds]
+  )
+  const singleSelected = selectedNodes.length === 1 ? selectedNodes[0] : null
+  const groupNodes = useMemo(() => nodes.filter((n) => n.type === 'group') as CanvasGroupNode[], [nodes])
+  const imageItems = useMemo<LightboxImageItem[]>(() => {
+    const out: LightboxImageItem[] = []
+    for (const n of nodes) {
+      if (n.type !== 'file' || getFileCategory(n.file) !== 'image') continue
+      const url = fileCache[n.file]?.imageUrl
+      if (!url) continue
+      out.push({
+        nodeKey: n.id,
+        src: url,
+        altText: baseName(n.file),
+        title: baseName(n.file)
+      })
+    }
+    return out
+  }, [nodes, fileCache])
+  const openImageLightbox = useCallback(
+    (relativePath: string) => {
+      const idx = imageItems.findIndex((it) => {
+        const hit = nodes.find((n) => n.id === it.nodeKey)
+        return hit?.type === 'file' && hit.file === relativePath
+      })
+      if (idx >= 0) setLightboxIndex(idx)
+    },
+    [imageItems, nodes]
+  )
+
+  // ---------------- 诊断与空态 ----------------
+  if (!workspacePath || !activeCanvasPath) {
+    return (
+      <div className="flex-1 h-full flex items-center justify-center text-body text-fg-muted bg-surface-solid">
+        请先打开工作区中的 .canvas 文件
+      </div>
+    )
+  }
+
+  if (docEntry?.readOnlyRaw !== null && docEntry?.loadError) {
+    return (
+      <div className="flex-1 h-full flex flex-col items-center justify-center p-8 text-center bg-surface-solid gap-4">
+        <AppIcon name="warning" size={28} className="text-warning" />
+        <h3 className="text-body-lg font-semibold text-fg-primary">画布进入只读诊断模式</h3>
+        <p className="text-body text-fg-muted max-w-md">{docEntry.loadError}。原文件未被修改，可导出备份或修复后重载。</p>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void ensureLoaded(workspacePath, activeCanvasPath, true)}
+            className="h-9 px-4 rounded-lg border border-border-subtle bg-surface-subtle text-label text-fg-primary"
+          >
+            重新读取
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleExportCanvas(false, docEntry.readOnlyRaw!)}
+            className="h-9 px-4 rounded-lg bg-primary-fill text-on-fill text-label font-medium"
+          >
+            导出原文
+          </button>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div
+      className={`${isFocus ? 'fixed inset-0 z-modal' : 'relative flex-1 h-full'} flex flex-col overflow-hidden bg-surface-subtle`}
+    >
+      {/* 冲突提示条 */}
+      {docEntry?.conflict && (
+        <div className="shrink-0 px-3 py-1.5 bg-warning-tint border-b border-warning/30 flex items-center gap-2 text-caption text-warning z-popover">
+          <AppIcon name="warning" size={14} />
+          <span className="flex-1 truncate">画布已在外部修改（本地有未保存改动），请选择处理方式：</span>
+          <button
+            type="button"
+            onClick={() => void resolveConflictReload(workspacePath, activeCanvasPath)}
+            className="h-6 px-2 rounded border border-warning/40 bg-surface-solid text-fg-primary"
+          >
+            重载磁盘版本
+          </button>
+          <button
+            type="button"
+            onClick={() => void resolveConflictOverwrite(workspacePath, activeCanvasPath)}
+            className="h-6 px-2 rounded bg-warning text-on-fill"
+          >
+            覆盖保存
+          </button>
+        </div>
+      )}
+
+      {/* 画布主体 */}
+      <div className="relative flex-1 min-h-0 overflow-hidden">
+        <CanvasViewport
+          containerRef={containerRef}
+          viewport={viewport}
+          isActive={isActive}
+          onViewportChange={setViewport}
+          onCanvasPointerDown={handleCanvasPointerDown}
+          onCanvasDeselect={() => {
+            setSelectedIds(new Set())
+            setSelectedEdgeId(null)
+          }}
+          onCanvasDoubleClick={(e: MouseEvent<HTMLDivElement>) => {
+            createTextNode(worldFromClient(e.clientX, e.clientY))
+          }}
+          onDrop={handleDrop}
+        >
+          <CanvasEdges
+            nodes={nodes}
+            edges={edges}
+            selectedNodeIds={selectedIds}
+            selectedEdgeId={selectedEdgeId}
+            wirePreview={wirePreview}
+            onSelectEdge={(edgeId) => {
+              setSelectedIds(new Set())
+              setSelectedEdgeId(edgeId)
+            }}
+            onDoubleClickEdge={(edge) => setEditingEdge(edge)}
+          />
+
+          <div className="absolute inset-0" style={{ zIndex: 2 }}>
+            {nodes.map((node, index) => (
+              <CanvasNodeCard
+                key={node.id}
+                node={node}
+                allNodes={nodes}
+                zIndex={node.type === 'group' ? 0 : index + 1}
+                selected={selectedIds.has(node.id)}
+                isWireTarget={wireTargetId === node.id}
+                filePreviewText={node.type === 'file' ? fileCache[node.file]?.text : undefined}
+                fileImageUrl={node.type === 'file' ? fileCache[node.file]?.imageUrl : undefined}
+                subCanvasSummary={
+                  node.type === 'file' && node.file.toLowerCase().endsWith('.canvas')
+                    ? subCanvasCache[node.file]
+                    : undefined
+                }
+                activeRun={
+                  docEntry?.activeRunByNode[node.id]
+                    ? docEntry.runs[docEntry.activeRunByNode[node.id]]
+                    : undefined
+                }
+                staleState={computeNodeStaleState(node, nodes, resolveNodeContent)}
+                availableTargets={availableTargets}
+                editingInline={editingInlineId === node.id}
+                isDark={isDark}
+                workspacePath={workspacePath}
+                onPointerDownNode={startNodeInteraction}
+                onDoubleClickNode={(n) => {
+                  if (n.type === 'file' && n.file.toLowerCase().endsWith('.canvas')) {
+                    setNavStack((prev) => (prev.includes(n.file) ? prev.slice(0, prev.indexOf(n.file) + 1) : [...prev, n.file]))
+                    setLightboxIndex(null)
+                    setSelectedIds(new Set())
+                  } else if (n.type === 'file' && getFileCategory(n.file) === 'image') {
+                    openImageLightbox(n.file)
+                  } else if (n.type === 'file') {
+                    void openFile(n.file)
+                  } else if (n.type === 'text' && !isAiCanvasNode(n)) {
+                    setEditingInlineId(n.id)
+                  } else if (n.type === 'group') {
+                    void packGroupToSubCanvas(n)
+                  }
+                }}
+                onCommitInlineText={(nodeId, nextText) => {
+                  setEditingInlineId(null)
+                  applyMutation(workspacePath, activeCanvasPath, (draft) => {
+                    const target = draft.nodes.find((n) => n.id === nodeId)
+                    if (target && target.type === 'text') {
+                      if (!nextText.trim() && !target.multideck) {
+                        draft.nodes = draft.nodes.filter((n) => n.id !== nodeId)
+                      } else {
+                        target.text = nextText
+                      }
+                    }
+                  })
+                }}
+                onCancelInline={() => setEditingInlineId(null)}
+                onOpenFile={(rel) => void openFile(rel)}
+                onOpenImageLightbox={openImageLightbox}
+                onEnterSubCanvas={(rel) => {
+                  setNavStack((prev) => (prev.includes(rel) ? prev.slice(0, prev.indexOf(rel) + 1) : [...prev, rel]))
+                  setLightboxIndex(null)
+                  setSelectedIds(new Set())
+                }}
+                onOpenExternalUrl={(url) => window.open(url, '_blank')}
+                onRequestInlineEdit={(id) => setEditingInlineId(id)}
+                onUpdateAiDraft={(nodeId, patch) => {
+                  applyMutation(
+                    workspacePath,
+                    activeCanvasPath,
+                    (draft) => {
+                      const target = draft.nodes.find((n) => n.id === nodeId)
+                      if (!target?.multideck || !('kind' in target.multideck) || target.multideck.kind !== 'ai-node') return
+                      const md = target.multideck as CanvasAiNodeMultideck
+                      if (patch.editing !== undefined) md.editing = patch.editing
+                      if (patch.tweakOpen !== undefined) md.tweakOpen = patch.tweakOpen
+                      if (patch.prompt !== undefined || patch.output !== undefined || patch.target !== undefined) {
+                        const baseCfg = md.draft ?? md.current ?? {
+                          target: recentTargetRef.current ?? { kind: 'api', providerId: 'openai', modelId: 'gpt-4.1' },
+                          prompt: '',
+                          output: 'text' as const,
+                          inputs: []
+                        }
+                        md.draft = {
+                          ...JSON.parse(JSON.stringify(baseCfg)),
+                          ...(patch.prompt !== undefined ? { prompt: patch.prompt } : {}),
+                          ...(patch.output !== undefined ? { output: patch.output } : {}),
+                          ...(patch.target !== undefined ? { target: patch.target } : {})
+                        }
+                      }
+                    },
+                    { recordUndo: false }
+                  )
+                }}
+                onRunAiNode={(n) => void handleRunAiNode(n)}
+                onCancelRun={(id) => void handleCancelRun(id)}
+                onRemoveAiInput={(nodeId, inputId) => {
+                  applyMutation(workspacePath, activeCanvasPath, (draft) => {
+                    const target = draft.nodes.find((n) => n.id === nodeId)
+                    if (!target?.multideck || !('kind' in target.multideck) || target.multideck.kind !== 'ai-node') return
+                    const cfg = target.multideck.draft ?? target.multideck.current
+                    if (!cfg) return
+                    if (!target.multideck.draft) target.multideck.draft = JSON.parse(JSON.stringify(cfg)) as CanvasAiConfig
+                    target.multideck.draft.inputs = target.multideck.draft.inputs.filter((i) => i.id !== inputId)
+                  })
+                }}
+                onAddAiInputClick={(nodeId, el) => {
+                  const rect = el.getBoundingClientRect()
+                  setAddInputMenu({ nodeId, x: rect.left, y: rect.bottom + 4 })
+                }}
+                onSwitchAiVersion={(nodeId, delta) => {
+                  applyMutation(workspacePath, activeCanvasPath, (draft) => {
+                    const idx = draft.nodes.findIndex((n) => n.id === nodeId)
+                    if (idx === -1) return
+                    const target = draft.nodes[idx]
+                    if (!target.multideck || !('kind' in target.multideck) || target.multideck.kind !== 'ai-node') return
+                    const md = target.multideck as CanvasAiNodeMultideck
+                    if (!md.current || md.history.length === 0) return
+                    const pool = [...md.history, md.current]
+                    const nextVer = delta < 0 ? pool[pool.length - 2] : pool[0]
+                    md.history = pool.filter((v) => v.versionId !== nextVer.versionId)
+                    md.current = nextVer
+                    if (nextVer.file) {
+                      draft.nodes[idx] = { ...target, type: 'file', file: nextVer.file, multideck: md } as CanvasFileNode
+                    } else {
+                      draft.nodes[idx] = { ...target, type: 'text', text: nextVer.text ?? '', multideck: md } as CanvasTextNode
+                    }
+                  })
+                }}
+                onContinueAiNode={(n) => createAiTextNode('text', [n])}
+                onOpenRunsPopover={() => setRunsOpen((v) => !v)}
+                onRemoveNode={(nodeId) => {
+                  applyMutation(workspacePath, activeCanvasPath, (draft) => {
+                    draft.nodes = draft.nodes.filter((n) => n.id !== nodeId)
+                    draft.edges = draft.edges.filter((e) => e.fromNode !== nodeId && e.toNode !== nodeId)
+                  })
+                }}
+                onLocateNode={(nodeId) => {
+                  const target = nodes.find((n) => n.id === nodeId)
+                  if (target) {
+                    setSelectedIds(new Set([nodeId]))
+                    focusNode(target)
+                  }
+                }}
+                onConvertTextToDoc={(n) => void handleConvertTextToDoc(n)}
+                onSaveFileInline={saveReferencedFile}
+              />
+            ))}
+          </div>
+        </CanvasViewport>
+
+        {/* 框选矩形 */}
+        {rubberBox && (
+          <div
+            className="pointer-events-none absolute border border-primary bg-primary-fill/10 rounded-sm z-dropdown"
+            style={rubberBox}
+          />
+        )}
+
+        {/* 空态引导 */}
+        {docEntry?.loaded && nodes.length === 0 && (
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center z-dropdown">
+            <div className="text-center text-fg-muted">
+              <div className="text-body font-medium text-fg-secondary mb-1">
+                双击空白处创建卡片，或拖入文件 / 文件夹
+              </div>
+              <div className="text-caption">支持 Ctrl+V 粘贴截图、从右侧网页 AI 或伴读抽屉摘入内容</div>
+            </div>
+          </div>
+        )}
+
+        {/* 左上浮条：撤销/重做/适应/分区大纲/子画布面包屑 */}
+        <div
+          data-canvas-no-zoom
+          className="absolute top-2.5 left-2.5 z-dropdown bg-surface-solid border border-border-subtle rounded-xl p-1 flex items-center gap-0.5 shadow-sm max-w-[55%]"
+        >
+          <button
+            type="button"
+            disabled={!docEntry?.past.length}
+            onClick={() => undoDoc(workspacePath, activeCanvasPath)}
+            className="w-7 h-7 flex items-center justify-center rounded-md text-fg-primary hover:bg-surface-hover disabled:opacity-35"
+            title="撤销 (Ctrl+Z)"
+          >
+            <AppIcon name="undo" size={14} />
+          </button>
+          <button
+            type="button"
+            disabled={!docEntry?.future.length}
+            onClick={() => redoDoc(workspacePath, activeCanvasPath)}
+            className="w-7 h-7 flex items-center justify-center rounded-md text-fg-primary hover:bg-surface-hover disabled:opacity-35"
+            title="重做 (Ctrl+Shift+Z)"
+          >
+            <AppIcon name="redo" size={14} />
+          </button>
+          <div className="w-px h-4 bg-border-subtle mx-0.5" />
+          <button
+            type="button"
+            onClick={() => fitNodes()}
+            className="w-7 h-7 flex items-center justify-center rounded-md text-fg-primary hover:bg-surface-hover"
+            title="适应全部 (F)"
+          >
+            <AppIcon name="fit_screen" size={14} />
+          </button>
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setSectionsOpen((v) => !v)}
+              className="h-7 px-2 flex items-center gap-1 rounded-md text-caption text-fg-primary hover:bg-surface-hover"
+              title="分区大纲与打包为子画布"
+            >
+              <AppIcon name="account_tree" size={13} />
+              <span>分区</span>
+            </button>
+            {sectionsOpen && (
+              <div className="absolute top-9 left-0 z-popover w-64 bg-surface-solid border border-border-subtle rounded-xl p-1 shadow-xl">
+                <div className="px-2 py-1 text-tiny text-fg-muted font-medium">Section 分区大纲</div>
+                {groupNodes.length === 0 ? (
+                  <div className="px-2 py-3 text-caption text-fg-muted">暂无分组</div>
+                ) : (
+                  groupNodes.map((g) => (
+                    <div key={g.id} className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedIds(new Set([g.id]))
+                          focusNode(g)
+                          setSectionsOpen(false)
+                        }}
+                        className="flex-1 min-w-0 px-2 py-1.5 rounded-lg text-left text-caption text-fg-primary hover:bg-surface-hover truncate"
+                      >
+                        {g.label || '未命名分区'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSectionsOpen(false)
+                          void packGroupToSubCanvas(g)
+                        }}
+                        className="h-6 px-1.5 rounded text-tiny text-accent-purple hover:bg-surface-hover shrink-0"
+                        title="打包为嵌套子画布"
+                      >
+                        子画布
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+          </div>
+          {navStack.length > 1 && (
+            <>
+              <div className="w-px h-4 bg-border-subtle mx-0.5" />
+              <div className="flex items-center gap-0.5 overflow-hidden">
+                {navStack.map((p, idx) => (
+                  <div key={p} className="flex items-center gap-0.5 min-w-0">
+                    {idx > 0 && <span className="text-tiny text-fg-muted">›</span>}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (idx < navStack.length - 1) {
+                          setNavStack((prev) => prev.slice(0, idx + 1))
+                          setSelectedIds(new Set())
+                          setLightboxIndex(null)
+                        }
+                      }}
+                      className={`h-6 px-1.5 rounded text-caption truncate max-w-[110px] ${
+                        idx === navStack.length - 1
+                          ? 'text-fg-primary font-semibold'
+                          : 'text-fg-muted hover:bg-surface-hover'
+                      }`}
+                    >
+                      {baseName(p).replace(/\.canvas$/i, '')}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
+
+        {/* 右上浮条：记录 / 专注 */}
+        <div
+          data-canvas-no-zoom
+          className="absolute top-2.5 right-2.5 z-dropdown bg-surface-solid border border-border-subtle rounded-xl p-1 flex items-center gap-0.5 shadow-sm"
+        >
+          <button
+            type="button"
+            onClick={() => setRunsOpen((v) => !v)}
+            className="h-7 px-2 flex items-center gap-1 rounded-md text-caption text-fg-primary hover:bg-surface-hover"
+            title="生成记录"
+          >
+            <AppIcon name="history" size={14} />
+            <span>记录</span>
+            {activeRunCount > 0 && (
+              <span className="min-w-[16px] h-4 px-1 rounded-full bg-primary-fill text-on-fill text-tiny flex items-center justify-center">
+                {activeRunCount}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => setIsFocus((v) => !v)}
+            className="w-7 h-7 flex items-center justify-center rounded-md text-fg-primary hover:bg-surface-hover"
+            title={isFocus ? '退出专注 (Esc)' : '专注模式'}
+          >
+            <AppIcon name={isFocus ? 'compress' : 'center_focus_strong'} size={14} />
+          </button>
+        </div>
+
+        {/* 选中悬浮工具栏 */}
+        {(selectedNodes.length > 0 || selectedEdgeId) && (
+          <div
+            data-canvas-no-zoom
+            className="absolute top-12 left-1/2 -translate-x-1/2 z-dropdown bg-surface-solid rounded-xl p-1 flex items-center gap-1 whitespace-nowrap shadow-lg border border-primary/40"
+          >
+            {selectedEdgeId ? (
+              <button
+                type="button"
+                onClick={() => {
+                  const found = edges.find((e) => e.id === selectedEdgeId)
+                  if (found) setEditingEdge(found)
+                }}
+                className="h-7 px-2.5 rounded-lg hover:bg-surface-hover text-caption text-fg-primary flex items-center gap-1"
+              >
+                <AppIcon name="edit" size={13} />
+                <span>标注</span>
+              </button>
+            ) : singleSelected?.type === 'group' ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => void packGroupToSubCanvas(singleSelected)}
+                  className="h-7 px-2.5 rounded-lg hover:bg-surface-hover text-caption text-accent-purple flex items-center gap-1"
+                >
+                  <AppIcon name="inventory_2" size={13} />
+                  <span>转为子画布</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => createAiTextNode('text')}
+                  className="h-7 px-2.5 rounded-lg hover:bg-surface-hover text-caption text-primary flex items-center gap-1"
+                >
+                  <AppIcon name="auto_awesome" size={13} />
+                  <span>问 AI</span>
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => createAiTextNode('text')}
+                  className="h-7 px-2.5 rounded-lg hover:bg-surface-hover text-caption text-primary flex items-center gap-1"
+                >
+                  <AppIcon name="auto_awesome" size={13} />
+                  <span>问 AI</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => sendSelectionToRight('ai')}
+                  className="h-7 px-2.5 rounded-lg hover:bg-surface-hover text-caption text-fg-primary flex items-center gap-1"
+                >
+                  <AppIcon name="send" size={13} />
+                  <span>发往 AI</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => sendSelectionToRight('agent')}
+                  className="h-7 px-2.5 rounded-lg hover:bg-surface-hover text-caption text-fg-primary flex items-center gap-1"
+                >
+                  <AppIcon name="smart_toy" size={13} />
+                  <span>发往 Agent</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={createGroupFromSelection}
+                  className="h-7 px-2 rounded-lg hover:bg-surface-hover text-caption text-fg-primary flex items-center gap-1"
+                  title="创建分组 (Ctrl+G)"
+                >
+                  <AppIcon name="inventory_2" size={13} />
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={deleteSelection}
+              className="h-7 px-2 rounded-lg hover:bg-surface-hover text-caption text-danger flex items-center gap-1"
+              title="移除选中 (Delete)"
+            >
+              <AppIcon name="delete" size={13} />
+            </button>
+          </div>
+        )}
+
+        {/* 底部工具条（左键直接框选，右键/中键/空格拖动画布） */}
+        <div
+          data-canvas-no-zoom
+          className="absolute bottom-3 left-1/2 -translate-x-1/2 z-dropdown bg-surface-solid border border-border-subtle rounded-xl p-1 flex items-center gap-1 whitespace-nowrap shadow-lg"
+        >
+          <button
+            type="button"
+            onClick={() => createTextNode()}
+            className="w-8 h-8 flex items-center justify-center rounded-lg text-fg-primary hover:bg-surface-hover"
+            title="文字卡片 (T)"
+          >
+            <AppIcon name="text_fields" size={16} />
+          </button>
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            className="h-8 px-2 flex items-center gap-1 rounded-lg text-caption text-fg-primary hover:bg-surface-hover"
+            title="插入截图或图片（也支持直接 Ctrl+V）"
+          >
+            <AppIcon name="image" size={15} />
+            <span>截图/图</span>
+          </button>
+          <button
+            type="button"
+            onClick={createGroupFromSelection}
+            className="w-8 h-8 flex items-center justify-center rounded-lg text-fg-primary hover:bg-surface-hover"
+            title="创建分组 (Ctrl+G)"
+          >
+            <AppIcon name="inventory_2" size={15} />
+          </button>
+          <div className="w-px h-5 bg-border-subtle mx-0.5" />
+          <button
+            type="button"
+            onClick={() => createAiTextNode('text')}
+            className="h-8 px-3 flex items-center gap-1 rounded-lg bg-primary-fill text-on-fill text-caption font-medium hover:opacity-90"
+            title="新建 AI 文字提问节点（API 优先 / 网页可选）"
+          >
+            <AppIcon name="auto_awesome" size={14} />
+            <span>问 AI</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => createAiTextNode('map')}
+            className="w-8 h-8 flex items-center justify-center rounded-lg text-success hover:bg-surface-hover"
+            title="基于选中材料生成思维导图"
+          >
+            <AppIcon name="diagram_flow_horizontal" size={16} />
+          </button>
+        </div>
+
+        {/* 右下缩放 */}
+        <div
+          data-canvas-no-zoom
+          className="absolute bottom-3.5 right-3 z-dropdown bg-surface-solid border border-border-subtle rounded-xl p-0.5 flex items-center gap-0.5 shadow-sm"
+        >
+          <button
+            type="button"
+            onClick={() => setViewport({ ...viewport, k: Math.max(0.1, viewport.k / 1.2) })}
+            className="w-7 h-7 flex items-center justify-center rounded-md text-fg-primary hover:bg-surface-hover"
+          >
+            <AppIcon name="zoom_out" size={14} />
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewport({ ...viewport, k: 1 })}
+            className="min-w-[44px] h-7 px-1 text-tiny text-fg-primary tabular-nums rounded-md hover:bg-surface-hover"
+          >
+            {Math.round(viewport.k * 100)}%
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewport({ ...viewport, k: Math.min(3, viewport.k * 1.2) })}
+            className="w-7 h-7 flex items-center justify-center rounded-md text-fg-primary hover:bg-surface-hover"
+          >
+            <AppIcon name="zoom_in" size={14} />
+          </button>
+        </div>
+
+        {/* 拖线至空白创建节点菜单 */}
+        {wireCreateMenu && (
+          <div
+            data-canvas-no-zoom
+            className="fixed z-popover w-44 bg-surface-solid border border-border-subtle rounded-xl p-1 shadow-xl"
+            style={{
+              left: Math.min(wireCreateMenu.screenX, window.innerWidth - 190),
+              top: Math.min(wireCreateMenu.screenY, window.innerHeight - 160)
+            }}
+          >
+            <div className="px-2 py-1 text-tiny text-fg-muted">创建下游节点</div>
+            <button
+              type="button"
+              onClick={() => {
+                const m = wireCreateMenu
+                setWireCreateMenu(null)
+                createTextNode({ x: m.worldX, y: m.worldY }, { fromNodeId: m.fromNodeId, fromSide: m.fromSide })
+              }}
+              className="w-full px-2 py-1.5 rounded-lg text-left text-caption text-fg-primary hover:bg-surface-hover flex items-center gap-1.5"
+            >
+              <AppIcon name="text_fields" size={13} />
+              <span>文字卡片</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const m = wireCreateMenu
+                setWireCreateMenu(null)
+                const src = nodes.find((n) => n.id === m.fromNodeId)
+                createAiTextNode('text', src ? [src] : [], { x: m.worldX + 120, y: m.worldY })
+              }}
+              className="w-full px-2 py-1.5 rounded-lg text-left text-caption text-primary hover:bg-surface-hover flex items-center gap-1.5"
+            >
+              <AppIcon name="auto_awesome" size={13} />
+              <span>AI 文字提问</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const m = wireCreateMenu
+                setWireCreateMenu(null)
+                const src = nodes.find((n) => n.id === m.fromNodeId)
+                createAiTextNode('map', src ? [src] : [], { x: m.worldX + 120, y: m.worldY })
+              }}
+              className="w-full px-2 py-1.5 rounded-lg text-left text-caption text-success hover:bg-surface-hover flex items-center gap-1.5"
+            >
+              <AppIcon name="diagram_flow_horizontal" size={13} />
+              <span>生成思维导图</span>
+            </button>
+          </div>
+        )}
+
+        {/* 添加 AI 材料菜单 */}
+        {addInputMenu && (
+          <div
+            data-canvas-no-zoom
+            className="fixed z-popover w-56 max-h-64 overflow-auto bg-surface-solid border border-border-subtle rounded-xl p-1 shadow-xl"
+            style={{
+              left: Math.min(addInputMenu.x, window.innerWidth - 240),
+              top: Math.min(addInputMenu.y, window.innerHeight - 260)
+            }}
+          >
+            <div className="px-2 py-1 text-tiny text-fg-muted">选择要引用的画布节点</div>
+            {nodes
+              .filter((n) => n.type !== 'group' && n.id !== addInputMenu.nodeId)
+              .map((cand) => (
+                <button
+                  key={cand.id}
+                  type="button"
+                  onClick={() => {
+                    const targetId = addInputMenu.nodeId
+                    setAddInputMenu(null)
+                    if (wouldCreateAiCycle(nodes, cand.id, targetId)) {
+                      showToast('禁止形成 AI 引用循环')
+                      return
+                    }
+                    applyMutation(workspacePath, activeCanvasPath, (draft) => {
+                      const t = draft.nodes.find((n) => n.id === targetId)
+                      if (!t?.multideck || !('kind' in t.multideck) || t.multideck.kind !== 'ai-node') return
+                      const cfg = t.multideck.draft ?? t.multideck.current ?? {
+                        target: recentTargetRef.current ?? { kind: 'api', providerId: 'openai', modelId: 'gpt-4.1' },
+                        prompt: '',
+                        output: 'text' as const,
+                        inputs: []
+                      }
+                      if (cfg.inputs.some((i) => i.nodeId === cand.id)) return
+                      if (!t.multideck.draft) t.multideck.draft = JSON.parse(JSON.stringify(cfg)) as CanvasAiConfig
+                      t.multideck.draft.inputs.push({ id: makeId('in'), nodeId: cand.id, role: 'context', scope: 'full' })
+                    })
+                  }}
+                  className="w-full px-2 py-1.5 rounded-lg text-left text-caption text-fg-primary hover:bg-surface-hover truncate"
+                >
+                  {cand.type === 'file'
+                    ? baseName(cand.file)
+                    : cand.type === 'link'
+                      ? cand.url
+                      : cand.type === 'text'
+                        ? cand.text.slice(0, 20) || '文本卡片'
+                        : cand.label || '分组'}
+                </button>
+              ))}
+          </div>
+        )}
+
+        {/* 生成记录 Popover */}
+        <CanvasRunsPopover
+          open={runsOpen}
+          runs={runList}
+          onClose={() => setRunsOpen(false)}
+          onJumpNode={(nodeId) => {
+            const target = nodes.find((n) => n.id === nodeId)
+            if (target) {
+              setSelectedIds(new Set([nodeId]))
+              focusNode(target)
+            }
+          }}
+          onCancelRun={(id) => void handleCancelRun(id)}
+        />
+
+        {toast && (
+          <div className="pointer-events-none absolute bottom-16 left-1/2 -translate-x-1/2 z-modal px-3 py-1.5 rounded-lg bg-fg-primary text-surface-solid text-caption shadow-lg whitespace-nowrap">
+            {toast}
+          </div>
+        )}
+
+        <WorkbenchImageLightbox
+          open={lightboxIndex !== null && imageItems.length > 0}
+          items={imageItems}
+          activeIndex={lightboxIndex ?? 0}
+          onSelectIndex={setLightboxIndex}
+          onClose={() => setLightboxIndex(null)}
+        />
+      </div>
+
+      {/* 本地图片选择隐藏 input */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0]
+          e.target.value = ''
+          if (!file) return
+          const reader = new FileReader()
+          reader.onload = () => {
+            if (typeof reader.result === 'string') {
+              void saveAndInsertImage({
+                dataUrl: reader.result,
+                fileNamePrefix: file.name.replace(/\.[^.]+$/, '') || '图片'
+              })
+            }
+          }
+          reader.readAsDataURL(file)
+        }}
+      />
+
+      <CanvasEdgeModal
+        edge={editingEdge}
+        onClose={() => setEditingEdge(null)}
+        onSave={(edgeId, label) => {
+          setEditingEdge(null)
+          applyMutation(workspacePath, activeCanvasPath, (draft) => {
+            const e = draft.edges.find((x) => x.id === edgeId)
+            if (e) e.label = label || undefined
+          })
+        }}
+      />
+    </div>
+  )
+}

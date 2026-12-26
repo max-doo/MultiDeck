@@ -36,6 +36,7 @@ import WorkbenchXlsxDocument from './WorkbenchXlsxDocument'
 import WorkbenchPptxPreview from './WorkbenchPptxPreview'
 import WorkbenchEpubDocument from './epub/WorkbenchEpubDocument'
 import WorkbenchMindmapFileEditor from './WorkbenchMindmapFileEditor'
+import WorkbenchCanvasEditor from './canvas/WorkbenchCanvasEditor'
 import WorkbenchDocxCard from './WorkbenchDocxCard'
 import WorkbenchStatusPill from './WorkbenchStatusPill'
 import { useAppearanceStore } from '../../store/appearanceStore'
@@ -442,6 +443,22 @@ function WorkbenchFileSurface({ isActive = true }: WorkbenchFileSurfaceProps): J
           data-reader-canvas={mindmapReaderTheme.surface}
         >
           <WorkbenchMindmapFileEditor isActive={listenersActive} />
+        </div>
+      </ReaderCanvasProvider>
+    )
+  }
+
+  if (activeFileCategory === 'canvas') {
+    const canvasReaderTheme = resolveReaderTheme('auto', appTheme)
+    return (
+      <ReaderCanvasProvider theme={canvasReaderTheme}>
+        <div
+          className="relative flex-1 h-full flex flex-col overflow-hidden"
+          data-reader-scope=""
+          data-reader-theme={canvasReaderTheme.mode}
+          data-reader-canvas={canvasReaderTheme.surface}
+        >
+          <WorkbenchCanvasEditor isActive={listenersActive} />
         </div>
       </ReaderCanvasProvider>
     )

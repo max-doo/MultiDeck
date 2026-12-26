@@ -4517,6 +4517,55 @@ export class AgentSessionService {
     }
   }
 
+  /** 仅向主进程内画布生成服务暴露受限的单次调用接口，不暴露完整注册表给渲染层。 */
+  public getCanvasApiHost(): {
+    listApiModels: () => Array<{
+      providerId: string
+      modelId: string
+      name: string
+      supportsVision: boolean
+      contextWindow: number
+      maxTokens: number
+      configured: boolean
+    }>
+    findModel: (providerId: string, modelId: string) => Model<Api> | undefined
+    hasConfiguredAuth: (model: Model<Api>) => boolean
+    getApiKeyAndHeaders: (model: Model<Api>) => Promise<{ ok: boolean; error?: string }>
+    resolveThinkingLevel: (model: Model<Api>) => 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+    streamSimple: (
+      model: Model<Api>,
+      context: Parameters<ModelRegistryType['streamSimple']>[1],
+      options: Parameters<ModelRegistryType['streamSimple']>[2]
+    ) => ReturnType<ModelRegistryType['streamSimple']>
+  } {
+    return {
+      listApiModels: () => {
+        if (!this.modelRegistry) return []
+        return this.modelRegistry.getAll().map((model) => ({
+          providerId: model.provider,
+          modelId: model.id,
+          name: model.name || model.id,
+          supportsVision: Array.isArray(model.input) && model.input.includes('image'),
+          contextWindow: typeof model.contextWindow === 'number' ? model.contextWindow : 128000,
+          maxTokens: typeof model.maxTokens === 'number' ? model.maxTokens : 4096,
+          configured: this.modelRegistry?.hasConfiguredAuth(model as Model<Api>) ?? false
+        }))
+      },
+      findModel: (providerId, modelId) =>
+        this.modelRegistry?.find(providerId, modelId) as Model<Api> | undefined,
+      hasConfiguredAuth: (model) => this.modelRegistry?.hasConfiguredAuth(model) ?? false,
+      getApiKeyAndHeaders: (model) =>
+        this.modelRegistry
+          ? this.modelRegistry.getApiKeyAndHeaders(model)
+          : Promise.resolve({ ok: false, error: '模型目录尚未就绪' }),
+      resolveThinkingLevel: (model) => this.resolveThinkingLevelForModel(model, null, 'off'),
+      streamSimple: (model, context, options) => {
+        if (!this.modelRegistry) throw new Error('模型目录尚未就绪')
+        return this.modelRegistry.streamSimple(model, context, options)
+      }
+    }
+  }
+
   public setProviderBaseUrl(providerId: string, baseUrl: string | null): Promise<AgentRuntimeSnapshot> {
     return this.providers.setProviderBaseUrl(providerId, baseUrl)
   }

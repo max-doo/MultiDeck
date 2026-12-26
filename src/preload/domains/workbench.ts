@@ -5,6 +5,7 @@ import type { DiffReviewChangedPayload, DiffReviewRecord, DiffReviewRecordSummar
 import type { EpubDraftStageInput, EpubOpenResult, EpubPickImageResult, EpubSavePatch, EpubSaveResult, EpubSearchMatch } from '../../shared/types/epub'
 import type { MindmapFileReason, MindmapFileState, NoteConversation } from '../../shared/types/notes'
 import type { GitActionResult, GitBaselineResult, GitCommitDetail, GitHistoryItem, GitRemoteInfo, GitStatus, GitignoreCategory, GitignoreSnapshot, WorkbenchArchiveExtractMode, WorkbenchArchiveExtractResult, WorkbenchArchiveListResult, WorkbenchArchiveReadEntryResult, WorkbenchFileInfo, WorkbenchFileNode, WorkbenchNodeType, WorkbenchReadDirectoryResult, WorkbenchReadTreeOptions, WorkbenchSearchResult, WorkbenchSelectFolderResult, WorkbenchWriteResult, WorkspaceLinkEntry, WorkspaceTagInfo, WorkspaceUnreferencedImagesSummary } from '../../shared/types/workbench'
+import type { CanvasAiModality, CanvasReadResult, CanvasRunProgressEvent, CanvasRunRequest, CanvasRunSnapshot, CanvasSaveAssetPayload, CanvasSaveAssetResult, CanvasSaveResult, CanvasTargetOption } from '../../shared/types/canvas'
 import type { WorkbenchWorkspaceRegistrationInfo, WorkspaceActivateResult, WorkspaceReleaseResult } from '../../shared/types/workspaceScope'
 
 export const workbenchApi = {
@@ -257,6 +258,27 @@ export const workbenchApi = {
       ipcRenderer.invoke('workbench:mindmap-file-reveal', { workspaceRoot, relativePath, mindmapId }),
     mindmapSave: (workspaceRoot: string, relativePath: string, payload: { body: string; title: string; expectedUpdatedAt?: number; expectedMarkdown?: string; force?: boolean }): Promise<{ success: boolean; data?: { id: string; updatedAt: number; title: string }; error?: string; conflict?: 'file-changed' }> =>
       ipcRenderer.invoke('workbench:mindmap-save', { workspaceRoot, relativePath, ...payload }),
+    canvasRead: (workspaceRoot: string, relativePath: string): Promise<{ success: boolean; data?: CanvasReadResult; error?: string }> =>
+      ipcRenderer.invoke('workbench:canvas-read', { workspaceRoot, relativePath }),
+    canvasSave: (workspaceRoot: string, relativePath: string, content: string, expectedRevision?: string | null, force?: boolean): Promise<{ success: boolean; data?: CanvasSaveResult; error?: string }> =>
+      ipcRenderer.invoke('workbench:canvas-save', { workspaceRoot, relativePath, content, expectedRevision, force }),
+    canvasSaveAsset: (workspaceRoot: string, canvasRelativePath: string, asset: CanvasSaveAssetPayload): Promise<{ success: boolean; data?: CanvasSaveAssetResult; error?: string }> =>
+      ipcRenderer.invoke('workbench:canvas-save-asset', { workspaceRoot, canvasRelativePath, asset }),
+    canvasTargets: (modality?: CanvasAiModality): Promise<{ success: boolean; data?: CanvasTargetOption[]; error?: string }> =>
+      ipcRenderer.invoke('workbench:canvas-targets', { modality }),
+    canvasRun: (request: CanvasRunRequest): Promise<{ success: boolean; data?: CanvasRunSnapshot; error?: string }> =>
+      ipcRenderer.invoke('workbench:canvas-run', request),
+    canvasRuns: (workspaceRoot: string, canvasPath: string): Promise<{ success: boolean; data?: CanvasRunSnapshot[]; error?: string }> =>
+      ipcRenderer.invoke('workbench:canvas-runs', { workspaceRoot, canvasPath }),
+    canvasCancel: (runId: string): Promise<{ success: boolean; data?: CanvasRunSnapshot | null; error?: string }> =>
+      ipcRenderer.invoke('workbench:canvas-cancel', { runId }),
+    canvasAck: (runId: string): Promise<{ success: boolean; data?: boolean; error?: string }> =>
+      ipcRenderer.invoke('workbench:canvas-ack', { runId }),
+    onCanvasProgress: (cb: (event: CanvasRunProgressEvent) => void): (() => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, payload: CanvasRunProgressEvent): void => cb(payload)
+      ipcRenderer.on('workbench:canvas-progress', handler)
+      return () => { ipcRenderer.removeListener('workbench:canvas-progress', handler) }
+    },
     onFsChanged: (cb: (payload: { workspaceRoot: string }) => void) => {
       const handler = (_e: Electron.IpcRendererEvent, payload: { workspaceRoot: string }): void => cb(payload)
       ipcRenderer.on('workbench:fs-changed', handler)

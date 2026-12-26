@@ -729,6 +729,7 @@ async function reconcileActiveFileWithTree(
   htmlEditFlusher: null,
   officeEditSaveHandler: null,
   mindmapSaveHandler: null,
+  canvasSaveHandler: null,
   htmlEditLeaveGuard: null,
   htmlVisualEditing: false,
   codePreviewEditable: false,
@@ -1750,9 +1751,13 @@ async function reconcileActiveFileWithTree(
     // mindmap 类别接管与 office handler 不互斥（二者同属「当前打开文件」的类别级保存）：
     // handler 存在且当前类别匹配才委托；office 只对 document 类别注册。
     const mindmapHandler = get().mindmapSaveHandler
+    const canvasHandler = get().canvasSaveHandler
     const categoryNow = get().activeFileCategory
     if (mindmapHandler && categoryNow === 'mindmap') {
       return mindmapHandler()
+    }
+    if (canvasHandler && categoryNow === 'canvas') {
+      return canvasHandler()
     }
     if (officeHandler) {
       return officeHandler()
@@ -1806,6 +1811,7 @@ async function reconcileActiveFileWithTree(
     if (
       (activeFileOversized && !isOversizedHtmlVisualSave) ||
       activeFileCategory === 'mindmap' ||
+      activeFileCategory === 'canvas' ||
       activeFileCategory === 'image' ||
       activeFileCategory === 'pdf' ||
       activeFileCategory === 'document' ||
@@ -1964,7 +1970,7 @@ async function reconcileActiveFileWithTree(
     // 只读跟随者不产生本地编辑（编辑器层同时置不可编辑，双保险）
     if (get().activeFileReadOnly) return
     // mindmap 画布没有 dirty 概念：导图编辑经导图管线防抖落盘，isDirty 对该类别恒为 false。
-    if (get().activeFileCategory === 'mindmap') return
+    if (get().activeFileCategory === 'mindmap' || get().activeFileCategory === 'canvas') return
     // 标签页级快照：记录编辑前内容，供切走再切回后找回误删
     const snapshotKey = workspacePath && activeFilePath
       ? normalizeDocKey(workspacePath, activeFilePath)
@@ -2051,6 +2057,14 @@ async function reconcileActiveFileWithTree(
       autoSaveTimer = null
     }
     set({ mindmapSaveHandler: handler })
+  },
+
+  setCanvasSaveHandler: (handler) => {
+    if (autoSaveTimer) {
+      clearTimeout(autoSaveTimer)
+      autoSaveTimer = null
+    }
+    set({ canvasSaveHandler: handler })
   },
 
   setHtmlVisualEditing: (editing) => {

@@ -25,10 +25,11 @@ export const SURFACE_KEEPALIVE_PDF_BYTES_LIMIT = 50 * 1024 * 1024
 export const SURFACE_KEEPALIVE_PDF_HIDDEN_LIMIT = 1
 /** 超过该体积的图片不保活，避免高分位图纹理在隐藏视图持续占位 */
 export const SURFACE_KEEPALIVE_LARGE_IMAGE_BYTES = 15 * 1024 * 1024
-/** 重型/隔离预览类别（pptx/epub/archive/other 含 preview-ext）各自最多保活 1 个隐藏视图 */
+/** 重型/隔离预览类别（pptx/epub/archive/canvas/other 含 preview-ext）各自最多保活 1 个隐藏视图 */
 export const SURFACE_KEEPALIVE_PPTX_HIDDEN_LIMIT = 1
 export const SURFACE_KEEPALIVE_EPUB_HIDDEN_LIMIT = 1
 export const SURFACE_KEEPALIVE_ARCHIVE_HIDDEN_LIMIT = 1
+export const SURFACE_KEEPALIVE_CANVAS_HIDDEN_LIMIT = 1
 export const SURFACE_KEEPALIVE_OTHER_HIDDEN_LIMIT = 1
 
 export interface SurfaceCacheEntry<ApiT> {
@@ -92,6 +93,7 @@ export function syncSurfaceEntries<ApiT>(
   const hiddenPptx: Array<{ filePath: string; hiddenOrder: number }> = []
   const hiddenEpub: Array<{ filePath: string; hiddenOrder: number }> = []
   const hiddenArchive: Array<{ filePath: string; hiddenOrder: number }> = []
+  const hiddenCanvas: Array<{ filePath: string; hiddenOrder: number }> = []
   const hiddenOther: Array<{ filePath: string; hiddenOrder: number }> = []
   const hiddenAll: Array<{ filePath: string; hiddenOrder: number }> = []
 
@@ -166,6 +168,7 @@ export function syncSurfaceEntries<ApiT>(
     if (category === 'document' && /\.(pptx|pptm|ppsx)$/i.test(key)) hiddenPptx.push(meta)
     if (category === 'epub') hiddenEpub.push(meta)
     if (category === 'archive') hiddenArchive.push(meta)
+    if (category === 'canvas') hiddenCanvas.push(meta)
     if (category === 'other') hiddenOther.push(meta)
   }
 
@@ -196,6 +199,7 @@ export function syncSurfaceEntries<ApiT>(
   dropByCount(hiddenPptx, SURFACE_KEEPALIVE_PPTX_HIDDEN_LIMIT)
   dropByCount(hiddenEpub, SURFACE_KEEPALIVE_EPUB_HIDDEN_LIMIT)
   dropByCount(hiddenArchive, SURFACE_KEEPALIVE_ARCHIVE_HIDDEN_LIMIT)
+  dropByCount(hiddenCanvas, SURFACE_KEEPALIVE_CANVAS_HIDDEN_LIMIT)
   dropByCount(hiddenOther, SURFACE_KEEPALIVE_OTHER_HIDDEN_LIMIT)
 
   const out: Array<SurfaceCacheEntry<ApiT>> = []

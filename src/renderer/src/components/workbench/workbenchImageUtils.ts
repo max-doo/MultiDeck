@@ -89,6 +89,9 @@ export async function resolveWorkbenchImageSource(
   if (kind === 'remote' || kind === 'data') {
     return { url: src, kind, resolvedPath: null, error: false }
   }
+  if (/^workbench-file:\/\//i.test(src)) {
+    return { url: src, kind: 'local', resolvedPath: null, error: false }
+  }
   const resolvedPath = resolveDocRelativePath(activeFilePath, src)
   if (!workspacePath) {
     return { url: null, kind: 'local', resolvedPath, error: false }

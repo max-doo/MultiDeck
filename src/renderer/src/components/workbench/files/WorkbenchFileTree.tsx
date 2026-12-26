@@ -29,6 +29,7 @@ import { AppIcon, type AppIconName } from '../../icons/AppIcon'
 import Modal from '../../ui/Modal'
 import { Button } from '../../ui/FormControls'
 import { requestUploadNodesToAi } from '../workbenchAiEvents'
+import { hasActiveCanvasForWorkspace, requestAddFilesToCanvas } from '../canvas/canvasCaptureBus'
 import { isRunnableScriptFile, runScriptFile } from '../../../services/scriptRunner'
 import { useWorkbenchPaneStoreApi } from '../../../store/workbenchPaneContext'
 import { useDiffReviewBadges } from '../../../hooks/useDiffReviewBadges'
@@ -553,6 +554,15 @@ function CreateFileKindIcon({ fileKind }: { fileKind: WorkbenchCreateFileKind })
         name="diagram_flow_horizontal"
         size={19}
         className="shrink-0 text-accent-indigo"
+      />
+    )
+  }
+  if (fileKind === 'canvas') {
+    return (
+      <AppIcon
+        name="layers"
+        size={19}
+        className="shrink-0 text-accent-purple"
       />
     )
   }
@@ -2786,6 +2796,23 @@ function WorkbenchFileTree(props: WorkbenchFileTreeControlledProps): JSX.Element
 
           {contextMenu.node && (
             <>
+              {workspacePath && hasActiveCanvasForWorkspace(workspacePath) && contextMenu.node.category !== 'canvas' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = contextMenu.node
+                    const nodes = target ? (target.isDirectory ? [target] : getUploadNodes()) : []
+                    setContextMenu(null)
+                    if (nodes.length > 0 && workspacePath) {
+                      requestAddFilesToCanvas(workspacePath, nodes)
+                    }
+                  }}
+                  className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-fg-primary hover:bg-surface-hover"
+                >
+                  <AppIcon name="layers" size={19} className="text-accent-purple" />
+                  <span>添加到当前画布</span>
+                </button>
+              )}
               {!contextMenu.node.isDirectory && (
                 <button
                   type="button"
@@ -2881,6 +2908,23 @@ function WorkbenchFileTree(props: WorkbenchFileTreeControlledProps): JSX.Element
                 >
                   <AppIcon name="play_arrow" size={19} className="text-success" />
                   <span>在终端中运行</span>
+                </button>
+              )}
+              {workspacePath && hasActiveCanvasForWorkspace(workspacePath) && contextMenu.node.category !== 'canvas' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = contextMenu.node
+                    const nodes = target ? (target.isDirectory ? [target] : getUploadNodes()) : []
+                    setContextMenu(null)
+                    if (nodes.length > 0 && workspacePath) {
+                      requestAddFilesToCanvas(workspacePath, nodes)
+                    }
+                  }}
+                  className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-fg-primary hover:bg-surface-hover"
+                >
+                  <AppIcon name="layers" size={19} className="text-accent-purple" />
+                  <span>添加到当前画布</span>
                 </button>
               )}
               {!contextMenu.node.isDirectory && (

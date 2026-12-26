@@ -8,6 +8,8 @@ import { getQuickWindow, showAndFocusWindow, hideToolbarWindow, getCachedSelecti
 import { workbenchBinaryHash } from '../noteManager'
 import { buildReplyExcerptFrontmatter } from '../../shared/utils/conversationFrontmatter'
 import { saveMindmapFileInPlace } from '../services/mindmapFileService'
+import { readCanvasFile, saveCanvasFile, saveCanvasAsset } from '../services/canvasFileService'
+import type { CanvasAiModality, CanvasRunRequest, CanvasSaveAssetPayload } from '../../shared/types/canvas'
 import { mindmapFileKindOfPath } from '../../shared/utils/mindmap'
 import { readPlatformSelection, getAccessibilityPermissionStatus, requestAccessibilityPermission } from '../platform/selectionReader'
 import { getSelectionToolbarEnabled, setSelectionToolbarEnabled } from '../selectionToolbarManager'
@@ -169,7 +171,7 @@ import { LEGACY_WORKBENCH_OWNER } from '../../shared/types/workspaceScope'
 import type { IpcContext } from './context'
 
 export function registerWorkbenchIpc(ctx: IpcContext): void {
-    const { store, getMainWindow, noteManager, legacyMigration, notesChanged, broadcastAnnotations } = ctx
+    const { store, getMainWindow, noteManager, legacyMigration, notesChanged, broadcastAnnotations, canvasGenerationService } = ctx
 
 
 const resolveOwnerId = (value: unknown): string =>
@@ -2096,6 +2098,91 @@ ipcMain.handle('workbench:mindmap-file-reveal', async (_event, payload: { worksp
     } catch (err: unknown) {
         const error = err instanceof Error ? err.message : String(err)
         return { success: false, error }
+    }
+})
+
+// ---------------- 无限画布（.canvas）IPC ----------------
+
+ipcMain.handle('workbench:canvas-read', async (_event, payload: { workspaceRoot: string; relativePath: string }) => {
+    try {
+        assertWorkspaceAccessible(payload.workspaceRoot)
+        const data = await readCanvasFile(payload.workspaceRoot, payload.relativePath)
+        return { success: true, data }
+    } catch (err: unknown) {
+        return { success: false, error: err instanceof Error ? err.message : String(err) }
+    }
+})
+
+ipcMain.handle('workbench:canvas-save', async (_event, payload: { workspaceRoot: string; relativePath: string; content: string; expectedRevision?: string | null; force?: boolean }) => {
+    try {
+        assertWorkspaceAccessible(payload.workspaceRoot)
+        const data = await saveCanvasFile(
+            payload.workspaceRoot,
+            payload.relativePath,
+            payload.content,
+            payload.expectedRevision,
+            payload.force === true
+        )
+        return { success: true, data }
+    } catch (err: unknown) {
+        return { success: false, error: err instanceof Error ? err.message : String(err) }
+    }
+})
+
+ipcMain.handle('workbench:canvas-save-asset', async (_event, payload: { workspaceRoot: string; canvasRelativePath: string; asset: CanvasSaveAssetPayload }) => {
+    try {
+        assertWorkspaceAccessible(payload.workspaceRoot)
+        const data = await saveCanvasAsset(payload.workspaceRoot, payload.canvasRelativePath, payload.asset)
+        return { success: true, data }
+    } catch (err: unknown) {
+        return { success: false, error: err instanceof Error ? err.message : String(err) }
+    }
+})
+
+ipcMain.handle('workbench:canvas-targets', async (_event, payload?: { modality?: CanvasAiModality }) => {
+    try {
+        const data = await canvasGenerationService.listTargets(payload?.modality ?? 'text')
+        return { success: true, data }
+    } catch (err: unknown) {
+        return { success: false, error: err instanceof Error ? err.message : String(err) }
+    }
+})
+
+ipcMain.handle('workbench:canvas-run', async (event, payload: CanvasRunRequest) => {
+    try {
+        assertWorkspaceAccessible(payload.workspaceRoot)
+        const data = await canvasGenerationService.startRun(event.sender, payload)
+        return { success: true, data }
+    } catch (err: unknown) {
+        return { success: false, error: err instanceof Error ? err.message : String(err) }
+    }
+})
+
+ipcMain.handle('workbench:canvas-runs', async (_event, payload: { workspaceRoot: string; canvasPath: string }) => {
+    try {
+        assertWorkspaceAccessible(payload.workspaceRoot)
+        const data = canvasGenerationService.listRuns(payload.workspaceRoot, payload.canvasPath)
+        return { success: true, data }
+    } catch (err: unknown) {
+        return { success: false, error: err instanceof Error ? err.message : String(err) }
+    }
+})
+
+ipcMain.handle('workbench:canvas-cancel', async (_event, payload: { runId: string }) => {
+    try {
+        const data = await canvasGenerationService.cancelRun(payload.runId)
+        return { success: true, data }
+    } catch (err: unknown) {
+        return { success: false, error: err instanceof Error ? err.message : String(err) }
+    }
+})
+
+ipcMain.handle('workbench:canvas-ack', async (_event, payload: { runId: string }) => {
+    try {
+        const data = canvasGenerationService.ackRun(payload.runId)
+        return { success: true, data }
+    } catch (err: unknown) {
+        return { success: false, error: err instanceof Error ? err.message : String(err) }
     }
 })
 }

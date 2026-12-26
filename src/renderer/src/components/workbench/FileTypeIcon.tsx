@@ -206,6 +206,9 @@ interface FileTypeIconProps {
 }
 
 export default function FileTypeIcon({ node, className = '' }: FileTypeIconProps): JSX.Element | null {
+  if (node.category === 'canvas' || node.name.toLowerCase().endsWith('.canvas')) {
+    return <AppIcon name="layers" className={`shrink-0 text-accent-purple ${className}`} />
+  }
   const src = resolveIcon(node)
   if (!src) {
     return <AppIcon name="file_question" className={`shrink-0 text-fg-muted ${className}`} />
@@ -256,6 +259,15 @@ export function WorkbenchDocumentIcon({
         name="diagram_flow_horizontal"
         size={size}
         className={`shrink-0 text-accent-indigo ${className}`}
+      />
+    )
+  }
+  if (node.category === 'canvas' || node.name.toLowerCase().endsWith('.canvas')) {
+    return (
+      <AppIcon
+        name="layers"
+        size={size}
+        className={`shrink-0 text-accent-purple ${className}`}
       />
     )
   }

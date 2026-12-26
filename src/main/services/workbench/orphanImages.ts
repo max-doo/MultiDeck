@@ -153,10 +153,12 @@ export async function findWorkspaceUnreferencedImages(
   const pendingOrphanGroups: PendingOrphanGroup[] = []
   const corpusPieces: string[] = []
 
-  /** 收集存活文档正文进反向引用语料（assets 内外一视同仁；超大文档跳过） */
+const CORPUS_EXTENSIONS = new Set([...ASSET_CASCADE_EXTENSIONS, '.canvas'])
+
+  /** 收集存活文档正文进反向引用语料（assets 内外一视同仁；超大文档跳过；含 .canvas 防误删画布引用的附件图） */
   async function collectCorpusEntry(fullPath: string): Promise<void> {
     const ext = path.extname(fullPath).toLowerCase()
-    if (!ASSET_CASCADE_EXTENSIONS.has(ext)) return
+    if (!CORPUS_EXTENSIONS.has(ext)) return
     const fileStat = await withScanSlot(() => stat(fullPath)).catch(() => null)
     if (!fileStat?.isFile() || fileStat.size > REFERENCE_CORPUS_MAX_FILE_SIZE) return
     const content = await withScanSlot(() => fsReadFile(fullPath, 'utf-8')).catch(() => null)
@@ -173,7 +175,7 @@ export async function findWorkspaceUnreferencedImages(
     // 反向引用语料：本目录内全部文本型存活文档（含无附件目录的文档——跨文档引用正是靠它们命中）
     await Promise.all(
       entries
-        .filter((e) => !e.isDirectory() && ASSET_CASCADE_EXTENSIONS.has(path.extname(e.name).toLowerCase()))
+        .filter((e) => !e.isDirectory() && CORPUS_EXTENSIONS.has(path.extname(e.name).toLowerCase()))
         .map(async (e) => {
           const fullPath = path.join(currentDir, e.name)
           const resolved = e.isSymbolicLink() ? await resolveSymlink(fullPath) : fullPath

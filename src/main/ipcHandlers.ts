@@ -17,6 +17,7 @@ import { registerAutomationSessionIpc } from './ipc/automationSession'
 import { registerPluginIpc } from './ipc/plugin'
 import { registerPreviewExtensionIpc } from './ipc/previewExtension'
 import { PreviewExtensionService, sanitizePreviewExtensionState } from './services/previewExt/previewExtensionService'
+import { CanvasGenerationService } from './services/canvasGenerationService'
 import { setPreviewExtensionProtocolService } from './services/previewExt/previewExtProtocol'
 import { getUpdateBuildConfig } from './updater/buildConfig'
 import { PREVIEW_EXTENSION_STATE_KEY } from '../shared/types/previewExtension'
@@ -192,6 +193,22 @@ export async function registerIpcHandlers(
     const taskSplitService = new TaskSplitService(task => broadcastTaskSplit(task))
     app.once('before-quit', () => taskSplitService.shutdown())
 
+    // ---- 无限画布 AI 执行服务（复用 AgentSessionService 受限单次 API 流式与 AgentTaskService 网页队列） ----
+    const canvasGenerationService = new CanvasGenerationService({
+      agentSessionService,
+      notesChanged,
+      emitProgress: (wc, event) => {
+        try {
+          if (wc && !wc.isDestroyed()) {
+            wc.send('workbench:canvas-progress', event)
+          }
+        } catch {
+          // 窗口已销毁时忽略进度投递
+        }
+      }
+    })
+    app.once('before-quit', () => canvasGenerationService.dispose())
+
     // ---- 数据备份与跨机迁移（backup:*；替代旧 export-cache/import-cache）----
     const backupService = new BackupService(store, historyManager, noteManager)
 
@@ -249,7 +266,8 @@ export async function registerIpcHandlers(
       terminalService,
       taskSplitService,
       pluginService,
-      previewExtensionService
+      previewExtensionService,
+      canvasGenerationService
     }
     registerWindowShellIpc(ipcContext)
     registerGenofficeIpc(ipcContext)

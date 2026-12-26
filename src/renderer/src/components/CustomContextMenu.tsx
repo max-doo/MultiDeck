@@ -16,6 +16,7 @@ import { freeCompanionHost } from './free-workbench/companion/freeCompanionHost'
 import { AppIcon } from './icons/AppIcon'
 import { requestAskWebview, requestSendImageToAi } from './workbench/workbenchAiEvents'
 import { sendSelectionToWorkbenchAgent } from './workbench/agentSelection'
+import { hasActiveCanvasForWorkspace, requestAddExcerptToCanvas } from './workbench/canvas/canvasCaptureBus'
 import {
   copyHtmlImageToClipboard,
   copyImageElementToClipboard
@@ -73,6 +74,18 @@ function rewriteBrowserMenuItems(
     }
     out.push(entry)
   }
+  const activeWs = useWorkbenchStore.getState().workspacePath
+  if (trimmed && hasActiveCanvasForWorkspace(activeWs)) {
+    out.unshift({
+      key: 'clip_to_canvas',
+      label: '摘入当前画布',
+      icon: 'layers',
+      color: 'text-accent-purple',
+      action: () => {
+        requestAddExcerptToCanvas(trimmed, { type: 'browser', title: '网页划词' }, activeWs)
+      }
+    })
+  }
   return out
 }
 
@@ -107,6 +120,18 @@ function appendWorkbenchAiItems(
   selectedText: string
 ): void {
   const askAi = useWorkbenchStore.getState().askAi
+  const activeWs = useWorkbenchStore.getState().workspacePath
+  if (hasActiveCanvasForWorkspace(activeWs)) {
+    items.push({
+      key: 'clip_to_canvas',
+      label: '摘入当前画布',
+      icon: 'layers',
+      color: 'text-accent-purple',
+      action: () => {
+        requestAddExcerptToCanvas(selectedText, { type: 'browser', title: '划词摘录' }, activeWs)
+      }
+    })
+  }
   items.push(
     {
       key: 'send_to_agent',
@@ -226,7 +251,15 @@ export default function CustomContextMenu(): JSX.Element | null {
         // 「加入导图」路由到自由工作台 mindmap 面板：queueMindmapSelection 全局总线，
         // MindmapWorkspace 按 webContentsId 消费；annotate/excerpt 走文件面板目标。
         const workspaceKeys = new Set(['annotate', 'excerpt', 'mindmap'])
-        const entries = data.items
+        const activeWs = useWorkbenchStore.getState().workspacePath
+        const entries: Array<{
+          key: string
+          label: string
+          icon: string
+          color?: string
+          disabled?: boolean
+          run?: () => void
+        }> = data.items
           .filter((entry): entry is ContextMenuItem => 'key' in entry && workspaceKeys.has(entry.key))
           .map((entry) => ({
             key: entry.key,
@@ -235,6 +268,22 @@ export default function CustomContextMenu(): JSX.Element | null {
             color: entry.color,
             disabled: entry.disabled
           }))
+        if (hasActiveCanvasForWorkspace(activeWs)) {
+          const selText = data.selectionText.trim()
+          entries.unshift({
+            key: 'clip_to_canvas',
+            label: '摘入当前画布',
+            icon: 'layers',
+            color: 'text-accent-purple',
+            run: () => {
+              requestAddExcerptToCanvas(
+                selText,
+                { type: 'browser', url: data.pageURL, title: '网页划词' },
+                activeWs
+              )
+            }
+          })
+        }
         setFreeMenu({
           x: data.x,
           y: data.y,
@@ -270,6 +319,23 @@ export default function CustomContextMenu(): JSX.Element | null {
         (entry) => 'key' in entry && (entry.key === 'send_to_agent' || entry.key === 'agent_append')
       )
       if (selectionPayload && useAppStore.getState().productMode === 'workbench' && !alreadyHasAgentAction) {
+        const activeWs = useWorkbenchStore.getState().workspacePath
+        if (hasActiveCanvasForWorkspace(activeWs)) {
+          const clipItem: ExtendedMenuItem = {
+            key: 'clip_to_canvas',
+            label: '摘入当前画布',
+            icon: 'layers',
+            color: 'text-accent-purple',
+            action: () => {
+              requestAddExcerptToCanvas(
+                selectionPayload,
+                { type: 'browser', url: data.pageURL, title: '网页划词' },
+                activeWs
+              )
+            }
+          }
+          items.unshift(clipItem)
+        }
         const agentItem: ExtendedMenuItem = {
           key: 'agent_append',
           label: '发送到Agent',

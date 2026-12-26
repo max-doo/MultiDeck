@@ -93,6 +93,8 @@ export interface WorkbenchStoreState {
   officeEditSaveHandler: (() => Promise<SaveActiveFileResult>) | null
   /** mindmap 类别级保存接管：画布挂载时注册、卸载注销；命中时 saveActiveFile 委托导图管线。 */
   mindmapSaveHandler: (() => Promise<SaveActiveFileResult>) | null
+  /** canvas 类别级保存接管：无限画布挂载时注册、卸载注销；命中时 saveActiveFile 委托画布队列。 */
+  canvasSaveHandler: (() => Promise<SaveActiveFileResult>) | null
   // 切文件/切工作区前由可视化编辑组件接管确认，避免静默自动保存或直接丢改动
   htmlEditLeaveGuard: (() => Promise<HtmlEditLeaveDecision>) | null
   /** 当前是否处于 HTML 可视化编辑态；用于隐藏会遮挡浮层工具的通用状态胶囊。 */
@@ -272,6 +274,7 @@ export interface WorkbenchStoreActions {
   setHtmlEditFlusher: (flusher: (() => Promise<string>) | null) => void
   setOfficeEditSaveHandler: (handler: (() => Promise<SaveActiveFileResult>) | null) => void
   setMindmapSaveHandler: (handler: (() => Promise<SaveActiveFileResult>) | null) => void
+  setCanvasSaveHandler: (handler: (() => Promise<SaveActiveFileResult>) | null) => void
   setHtmlEditLeaveGuard: (guard: (() => Promise<HtmlEditLeaveDecision>) | null) => void
   setHtmlVisualEditing: (editing: boolean) => void
   setCodePreviewEditable: (editable: boolean) => void
