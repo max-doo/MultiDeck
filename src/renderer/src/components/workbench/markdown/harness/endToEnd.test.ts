@@ -9,7 +9,7 @@
  *  S5 frontmatter 不动 body
  * 另附 inlineCode 裁定实证（原子 inline vs PM code mark）。
  *
- * 语料复用 scratch/markdown-inventory/corpus/（与内核无关）。
+ * 语料使用随仓库提交的 __fixtures__/corpus/（与内核无关）。
  */
 
 import { describe, it, expect } from 'vitest'
@@ -21,11 +21,12 @@ import { serializeIrBlock } from '../core/irSerialize'
 import { convertEol } from '../core/envelope'
 import { bnBlockToIr } from '../core/irBlockNote'
 import { createHarnessSession, enablePlugins, type HarnessSession } from './harnessDriver'
+import { CORPUS_DIR } from '../core/irTestUtils'
 
 const schema = createMarkdownBnSchema()
 
 function loadCorpus(name: string): string {
-  return readFileSync(resolve(process.cwd(), 'scratch/markdown-inventory/corpus', name), 'utf8')
+  return readFileSync(resolve(CORPUS_DIR, name), 'utf8')
 }
 
 function boot(rawMarkdown: string): HarnessSession {

@@ -158,7 +158,7 @@ markdown/
 ## 七、验收路径（迁移完成后逐项执行）
 
 1. vitest：markdown/ 下全部单测（IR 往返、envelope、fidelity 引擎、serializer 边界）。
-2. harness 端到端：`markdown/harness/` headless 复跑清单 §2.4 步骤 1-6（语料直接复用 `scratch/markdown-inventory/corpus/`，与内核无关）。
+2. harness 端到端：`markdown/harness/` headless 复跑清单 §2.4 步骤 1-6（语料位于 `markdown/__fixtures__/corpus/`，随仓库提交）。
 3. 有损回归：清单 §2.3 全表逐条重导出比对——**不得扩大**，A/B 类逐条对齐现状形态。
 4. CDP 实机：dev 实例（迁移实例调试端口用 9224 避开主仓 9223）跑清单 §2.4 全步骤 + §1.3 交互抽查。
 5. 人工三项（清单附录遗留）：IME 中文组合、Office/网页真实粘贴、连续输入撤销合并粒度。

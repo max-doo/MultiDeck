@@ -217,7 +217,7 @@ registerUpdateListener（排除 5 个 tag + 空 dirty + 外部同步中）
 
 ### 2.4 验收对照语料与操作步骤
 
-语料目录：`scratch/markdown-inventory/corpus/`（不提交）：
+语料目录：`src/renderer/src/components/workbench/markdown/__fixtures__/corpus/`（随仓库提交，目录内 `.gitattributes` 禁止换行符转换以保留 CRLF / 无尾换行等字节特征）：
 
 - `corpus-full.md`：全语法综合语料（frontmatter+标题+多行段落+三形态列表+引用+双代码块+GFM 表格+行内/行间公式+脚注引用与定义+双链+引文+注释+裸链+本地链接+HTML 表格+三形态 HR+双形态图片）
 - `corpus-crlf.md`：CRLF 换行+尾换行

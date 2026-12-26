@@ -6,7 +6,10 @@ import { join } from 'node:path'
 import { serializeIrBlock } from './irSerialize'
 import type { IrBlock } from './irTypes'
 
-export const CORPUS_DIR = join(process.cwd(), 'scratch/markdown-inventory/corpus')
+export const CORPUS_DIR = join(
+  process.cwd(),
+  'src/renderer/src/components/workbench/markdown/__fixtures__/corpus'
+)
 
 /** 与 envelope.parseMarkdownWithFrontmatter 同源的信封剥离（测试侧自带最小副本） */
 const FRONTMATTER_RE = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/
