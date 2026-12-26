@@ -1,5 +1,89 @@
 
 
+## 2026-12-26
+
+### 13:48 | Codex
+
+- done: 完成大文件拆分收尾。工作台改为公开导出入口，Agent 抽出供应商和文件事务。修复双面板改名租约与未保存内容、父目录链接逃逸、旧刷新请求状态污染及凭据异常脱敏。四入口 22267→11455 行。lint、双端 tsc、build、108 个文件 1637 项通过。隔离 Electron 验收覆盖工作区协议授权、改名与保存、模型延迟切换、审批、Worker、跨会话撤销阻断、分支回退及重启。
+- context: 主进程两域交叉审查通过，验收证据在 scratch/phase4-close/acceptance.md。模型请求使用本机模拟网关。
+- decision: 沿用 A+ 方案第 8 节，保留会话状态机与 Office 编辑器初始化边界。
+- added:
+  - `src/main/services/agent/AgentProviderService.ts`
+  - `src/main/services/agent/AgentProviderService.test.ts`
+  - `src/main/services/agent/AgentFileTransactions.ts`
+  - `src/main/services/agent/AgentFileTransactions.test.ts`
+  - `src/main/services/agent/AgentTurnFileTracker.ts`
+  - `src/main/services/agent/agentFilePersistence.ts`
+  - `src/renderer/src/store/workbench/workbenchExternalRename.test.ts`
+  - `src/main/services/workbench/workspacePaths.ts`
+  - `src/main/services/workbench/workspaceRegistry.ts`
+  - `src/main/services/workbench/fileProtocol.ts`
+  - `src/main/services/workbench/fileMutations.ts`
+  - `src/main/services/workbench/clipboard.ts`
+  - `src/main/services/workbench/workbenchService.test.ts`
+- modified:
+  - `src/main/services/AgentSessionService.ts`
+  - `src/main/services/agent/ProviderCatalogRefresh.ts`
+  - `src/main/services/workbenchService.ts`
+  - `src/renderer/src/store/workbenchStore.ts`
+  - `AGENTS.md`
+  - `docs/design/code-splitting-route-a-plus-plan.md`
+- unresolved: 两个 Markdown 套件另有 11 项通过、26 项缺少本地语料。父会话分叉复制与并发撤销、WorkBuddy 账号切换及并发网关注册仍有基线时序风险。未验证真实供应商登录与系统剪贴板。
+
+### 08:43 | Codex
+
+- done: 按日志脚本提示归并近期稳定经验及索引，补充 Store 基线回放与类型比较注意事项，核对已归档的 Worker 等待语义。
+- added:
+  - `.memory/sessions/2026-12-19.md`
+- modified:
+  - `.memory/INDEX.md`
+  - `.memory/KNOWLEDGE.md`
+  - `SESSION_LOG.md`
+
+### 08:42 | Codex
+
+- done: 沿用 A+ 方案第 8 节，按职责抽出工作台扫描、索引、监听、读取，Agent 目录与刷新、事件、消息和只读快照，以及两个 Store 的注册、分发、持久化与操作。四个入口 22267→15196 行。125 步扩展差分回放一致，隔离 Electron 实测双宿主、双 Agent、本机模拟流式网关、审批拒绝、Worker、文件撤销重做、分支回退和重启恢复。lint、双侧 tsc、build、104 文件 1617 项测试通过。
+- context: 基线 83c7f4c1，差分与桌面验收材料在 scratch/phase4-acceptance/
+- decision: 复用原入口、单一状态与现有权限策略，未搬迁尚待确认的授权、写盘和凭据实现。
+- added:
+  - `src/main/services/agent/AgentFileSnapshots.test.ts`
+  - `src/main/services/agent/AgentFileSnapshots.ts`
+  - `src/main/services/agent/AgentModelCatalog.test.ts`
+  - `src/main/services/agent/AgentModelCatalog.ts`
+  - `src/main/services/agent/AgentSessionEvents.test.ts`
+  - `src/main/services/agent/AgentSessionEvents.ts`
+  - `src/main/services/agent/ProviderCatalogRefresh.ts`
+  - `src/main/services/agent/sessionMessages.ts`
+  - `src/main/services/workbench/fileRead.ts`
+  - `src/main/services/workbench/orphanImages.ts`
+  - `src/main/services/workbench/scanUtils.ts`
+  - `src/main/services/workbench/workspaceIndex.ts`
+  - `src/main/services/workbench/workspaceWatcher.ts`
+  - `src/renderer/src/store/agent/agentApi.ts`
+  - `src/renderer/src/store/agent/agentSessionDispatcher.ts`
+  - `src/renderer/src/store/agent/agentSessionEvents.ts`
+  - `src/renderer/src/store/agent/agentSessionRegistry.ts`
+  - `src/renderer/src/store/agent/agentSessionTypes.ts`
+  - `src/renderer/src/store/workbench/kbPanelActions.ts`
+  - `src/renderer/src/store/workbench/kbPanelPersistence.ts`
+  - `src/renderer/src/store/workbench/workbenchPaneRegistry.ts`
+  - `src/renderer/src/store/workbench/workbenchPersistence.ts`
+  - `src/renderer/src/store/workbench/workbenchTabActions.ts`
+  - `src/renderer/src/store/workbench/workbenchTabHelpers.ts`
+  - `src/renderer/src/store/workbench/workbenchTabTreeHelpers.test.ts`
+  - `src/renderer/src/store/workbench/workbenchTreeActions.ts`
+  - `src/renderer/src/store/workbench/workbenchTreeHelpers.ts`
+  - `src/renderer/src/store/workbench/workbenchTypes.ts`
+- modified:
+  - `AGENTS.md`
+  - `docs/DOCS_INDEX.md`
+  - `docs/design/code-splitting-route-a-plus-plan.md`
+  - `src/main/services/AgentSessionService.ts`
+  - `src/main/services/workbenchService.ts`
+  - `src/renderer/src/store/agentSessionStore.ts`
+  - `src/renderer/src/store/workbenchStore.ts`
+- unresolved: 双宿主同一文件外部改名存在跟随不一致，拆分前模拟回放已有同类行为。Markdown 语料缺失导致另两组单跑 26 个 ENOENT。
+
 ## 2026-12-25
 
 ### 14:20 | Codex
@@ -79,7 +163,7 @@
   - `src/main/services/previewExt/previewExtensionService.ts`
   - `src/renderer/src/store/previewExtensionStore.ts`
   - `src/main/services/previewExt/previewExtensionInstaller.test.ts`
-- lesson: preview-ext 索引文件名 preview-ext-index.json 是签名文件名 preview-ext-index.json.sig 的子串，在测试或 mock 路由里必须先匹配签名文件再匹配索引文件，否则签名请求会被误路由到索引分支。
+- lesson(promoted): preview-ext 索引文件名 preview-ext-index.json 是签名文件名 preview-ext-index.json.sig 的子串，在测试或 mock 路由里必须先匹配签名文件再匹配索引文件，否则签名请求会被误路由到索引分支。
 
 ### 12:05 | Antigravity
 
@@ -163,7 +247,7 @@
   - `scripts/publish-preview-extensions.mjs`
   - `src/main/services/workbenchService.readFile.test.ts`
   - `src/main/services/previewExt/previewExtensionInstaller.test.ts`
-- lesson: utif2 的 decodeImage 不预检尺寸且会缓存 ifd.data，必须在 decodeImage 前读原始 t256/t257 做像素预算校验，并在 toRGBA8 后 delete ifd.data 防止多页浏览累积内存；UTIF.decodeImage 在删掉 ifd.data 后可正常重新解码。
+- lesson(promoted): utif2 的 decodeImage 不预检尺寸且会缓存 ifd.data，必须在 decodeImage 前读原始 t256/t257 做像素预算校验，并在 toRGBA8 后 delete ifd.data 防止多页浏览累积内存；UTIF.decodeImage 在删掉 ifd.data 后可正常重新解码。
 
 ### 10:29 | Codex
 
@@ -192,7 +276,7 @@
   - `.memory/KNOWLEDGE.md`
   - `TODO.md`
   - `src/renderer/src/pages/SettingsPage.tsx`
-- lesson: 多主题分组提交时，被新代码依赖的公共基础设施改动必须与该功能同批提交；仅按文件主题分组容易漏掉跨文件依赖，导致中间提交无法通过类型检查
+- lesson(promoted): 多主题分组提交时，被新代码依赖的公共基础设施改动必须与该功能同批提交；仅按文件主题分组容易漏掉跨文件依赖，导致中间提交无法通过类型检查
 - unresolved: dwgConvertService.ts 第 363 行存在文件末尾多余空行（new blank line at EOF），未修改代码，建议后续单独修复
 
 ### 10:15 | Antigravity
@@ -440,14 +524,14 @@
 
 - done: 重新打包 MultiDeck 1.3.10 Windows NSIS 安装包并校验产物
 - context: 基于提交 6d004c6c 执行 pnpm run build:win:nsis；旧安装包、blockmap 与 latest.yml 已备份至 dist/installer-backups。
-- lesson: NSIS 重打后核对 latest.yml 的 SHA-512 与 blockmap、大小和时间，并单独检查 Authenticode 状态；构建成功不等于安装或运行验收。
+- lesson(promoted): NSIS 重打后核对 latest.yml 的 SHA-512 与 blockmap、大小和时间，并单独检查 Authenticode 状态；构建成功不等于安装或运行验收。
 
 ### 20:57 | Antigravity
 
 - done: 修复插件托管 MCP 折叠区块误用 bg-surface-subtle/60 导致浅色模式下变成 60% 黑灰底色的问题
 - modified:
   - `src/renderer/src/components/workbench/agent/AgentMcpSettings.tsx`
-- lesson: surface-subtle/surface-hover/surface-panel 在 tailwind.config.js 中使用固定 alpha 变量（无 <alpha-value>），禁止追加 Tailwind /透明度 修饰符，否则会把原 0.04 透明度覆盖成 0.6 纯黑
+- lesson(promoted): surface-subtle/surface-hover/surface-panel 在 tailwind.config.js 中使用固定 alpha 变量（无 <alpha-value>），禁止追加 Tailwind /透明度 修饰符，否则会把原 0.04 透明度覆盖成 0.6 纯黑
 
 ### 20:56 | Antigravity
 
@@ -465,7 +549,7 @@
 - modified:
   - `src/main/services/browserUse/consequentialActions.ts`
   - `src/main/services/browserUse/BrowserUseService.ts`
-- lesson: browser-use 决定性动作判定不可把 text 与 ariaLabel 拼接做裸中文子串匹配，必须结合 tag/href、元信息特征与描述态短语剥离，避免文章时间戳（如「2小时前发布」）绕过域名授权与 bypass 强弹审批
+- lesson(promoted): browser-use 决定性动作判定不可把 text 与 ariaLabel 拼接做裸中文子串匹配，必须结合 tag/href、元信息特征与描述态短语剥离，避免文章时间戳（如「2小时前发布」）绕过域名授权与 bypass 强弹审批
 - unresolved: 需在 pnpm run dev 中实测头条文章链接点击、真实发布/删除按钮拦截及 browser_type submit=false/true 行为
 
 ### 20:38 | Antigravity
@@ -489,8 +573,8 @@
   - `src/main/extensions/deferredToolsCatalog.ts`
   - `src/main/services/permissionPolicy.ts`
   - `build/skills/internal/computer-use/SKILL.md`
-- lesson: browser_tabs list 切换标签前必须先同步挂 waitForNextBrowserUsePaneWcId 再调用 activateTab/webActivateTab/routeKbPanel；已是当前可见激活态时绝不能走 waitForNext，否则会因不重触发登记而 6s 超时
-- lesson: pi tool_search 默认 DEFAULT_TOOL_SEARCH_LIMIT=8，9 个 browser_* 工具必须在 deferredToolsCatalog 中提示 limit 10 才能一次全部激活
+- lesson(promoted): browser_tabs list 切换标签前必须先同步挂 waitForNextBrowserUsePaneWcId 再调用 activateTab/webActivateTab/routeKbPanel；已是当前可见激活态时绝不能走 waitForNext，否则会因不重触发登记而 6s 超时
+- lesson(promoted): pi tool_search 默认 DEFAULT_TOOL_SEARCH_LIMIT=8，9 个 browser_* 工具必须在 deferredToolsCatalog 中提示 limit 10 才能一次全部激活
 - unresolved: 需要在 pnpm run dev 桌面环境下实测后台/休眠标签切换唤醒、侧边栏浏览器面板可见性及 Agent 对新边界提示词的遵循情况；另 out/ 需在下次 build 时纳入 browserUseTools.ts 末尾的 tabList 浅拷贝微调
 
 ### 20:33 | Codex
@@ -580,7 +664,7 @@
   - `build/skills/internal/computer-use/ORIGIN.md`
   - `docs/agent/computer-use-skill-design.md`
   - `.memory/KNOWLEDGE.md`
-- lesson: CUA 自定义 cursor theme 的产物文件名必须是 <theme-id>.cua-theme；CUA_DRIVER_CURSOR_THEME_DIR 可隔离主题库，start_session 的 cursor_theme 是 {theme_id, reduced_motion} 对象而非字符串。
+- lesson(promoted): CUA 自定义 cursor theme 的产物文件名必须是 <theme-id>.cua-theme；CUA_DRIVER_CURSOR_THEME_DIR 可隔离主题库，start_session 的 cursor_theme 是 {theme_id, reduced_motion} 对象而非字符串。
 - unresolved: 实际桌面上的屏幕边缘旋转光、置顶层级与点击穿透尚未人工验收；尚未提供任意颜色选择 UI。
 
 ### 20:00 | Codex
@@ -645,9 +729,9 @@
   - `build/skills/internal/computer-use/SKILL.md`
   - `docs/agent/computer-use-skill-design.md`
   - `.memory/KNOWLEDGE.md`
-- lesson: CUA CLI 的动作命令需要宿主先启动嵌入式 daemon；将 start() 放在 beforeToolCall 检测到 cua-driver 命令之后再执行，可同时做到按需启动与命令前就绪。
-- lesson: Electron 屏幕边缘提示层应为每显示器一个 transparent/frame:false/alwaysOnTop/focusable:false/skipTaskbar 窗口，并立即 setIgnoreMouseEvents(true)，避免抢焦点或拦截点击。
-- lesson: CUA 0.85 agent cursor 的颜色不是可传入的 RGB 参数：默认按 session 取色并可启用 halo/glow 动效，真正自定义颜色需要一个受信任的 .cua-theme 编译产物。
+- lesson(promoted): CUA CLI 的动作命令需要宿主先启动嵌入式 daemon；将 start() 放在 beforeToolCall 检测到 cua-driver 命令之后再执行，可同时做到按需启动与命令前就绪。
+- lesson(promoted): Electron 屏幕边缘提示层应为每显示器一个 transparent/frame:false/alwaysOnTop/focusable:false/skipTaskbar 窗口，并立即 setIgnoreMouseEvents(true)，避免抢焦点或拦截点击。
+- lesson(promoted): CUA 0.85 agent cursor 的颜色不是可传入的 RGB 参数：默认按 session 取色并可启用 halo/glow 动效，真正自定义颜色需要一个受信任的 .cua-theme 编译产物。
 - unresolved: 屏幕边缘光只在无头 HTML 中检查了样式；实际 Electron 置顶、点击穿透与全屏应用覆盖仍需桌面验收。鼠标箭头颜色 UI（主题预设或自定义取色）尚未实现。
 
 ### 19:15 | Codex
@@ -722,9 +806,9 @@
   - `src/main/services/AgentSessionService.ts`
   - `src/renderer/src/components/workbench/agent/skillIcons.ts`
   - `docs/DOCS_INDEX.md`
-- lesson: Skill 的常驻路由广告与正文读取是两层懒加载；tool_search 只搜索/激活 deferred 或 codemode 工具，不搜索 Skill。
-- lesson: 随包 CLI 不等于可用：CUA CLI 在干净机器不会自动启动 daemon；应使用应用私有 socket 的 serve --embedded 并显式让模型命令带 --socket，不能连接用户默认服务。
-- lesson: DO_NOT_TRACK=1 是 CUA Driver 0.85 支持的无全局配置遥测退出方式；无需改写用户的 ~/.cua-driver/config.json。
+- lesson(promoted): Skill 的常驻路由广告与正文读取是两层懒加载；tool_search 只搜索/激活 deferred 或 codemode 工具，不搜索 Skill。
+- lesson(promoted): 随包 CLI 不等于可用：CUA CLI 在干净机器不会自动启动 daemon；应使用应用私有 socket 的 serve --embedded 并显式让模型命令带 --socket，不能连接用户默认服务。
+- lesson(promoted): DO_NOT_TRACK=1 是 CUA Driver 0.85 支持的无全局配置遥测退出方式；无需改写用户的 ~/.cua-driver/config.json。
 - unresolved: macOS CuaDriver.app 签名/TCC 授权路径与 Linux 运行时未在对应系统实机验收；NSIS 打包与桌面内真实 GUI 操作尚未做人工验收。
 
 ### 16:57 | Codex
@@ -867,7 +951,7 @@
 - modified:
   - `.memory/KNOWLEDGE.md`
   - `.memory/INDEX.md`
-- lesson: GitHub Actions macOS artifact 大文件下载用 gh run download 会因无断点续传触发 unexpected EOF，应取重定向 URL 后用 curl.exe -C - --retry 20 续传；macos-15 arm64 算力紧张时会被排队 15 分钟自动取消（无步骤日志，需查 check-runs annotations），gh run rerun --failed 重跑即可保留已成功的 x64 产物
+- lesson(promoted): GitHub Actions macOS artifact 大文件下载用 gh run download 会因无断点续传触发 unexpected EOF，应取重定向 URL 后用 curl.exe -C - --retry 20 续传；macos-15 arm64 算力紧张时会被排队 15 分钟自动取消（无步骤日志，需查 check-runs annotations），gh run rerun --failed 重跑即可保留已成功的 x64 产物
 
 ### 16:14 | Antigravity
 
@@ -898,7 +982,7 @@
   - `src/renderer/src/store/agentSessionStore.ts`
   - `vitest.config.markdown.ts`
   - `AGENTS.md`
-- lesson: explainApproval 现有正则仅剥离 text/markdown 围栏而不剥离 json 围栏（纯重构未改动，后续可独立评估收紧）；Node 单测协作者使用最小结构化 store/ModelRegistry/ActiveSessionHandle 接口可彻底避开 electron-store set 重载冲突与 Electron/Pi 运行时依赖
+- lesson(promoted): explainApproval 现有正则仅剥离 text/markdown 围栏而不剥离 json 围栏（纯重构未改动，后续可独立评估收紧）；Node 单测协作者使用最小结构化 store/ModelRegistry/ActiveSessionHandle 接口可彻底避开 electron-store set 重载冲突与 Electron/Pi 运行时依赖
 - unresolved: 待在桌面环境完全杀干净进程冷重启 pnpm run dev 执行方案 §7.2 实机冒烟清单
 
 ### 12:02 | Codex
@@ -968,108 +1052,4 @@
   - `src/renderer/src/components/workbench/agent/AgentModelPicker.tsx`
   - `src/renderer/src/components/workbench/agent/AgentProviderSettings.tsx`
 - lesson(promoted): 模型目录自动刷新应采用缓存优先、主进程单飞与退避；用户收藏和最近记录只在强制刷新时清理，避免瞬时残缺目录造成数据丢失。
-
-## 2026-12-19
-
-### 23:14 | claude-code
-
-- done: 修复工作区切换菜单及相关文件夹列表的文件夹图标配色：将设计系统重构误替换的 text-warning（深棕）恢复为图标色阶 text-accent-amber（琥珀）
-- modified:
-  - `src/renderer/src/components/workbench/WorkspaceMenuContent.tsx`
-  - `src/renderer/src/components/workbench/agent/AgentWorkspaceCapsule.tsx`
-  - `src/renderer/src/components/free-workbench/runtime/FreePaneHost.tsx`
-  - `src/renderer/src/components/SaveReplyToWorkspaceMenu.tsx`
-  - `src/renderer/src/components/webclip/webClipMenuContent.tsx`
-- lesson(promoted): 设计系统重构时 text-amber-500 被机械替换为 text-warning；图标/分类色属于图标色阶，应使用 text-accent-amber，text-warning 仅用于告警状态文字（对比度加深后呈棕色）
-
-### 19:14 | Codex
-
-- done: 提交 Agent 等待确认列表去重与全放行审批模型解释改动；提交前 lint、两侧类型检查与构建通过，未做桌面交互验收
-- context: 本地基于 main 分支现有提交继续分组提交；本次仅本地提交，不推送
-- decision: 按独立可回退主题拆分为历史菜单去重、全放行模型解释、记忆层三个提交
-- modified:
-  - `src/main/services/AgentSessionService.ts`
-  - `src/main/services/PermissionEngine.ts`
-  - `src/main/services/modelApprovalService.ts`
-  - `src/shared/types/modelApproval.ts`
-  - `src/renderer/src/components/workbench/AgentCard.tsx`
-  - `src/renderer/src/components/workbench/agent/AgentHistoryMenu.tsx`
-  - `src/renderer/src/components/workbench/agent/AgentModelApprovalSettings.tsx`
-  - `src/renderer/src/components/workbench/agent/ApprovalCard.tsx`
-  - `src/renderer/src/store/agentSessionStore.ts`
-  - `SESSION_LOG.md`
-  - `.memory/INDEX.md`
-  - `.memory/KNOWLEDGE.md`
-
-### 18:32 | Codex
-
-- done: Implemented explain-only model explanations for bypass-mode human approvals, with async card enrichment that never affects allow/deny decisions.
-- context: Bypass-mode residual approvals can be hard for non-programmers to understand; the existing approval model and modelExplanation UI were reused.
-- decision: Call the configured approval model in a dedicated explain-only prompt after the approval card is emitted; update the pending request by requestId and discard late results after resolution.
-- modified:
-  - `src/main/services/modelApprovalService.ts`
-  - `src/main/services/AgentSessionService.ts`
-  - `src/main/services/PermissionEngine.ts`
-  - `src/renderer/src/store/agentSessionStore.ts`
-  - `src/renderer/src/components/workbench/agent/ApprovalCard.tsx`
-  - `src/renderer/src/components/workbench/agent/AgentModelApprovalSettings.tsx`
-  - `src/shared/types/modelApproval.ts`
-- lesson(promoted): Model explanations are optional approval-card enrichment: run asynchronously, update by requestId, drop after resolution, and never change the permission verdict.
-- unresolved: Worker permission-mode tightening after a parent switches to auto remains a separate follow-up.
-
-### 18:14 | Codex
-
-- done: 移除对话历史顶部重复的等待确认分组，保留历史行内待确认标记与跳转行为
-- context: 后台会话请求审批时，历史面板顶部重复展示等待确认会话
-- decision: 仅移除重复展示，不改动审批数据、行内状态和审批处理流程
-- modified:
-  - `src/renderer/src/components/workbench/agent/AgentHistoryMenu.tsx`
-  - `src/renderer/src/components/workbench/AgentCard.tsx`
-
-### 17:59 | Codex
-
-- done: 修复 Agent 等待 Worker 时插入消息无法及时投递，并合并 Worker 续跑卡片、提高可写 Worker 默认轮次上限；同步记忆路由与内核契约
-- context: 本轮改动合并为单笔提交；lint 与构建通过；此前隔离桌面实测前台 Worker 转后台、插入消息与完成通知。
-- modified:
-  - `src/main/services/AgentSessionService.ts`
-  - `src/main/services/SubagentService.ts`
-  - `src/main/services/subagentTools.ts`
-  - `src/main/services/subagentTypes.ts`
-  - `src/renderer/src/components/workbench/agent/SubagentWorkerGroup.tsx`
-  - `.memory/KNOWLEDGE.md`
-  - `.memory/INDEX.md`
-- lesson: 前台 Worker 的工具等待与子会话生命周期应独立；确认 steer 入队后由工具正常返回并转后台交付，避免中断父 run 或丢失工具结果。
-
-### 13:39 | Codex
-
-- done: 审查 macOS DMG 体积方案并按修正方案裁剪 node-pty 跨平台/源码文件及错架构 koffi/monio
-- context: 对比现有 1.3.9 Windows NSIS 与 macOS arm64/x64 DMG；解析实际 DMG 的 app.asar.unpacked 清单并验证 electron-builder 26.15.3 FileMatcher 与 afterPack 钩子
-- decision: 保留 UDBZ 与 pnpm-workspace 全架构安装；mac.files 用 {,/**} 排除 node-pty Windows 预编译、third_party/deps/src/scripts 与测试/sourcemap；afterPack 仅在 macOS 按 context.arch 删除另一架构 koffi/monio，不改打包格式或共享依赖配置
-- added:
-  - `scripts/after-pack.cjs`
-- modified:
-  - `electron-builder.yml`
-- lesson(promoted): electron-builder 非 Windows 打包会默认跳过 node_modules 内 .dll/.exe/.pdb，third_party/conpty 并不进入 Mac 包；真正收益来自 node-pty 的 win32 prebuild .node 及源码/测试目录（约0.5MiB bzip2）。错架构 koffi/monio 不能靠删 pnpm-workspace supportedArchitectures 否则本地跨架构 build:mac 会缺二进制，应仅在 afterPack 按 context.arch 删除 app.asar.unpacked 下另一架构目录（约0.8MiB）。DMG UDBZ(bzip2 9)与 NSIS LZMA2 的压缩算法差异仍是约10MiB差距主因。
-- unresolved: 当前为 Windows 主机，无法本地重建并实测 macOS DMG；需在 macOS/CI 重跑双架构构建并对比产物大小与启动/终端输入功能
-
-### 13:05 | Codex
-
-- done: 发布 MultiDeck 1.3.9：编写用户向 Change Log，提交并推送本地改动，创建 GitHub Release 并上传 Windows 安装包与 macOS 双架构 DMG，触发并验证 GitHub Actions
-- context: Windows NSIS 146556812 字节，SHA-256 C8EA6E832FEA4C39D9471B3926A51B01B3924A4263E41CF1AEEC39B580B11E96；macOS arm64 158116364 字节 SHA-256 6d3b0305798233dcefebbe060a2167b0acb9adc1052443c713e642cee28f0f78；x64 161111110 字节 SHA-256 7dc001785afe64f564cd6698fa5c8192d110edc289a3fb057e5d3e8bc85e50cd；Actions run 50443715932 两个 job 成功；Release 已发布为 Latest，tag v1.3.9 指向 569a1c36
-- decision: node-pty 编译残留排除单独提交；macOS DMG 命名与 workflow 对齐为 -x64；先用草稿收齐三平台资产并核对摘要后再发布；Windows 包由最终 HEAD 重打并与 latest.yml 核对
-- modified:
-  - `CHANGELOG.md`
-  - `README.md`
-  - `electron-builder.yml`
-  - `SESSION_LOG.md`
-- unresolved: 当前机器未找到与 build/update-public-key.pem 匹配的生产 Ed25519 私钥，未生成或上传 multideck-update.json 与 multideck-update.json.sig；发布下一版本前需用该私钥签署更新清单
-- unresolved: Windows EXE 未做 Authenticode 签名，macOS DMG 未做 Apple 签名与公证；SmartScreen 与 Gatekeeper 提示按现有发布配置保留
-
-### 12:20 | Codex
-
-- done: 将开发版 Agent 会话迁移到安装版：复制 89 个 JSONL 会话和 25 个文件变更目录，合并置顶、会话偏好与缺失面板偏好；安装版会话由 16 增至 105。
-- context: 迁移前安装版进程已退出；先做 73 个文件加 config.json 的逐文件哈希备用备份，再运行迁移脚本并校验开发版全部 89 个会话与 120 个辅助文件哈希一致、安装版原有文件无丢失或改动；未启动 GUI。
-- decision: 保留安装版已有全局 shell-audit.log 和重叠的面板偏好，不将它们替换为开发版数据；修正迁移脚本使用 PowerShell 7 的 -DateKind String，避免配置中的日期字符串被改写。
-- modified:
-  - `scratch/copy-agent-data-to-installed.ps1`
 

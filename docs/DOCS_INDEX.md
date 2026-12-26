@@ -56,7 +56,7 @@ docs/
 - [应用内更新设计](design/in-app-update.md) · [交互原型](prototypes/in-app-update.html) — GitHub 动态发布说明、Ed25519 清单验签、Windows 自动升级与 macOS DMG 下载
 - [Agent 会话重命名方案](design/agent-session-renaming-entry-design.md) · [交互原型](prototypes/agent-session-renaming.html) — 命名模型设置入口、单条重命名与批量标题处理
 - [应用内更新本地验收手册](design/in-app-update-acceptance.md) — 临时密钥和本地更新源、失败用例、双版本打包与平台实测
-- [代码大文件拆分方案（路线 1 / A+）](design/code-splitting-route-a-plus-plan.md) — `preload` 按域拆分、`AgentSessionService` 外围协作者剥离及两个巨型 Store 纯逻辑抽离与单测基线建设
+- [大文件拆分方案与维护边界](design/code-splitting-route-a-plus-plan.md) — 第 8 节列出工作台和 Agent 主进程服务、两侧 Store 的职责归属与回归范围
 - [GitHub 仓库更名实施方案](design/repo-rename-implementation.md) — 原位改名、重定向兼容边界、签名清单 `repository` 冻结策略、代码/文档改造清单与跨版本 OTA 验收
 
 ### agent/ — Agent 模式

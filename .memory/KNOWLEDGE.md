@@ -356,6 +356,8 @@ eplace 内手动 `append((match[0]))` 可阻断行内格式二次转换。TextMa
 
 ### 工作台文件与上传
 
+- 预览扩展的模拟路由先匹配 `preview-ext-index.json.sig`，再匹配同名前缀的索引。多页 TIFF 解码前按原始 t256/t257 检查像素预算，转换 RGBA 后释放 `ifd.data`，防止翻页累积解码缓存。
+
 - **预览扩展 3D 导航与 .blend 可行性调研**：业界 3D 查看器（Autodesk Viewer、Sketchfab、Blender、Rhino）惯例为“单击选中不跳画面、拖拽/滚轮围绕兴趣点旋转缩放、双击或 Frame Selected（`F`）平滑聚焦”。MultiDeck 3D 预览（1.0.0）按此实现：单击只高亮蓝色包围盒而不改 `camera.position`/`controls.target`（零跳动，避免直接改 `controls.target` 触发 `lookAt` 甩镜头）；选中后左键拖拽/滚轮通过 `src/shared/utils/previewExtCamera.ts` 的 Z-up 刚体转盘公式同时旋转/等比缩放 `position` 与 `target` 围绕选中对象中心（pivot 屏幕投影不变，无跳动；若 pivot 在相机后方则回退光标缩放）；未选中时启用阻尼 `OrbitControls`（`enableDamping=true`、`dampingFactor=0.08`、`zoomToCursor=true`），选中后的刚体转盘拖拽同样保留 `DAMPING_FACTOR=0.08` 平滑衰减（实测完全关闭阻尼在数百万面大模型上拖拽会产生明显卡顿感）；双击或 `F` 平滑聚焦（`easeOutCubic`），`preset-top` 始终保持 `camera.up=(0,0,1)` 并偏移极小 `-Y` 防破坏 `OrbitControls._quat`；`pickAtPointer` 使用 `pickLayers` 过滤隐藏图层 + 可见 AABB 初筛 + 400k 三角面预算表面射线求交（按包围盒命中与面数升序纳入）+ 最小包围体积消歧（实测 `场地.skp` 424 万面点击延迟从 409ms 降至 20–45ms）。`.blend` 不宜自写浏览器解析器（二进制 file-block + DNA 结构，且几何节点/修改器/材质节点需 Blender depsgraph 求值，无成熟 JS 库）；可靠路线是检测本机 Blender 并 `blender -b file.blend --python export_gltf.py` 导出 GLB 再复用 Three.js GLTFLoader（缓存类似 DWG），或先支持 .glb/.gltf 导出文件；本机当前未安装 Blender。
 
 - **预览扩展 PSD/PSB (`ag-psd`) 与 `.ai` 内置预览要点**：`ag-psd` 即使传 `useImageData: true`，内部 `createImageData` 默认仍会触发 `createCanvas`；Worker 与 Node 测试需显式传 `initializeCanvas(createCanvas, createImageData)`，且必须从 `'ag-psd'` 主入口导入，禁止从 `ag-psd/dist/initializeCanvas` 导入（会拉进 `node-canvas`）。`ag-psd` 的 `layer.opacity` 值域为 `0..1`，且 `imageResources.versionInfo.hasRealMergedData === false` 表示缺少真实合成图（保存时未勾选“最大兼容性”），须降级按图层近似合成并提示；`dev:instance` 做 CDP 验收时须过滤 `!url.includes('#')` 避免误连 `#toolbar`/`#quick` 窗口，切工作台的导航按钮文案为「文档工作台」。
@@ -523,6 +525,8 @@ s.watch 收不到子目录变更，需逐目录挂 watch 或接受 TTL 兜底延
 - **跨文件撤销用「线性版本链 + 游标」而非双栈（workbenchDocSnapshots）**：即时保存的编辑器切走再切回会重建实例、原生撤销栈归零，需要标签页级快照兜底。双栈实现有一个隐蔽缺陷：撤销回写本身也经过 `updateActiveContent`，若照常记录就会把回退动作当成新编辑、清空 redo 栈。正确模型是单条 `versions[]` + `cursor`：写回内容命中链上已有版本只移动游标（原生撤销/重做），只有真正的新内容才截断 `cursor` 之后的分支并追加。撤销/重做走 store 的 `revertSnapshot`，内部用 `runWithoutDocSnapshot` 抑制记录，再照常走防抖自动保存，因此撤销结果会落盘。生命周期必须与标签页严格对齐：关闭标签页、关闭/切换 vault 清空，应用重启即失效（纯内存、不落盘，不产生备份文件）；默认工作区不可关闭，清理必须放在该 early-return 之后，否则会误删仍存活的标签页快照。键为 `normalizeDocKey(workspacePath, relativePath)`，重命名要同步迁移。Ctrl+Z 接管只在原生栈为空且焦点在编辑器内时生效，原生栈可用时完全让给编辑器。drawio 侧不再维护私有历史栈，`revertHistory` 统一调用 store，再把新内容 `load` 回灌编辑 iframe。
 
 ### 工作台 UI 与图标
+
+- 固定 alpha 且不含 `<alpha-value>` 的表面变量直接使用对应背景类。额外的 Tailwind 透明度后缀会覆盖原有 alpha。
 
 - **深色壳层要区分 `surface-chrome` 与 `surface-elevated`**：浏览器/终端标签条和 Markdown/XLSX/HTML 文档工具栏属于退后的辅助槽位，应使用 `surface-chrome`；活动标签与分段控件滑块使用 `surface-elevated`。把工具栏误用为 `surface-elevated` 会让深色模式下的工具栏反亮于正文画布，并把分段控件选中态压成凹陷观感。
 
@@ -827,6 +831,8 @@ s.watch 收不到子目录变更，需逐目录挂 watch 或接受 TTL 兜底延
 
 ### Git 与开发工作流
 
+- 按主题分组时同时纳入新代码依赖的公共实现，核对中间提交能否独立编译。拆分 Store 时冻结当前工作树的入口，按顺序比较订阅记录、IPC、配置写入及实例销毁。TypeScript 的迭代器内部编号会随声明顺序变化，联合类型应核对成员集合。
+
 - **robocopy /E 会把符号链接当实目录拷贝（2026-12 实证）**：跨仓库拷贝含 symlink 的目录树时，robocopy 不解引用链接本身，而是把目标内容整份复制一遍，产生数百个重复文件且链接语义丢失。拷贝后必须比对源/目标文件数并检查 `Get-ChildItem -Force | Where LinkType`，重复目录清空后用 `New-Item -ItemType SymbolicLink -Target '..\demos'` 原地重建（Windows 上创建 symlink 无需管理员时可退回 Junction）。顺带：会话沙箱的 Windows 安全策略可能拦截 `Remove-Item -Recurse -Force`，清空目录可用 robocopy /MIR 镜像一个空目录再 `cmd /c rmdir`。
 
 - **merge 冲突中 append-only 日志类文件不要基于冲突标记文本做行级归并（2026-11 实证）**：SESSION_LOG.md 这类每日追加的日志在合并时冲突块嵌套多层，直接对冲突文本做字符串拼接极易引入换行错位（曾把整日条目吞并到前一天）。稳态姿势：`git show :2:<path>` / `:3:` 取两侧 stage 版本，按 `### HH:MM` 条目解析后去重、按时间戳倒序重排重写；验证条目数与各日分布后再提交。pnpm-lock.yaml 冲突解法：`git checkout --theirs` 取底 + `pnpm install --lockfile-only` 按合并后的 package.json 再生，随后全量 `pnpm install` 补齐 node_modules（只 lockfile-only 会让新依赖在 tsc 时报模块缺失）。
@@ -901,6 +907,8 @@ s.watch 收不到子目录变更，需逐目录挂 watch 或接受 TTL 兜底延
 - **搬迁深层次文件的 import 排查纪律（2026-12 ipc 拆分实证）**：动态 import() 的相对路径不会报在搬迁源上而是运行时才炸——必须全文扫 ../shared/ 这类浅层路径引用。
 
 ### 构建、打包与验证
+
+- NSIS 重打后核对 latest.yml 的 SHA-512、大小、时间与 blockmap，并单独检查安装包 Authenticode。Actions 大文件遇到 unexpected EOF 时可用支持断点续传的下载器重试。无步骤日志的取消先查 check-runs annotations，再决定是否仅重跑失败作业。
 
 - **macOS DMG 与 Windows NSIS 的体积差主要来自压缩算法；裁剪需以真实 DMG 清单为准（2026-12-19 实测）**：electron-builder 26.15.3 的 `compression: maximum` 在 NSIS 走 LZMA2，在 DMG 走 UDBZ（bzip2 level 9），因此约 10MiB 差额不能靠排除文件追平。非 Windows 打包的 node_modules 收集器本就会跳过 `.dll/.exe/.pdb`，`node-pty/third_party/conpty` 不会进 Mac 包；实际可安全排除的是 `node-pty/prebuilds/win32-*`、`third_party`、`deps`、`src`、`scripts`、`lib` 测试与 `.map`（负向规则用 `{,/**}` 才同时匹配目录与后代，实际 arm64 DMG 约省 0.5MiB bzip2）。`pnpm-workspace.yaml` 的全平台/双架构依赖是本地交叉打包所需，不能删除；错架构 `koffi-darwin-*`/`monio-napi-darwin-*` 应在 `afterPack` 按 `context.arch` 删除 `app.asar.unpacked` 下另一架构目录（约 0.8MiB bzip2）。每次改动仍以实际 DMG 的 `app.asar.unpacked` 清单与重打包后的体积为准。
 
@@ -1188,7 +1196,7 @@ ormalizeFiles 会把对象条目（{from,to}）后连续的字符串条目折叠
 - **WorkBuddy 计费接口（/billing/meter/*）与对话共用 OAuth token 和 endpoint**（企业 cloud-hosted 域名自动路由）：`get-user-resource-summary` 的 `CreditGroups` 按 `Kind=plan_base` 分桶，套餐基础与额外积分（bonus/addon/benefit）是**独立账户**——套餐耗尽额外继续服务，合并展示会在月初撑满卡片，必须拆行（套餐/额外/总）；周期重置不在 summary 要查 `get-user-resource-paid/free-packages` 明细（**必须显式传 PackageCodes 否则 10001**），付费账号取订阅包 CycleEndTime、免费账号订阅代码为空取 CapacityType 4 日切片包周期末（=下月回补时间）；时间串全是 UTC+8 无 zone 后缀（"2026-10-13 00:39:27"）必须显式 +08:00 解析。实证：国际版免费账号可能四类积分全零、无任何积分包，但 x0.00 定价模型（hy4flash-free）照常可用——空额度≠不可用，UI 需一行说明而非空卡片。企业账号 summary 无包走 `get-enterprise-user-usage` 兜底（个人账号调它固定 10001 属预期）。额度链路只读 auth.json 绝不触发 refresh（refresh token 单次使用）。另：electron-vite dev 杀掉 electron 后 vite/pnpm 会变孤儿且不自动重拉，重启要 electron/electron-vite/pnpm 三层清干净再 `pnpm run dev`；手动起 electron 必须经 electron-vite（否则缺 ELECTRON_RENDERER_URL 走 file:// 生产模式）。
 
 - **pin/挂载类资源生命周期必须做全出入口闭环审计**：渲染层 pin 语义（pinSessions）经 agentPinSession IPC 驱动主进程 pinnedSessions 集合，pinned 会话完全豁免 MAX_IDLE 空闲淘汰——凡把 currentSessionId 置空或切换的路径（newSession/delete/dispose/resume/create/fork/跨实例删除广播）都必须经过统一的 reconcilePinnedSessions 通道，漏任何一条就是 pinned 资源永久豁免淘汰的无界泄漏（每次泄漏一个完整 pi-agent 会话实体）。典型漏网路径：newSession 因「惰性创建会话+早退优化」的设计而被遗漏——它只清空 UI 状态不调 reconcile，用户点新建会话/切工作区后未立刻发消息，旧会话即永久钉住（2026-11-30 实证修复）。审计方法：grep 所有 currentSessionId 置空/赋值点逐一对照。
-- **browser-use 权限模型的粒度是三维度：域名×动作类型×动作语义（consequential 词表实证）**：域名维度解决审批疲劳（allow 记会话/always 记永久，敏感域名与普通域名同规则记忆）；动作语义维度解决真实风险——支付/发布/删除/授权/交易类决定性动作命中词表即逐次确认（ask），**豁免域名记忆与 bypass 模式**（bypass 只豁免常规操作，不可逆动作永远要用户点头）。两者互补不可替代：只对敏感域名强制逐次确认会把知乎/微博等日常站点变成骚扰源（审批疲劳让所有确认失效），而对发布/支付按钮的语义级确认才是用户真正需要看的审批。设计依据：OpenAI Operator 用第二模型做动作意图审查，静态词表是确定性等价物。词表不入 llmText 不计 token——序列化器另挂 meta.text（元素可见文本截断 40 字符，button 用 innerText、input 用 value/placeholder），检测面为 text+ariaLabel 拼接。配套交互：consequential 命中时审批卡不显示「总是允许」（逐次确认语义），且 browser_click 的 promptGuidelines 要求 Agent 点击不可逆动作前在可见回复中预告（词表兜底漏网之鱼）。
+- **browser-use 权限模型的粒度是三维度：域名×动作类型×动作语义（consequential 词表实证）**：域名维度解决审批疲劳（allow 记会话/always 记永久，敏感域名与普通域名同规则记忆）；动作语义维度解决真实风险——支付/发布/删除/授权/交易类决定性动作命中词表即逐次确认（ask），**豁免域名记忆与 bypass 模式**（bypass 只豁免常规操作，不可逆动作永远要用户点头）。两者互补不可替代：只对敏感域名强制逐次确认会把知乎/微博等日常站点变成骚扰源（审批疲劳让所有确认失效），而对发布/支付按钮的语义级确认才是用户真正需要看的审批。设计依据：OpenAI Operator 用第二模型做动作意图审查，静态词表是确定性等价物。词表不入 llmText 不计 token——序列化器另挂 meta.text（元素可见文本截断 40 字符，button 用 innerText、input 用 value/placeholder），判定时结合元素标签、链接、元信息与描述性短语，避免把“2小时前发布”等时间戳当成发布按钮。配套交互：consequential 命中时审批卡不显示「总是允许」（逐次确认语义），且 browser_click 的 promptGuidelines 要求 Agent 点击不可逆动作前在可见回复中预告（词表兜底漏网之鱼）。
 
 - **中英混合词表匹配的精度差异（consequential 词表实证）**：中文按子串匹配即可（CJK 无词边界，「立即支付」命中「支付」）；英文短词必须 word boundary——`pay` 裸子串会误命中 `payment`/`PayPal`/`repay`（实测反例），`buy/sell/send` 裸词误报面更大，必须要求复合形态（buy now / place order / send message）。弱后果社交动作（关注/点赞/收藏/Like/Subscribe）**不入词表**——可撤销且危害低，拦了审批疲劳就回来。登录/搜索/翻页（登录/sign in/搜索/下一页）同样不拦。
 
@@ -1261,6 +1269,8 @@ ormalizeFiles 会把对象条目（{from,to}）后连续的字符串条目折叠
 
 ### 本地 Agent 新能力集成的隐形契约
 
+- 切换浏览器标签前先挂载 wcId 等待者，已可见且激活时直接复用登记。当前 9 个 browser 工具超过默认搜索上限 8，目录提示使用 limit 10。主进程协作者测试优先用最小结构接口，避免启动 Electron 或 Pi。审批解释的围栏剥离需分别覆盖 text、markdown 与 json 输入。
+
 为 Agent 会话接入任何新能力（新自定义工具、新会话类型、子会话/派生会话）前必须核对本节四条契约（2026-12-01 子 Agent 方案评审实证，pi-coding-agent v1.6 + permissionPolicy 现状）：
 
 - **"已注册"不等于"模型可见"，两者是两层**：内核注册了工具实现（可被扩展或其他工具经 `ctx.executeTool` 调用）≠ 该工具进入模型的 tools schema 与系统提示词。模型只收到 active 集合里的工具声明（agent-session.js `getActiveToolNames` / `_getCallableTools`），pi 默认激活只有 `read/bash/edit/write`（settings-manager.js `DEFAULT_TOOL_NAMES`），其余内置工具（`find`/`grep`/`ls`/`powershell`）必须经 `tools` 修饰符或 `defaultTools` 显式激活。**宿主自建的会话与 Worker 子会话若用了不同的激活口径，模型就会在两套工具语义间摇摆并编造不存在的工具名**（2026-12-16 实证：主会话缺 find/grep/ls 而 Worker 的 BASE_READONLY_TOOLS 含三者，结果模型调用了内核根本没有的 `glob`）。排查"Tool X not found"先核对 active 集合，而不是先怀疑挂载失败。
@@ -1299,6 +1309,8 @@ ormalizeFiles 会把对象条目（{from,to}）后连续的字符串条目折叠
 - **MCP 停用要在现有会话立即生效且不破坏前缀缓存（2026-12-24 插件停用实证）**：pi 的 MCP 扩展只在 session_start 读取 mcp.json，插件/自定义 MCP 的 setServerEnabled 只改文件，已打开会话仍持有旧工具定义与连接。不要用 session.reload() 或即改工具声明来做停用，那会重载扩展并改变请求前缀、破坏 prompt cache；在扩展里注册隐藏的 tool_call 守卫，解析 `mcp__<server>__<tool>` 后读取实时配置，服务器已停用或已移除时返回 `{block:true, reason}` 即可在工具执行前撤销，不消耗远端额度且前缀不变。新会话再自然按最新 mcp.json 加载，启用时旧会话因守卫放行立即恢复。
 
 ### 插件受管 CLI 与 Computer Use 按需运行时
+
+- 检测到驱动命令后，在 beforeToolCall 阶段等待宿主的私有 daemon 就绪。CUA 0.85 自定义光标使用受信任的 `<theme-id>.cua-theme`，可用 CUA_DRIVER_CURSOR_THEME_DIR 隔离主题库。start_session 的 cursor_theme 传入包含 theme_id 和 reduced_motion 的对象。每个显示器的提示层保持透明、置顶、不可聚焦、跳过任务栏并忽略鼠标事件。
 
 - **插件受管 CLI 目录包（computer-use）的安装、激活与卸载顺序**：Computer Use 是内置 CLI 插件，清单在 `pluginRegistry.ts` 钉死上游 `trycua/cua` 版本、URL 与 SHA-256，运行期由 `PluginCliRuntime` 流式下载并解包到 `agentDir/plugins/computer-use/<version>/`，不再随安装包分发。目录包与单文件二进制包（飞书）的关键差异：①归档根目录剥离要看条目首段集合——JSZip/bsdtar 可能带一个只含根名的目录条目（自身不含 `/`），单看 `every(path.includes('/'))` 会误判为无统一根目录而导致文件全部落进根目录子层，正确做法是只在存在 `root/` 前缀条目时剥离，并丢弃等于 `root` 的目录项；②Windows 卸载/重装前必须先 `CuaDriverHost.stop()` 停私有 daemon，否则 `cua-driver.exe` 被占用导致目录删除/重命名失败，`stop()` 需可重入且允许同会话内再次 `start()`，退出期才用一次性 `dispose()`；③受管目录包不复用系统 PATH 同名命令，安装/启用时由插件生命周期热前置 PATH 并设置活动目录，停用/卸载时先停 daemon 再移出 PATH、删目录与 Skill 副本；④启动时由 `PluginService.init()` 对账已安装且启用的插件状态，而不是在 `agentRuntimeEnv` 启动阶段静态绑定二进制路径。
 
