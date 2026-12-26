@@ -7,14 +7,7 @@ import {
 import {
   type WorkbenchFileNode,
   type WorkbenchFileInfo,
-  type WorkbenchSearchResult,
   type WorkbenchFileCategory,
-  type WorkspaceTagInfo,
-  type WorkspaceLinkEntry,
-  type WorkspaceUnreferencedImagesSummary,
-  type GitStatus,
-  type GitActionResult,
-  type GitBaselineStatus,
   type WorkbenchCreateFileKind,
   getFileCategory,
   MARKDOWN_EXTENSIONS,
@@ -27,15 +20,8 @@ import {
 import type { ReaderBackgroundTheme } from '../../../shared/utils/readerTheme'
 import { useAppStore } from './appStore'
 import {
-  buildKbPanelsSnapshot,
-  demotePrimaryToCache,
-  findOrphanPanelIds,
-  insertIntoSecondary,
   kbSecondaryExpanded,
   kbSidebarHasPanels,
-  positionAsPrimary,
-  promoteLatestCacheEntry,
-  touchInstance,
   type KbBrowserTabSnapshot,
   type KbPanelInstance,
   type KbPanelKind,
@@ -59,11 +45,8 @@ import {
   isVirtualTabPath,
   isWebTabPath,
   normalizeMarkdownFrontmatter,
-  normalizeWorkspaceTabKey,
   orderPinnedTabs,
   relinkKey,
-  sanitizePersistedTabs,
-  sanitizeShowHiddenFilesMap,
   webTabIdOf,
   webTabPathOf,
   type EditorMode,
@@ -117,7 +100,6 @@ import type { GeminiCanvasExtractedData } from '../../../shared/types/geminiCanv
 import {
   acquireWorkspaceRepo,
   releaseWorkspaceRepo,
-  getWorkspaceRepo,
   normalizeWorkspaceRootKey,
   type WorkspaceRepo
 } from './workbenchRepoPool'
@@ -126,7 +108,6 @@ import {
   acquireDocLease,
   getDocLease,
   releaseDocLease,
-  releaseAllDocLeasesForPane,
   transferDocLease,
   publishDocContent,
   subscribeDocLease
@@ -152,10 +133,6 @@ import {
   activateWorkspaceOwnerAdapter,
   releaseWorkspaceOwnerAdapter
 } from '../components/free-workbench/workspaceOwnerAdapter'
-import { nextFreeId } from '../../../shared/utils/freeLayout'
-import { markBrowserNavigation } from '../services/browserHistoryBridge'
-import type { BrowserHistoryNavigationSource } from '../../../shared/types/browserHistory'
-import { runPanelDisposer } from '../components/workbench/kbPanelDisposers'
 import {
   WORKBENCH_MIN_EDITOR_WIDTH,
   WORKBENCH_BASE_MIN_LEFT_WIDTH,
@@ -174,63 +151,33 @@ import {
   type NarrowReconcileTrigger
 } from '../utils/workbenchLayoutWidth'
 
-export type SaveStatus = 'saved' | 'saving' | 'error' | 'conflict'
-export interface SaveActiveFileResult {
-  saved: boolean
-  reason?: 'oversized' | 'conflict' | 'error' | 'binary' | 'no-active' | 'read-only'
-}
-export interface DocumentAnnotationFlushResult {
-  saved: boolean
-  error?: string
-}
-export type HtmlEditLeaveDecision = 'saved' | 'discarded' | 'cancelled'
-export type WorkbenchContentWidth = 'narrow' | 'medium' | 'wide'
-export type WorkbenchAiAction = 'ask' | 'explain' | 'polish' | 'summarize'
-/** @deprecated 槽位化 redesign 后仅作迁移读取的旧类型，勿在新代码使用。 */
-export type WorkbenchRightPane = 'ai' | 'mindmap' | null
+import {
+  listWorkbenchPaneStores, getWorkbenchPaneStore, disposeFilePaneStore, flushAllWorkbenchPaneBuffers,
+  getOrCreateFilePaneStore as getOrCreateRegisteredFilePaneStore, registerPaneStore, bindWorkbenchHubListeners
+} from './workbench/workbenchPaneRegistry'
+export { listWorkbenchPaneStores, getWorkbenchPaneStore, disposeFilePaneStore, flushAllWorkbenchPaneBuffers }
 
-// ── 面板实例模型辅助（纯类型与布局算法已抽离至 ./workbench/kbPanelLayout） ──
-
-/** 会话内 panelId 防撞计数（时间戳+计数双因子，重启后时间戳天然错位） */
-let kbPanelSeqCounter = 0
-
-function touchPanelRecord(
-  get: () => WorkbenchStore,
-  set: (partial: Partial<WorkbenchStoreState> | ((state: WorkbenchStore) => Partial<WorkbenchStoreState>)) => void,
-  panelId: string
-): void {
-  set((s) => {
-    const panel = s.kbPanels[panelId]
-    if (!panel) return {}
-    return { kbPanels: { ...s.kbPanels, [panelId]: { ...panel, lastActiveAt: Date.now() } } }
-  })
-}
-
-/**
- * 孤儿防护全量校验：每个实例必在 primary.current/cache/secondary.order 三者之一中可达。
- * 交换/收编/切换任何路径都不得产生无引用实例；发现即降级副栏尾部修复并告警。
- */
-function repairOrphanPanels(
-  get: () => WorkbenchStore,
-  set: (partial: Partial<WorkbenchStoreState> | ((state: WorkbenchStore) => Partial<WorkbenchStoreState>)) => void
-): void {
-  const s = get()
-  const orphans = findOrphanPanelIds(s.kbPrimary, s.kbSecondary, s.kbPanels)
-  if (orphans.length === 0) return
-  console.warn('[kb-panels] 检测到游离实例，降级收进副栏尾部：', orphans)
-  set((state) => ({
-    kbSecondary: {
-      ...state.kbSecondary,
-      order: [...state.kbSecondary.order, ...orphans],
-      activeId: state.kbSecondary.activeId ?? orphans[0]
-    }
-  }))
-}
-
-/** disposePanel 的清理器执行包装（注册表在 kbPanelDisposers，组件挂载时注册） */
-function runKbPanelDisposer(panelId: string): void {
-  runPanelDisposer(panelId)
-}
+import {
+  WORKSPACE_TABS_STORE_KEY, SHOW_HIDDEN_FILES_STORE_KEY, getSavedShowHiddenFiles, restoreWorkspacePreferences,
+  getWorkspaceTabsSnapshot, createPanePersistence
+} from './workbench/workbenchPersistence'
+import { restoreKbPanelPreferences } from './workbench/kbPanelPersistence'
+import { createKbPanelActions } from './workbench/kbPanelActions'
+import { createTabActions } from './workbench/workbenchTabActions'
+import { createTreeActions } from './workbench/workbenchTreeActions'
+import { syncTabsOnOpen, dedupeTabsByPath, pickFallbackTabPath } from './workbench/workbenchTabHelpers'
+import {
+  collectTreePaths, collectFileIndex, mergeExpandedLazyNodes, findNode, findRenamedNode,
+  remapPathPrefix, isUnderAnyPath,
+  isDeletedPath, pickAdjacentFileInDirectory, removeTreePaths
+} from './workbench/workbenchTreeHelpers'
+import type {
+  WorkbenchStore, WorkbenchStoreState, WorkbenchPaneKind, WorkbenchContentWidth, WorkbenchRightPane
+} from './workbench/workbenchTypes'
+export type {
+  WorkbenchStore, WorkbenchPaneKind, SaveStatus, SaveActiveFileResult, DocumentAnnotationFlushResult,
+  HtmlEditLeaveDecision, WorkbenchContentWidth, WorkbenchAiAction, WorkbenchRightPane
+} from './workbench/workbenchTypes'
 
 export {
   WORKBENCH_MIN_EDITOR_WIDTH,
@@ -279,473 +226,11 @@ function clampRightPaneWidth(
   return Math.max(minAllowed, Math.min(maxAllowed, Math.round(width)))
 }
 
-interface WorkbenchStoreState {
-  /** 所属 pane 的稳定 ID：legacy-workbench（旧三栏工作台）或自由工作台面板 ID */
-  paneId: string
-  // 工作区状态
-  workspacePath: string | null
-  workspaceName: string
-  /** 主进程 activateWorkspace 返回的版本号；用于 closeWorkspace 防止关错工作区。 */
-  workspaceGeneration: number
-  recentWorkspaces: string[]
-  defaultWorkspacePath: string | null
-  fileTree: WorkbenchFileNode[]
-  expandedFolderIds: Set<string>
-  isLoadingTree: boolean
-  /** 按工作区记忆的“显示隐藏项（工程依赖、缓存、配置等）”开关状态 */
-  showHiddenFiles: boolean
-  /** 正在单层懒加载子项的目录相对路径集合 */
-  loadingDirectoryPaths: Set<string>
-  /** 「在文件树中显示」的一次性消费请求：文件树挂载后消费并清空（侧栏收起时树未挂载，
-      事件式派发会丢失，故用 store 态承载）；requestedAt 供陈旧请求防御 */
-  pendingTreeReveal: { path: string; requestedAt: number } | null
-  isInitialized: boolean
-
-  // 当前激活文档与预览元信息
-  activeFilePath: string | null
-  /** openFile 读盘在途的目标路径（竞态守卫用）：编辑器在「无激活文档」期间据此渲染骨架屏 */
-  openingFilePath: string | null
-  /** 当前激活标签标识（文件标签等于 activeFilePath；新标签页为 __new_tab__:N，此时 activeFilePath 为 null） */
-  activeTabPath: string | null
-  /** 快速打开文件弹窗状态（Ctrl+O 或空白页“打开文件”触发） */
-  isQuickOpenOpen: boolean
-  /** 快速打开弹层的锚点矩形（鼠标点击触发时由按钮提供；键盘触发为 null，按面板顶部居中定位） */
-  quickOpenAnchorRect: { left: number; top: number; bottom: number; width: number } | null
-  /** 已打开的标签页集合（固定标签始终排在普通标签之前） */
-  openTabs: WorkbenchTabItem[]
-  /** 最近访问标签顺序（最新在前，用于 Ctrl+Tab 与关闭标签后智能回退） */
-  mruTabOrder: string[]
-  /** 最近关闭的标签路径栈（支持 Ctrl+Shift+T 恢复） */
-  closedTabHistory: string[]
-  activeFileContent: string
-  activeFileCategory: WorkbenchFileCategory | null
-  activeFileDataUrl: string | null
-  activeFileUrl: string | null
-  activeFileMime: string | null
-  activeFileSize: number | null
-  activeFileOversized: boolean
-  /** 当前文档的 document 标注数；删除确认会据此说明旁路影响。 */
-  activeAnnotationCount: number
-  isDirty: boolean
-  saveStatus: SaveStatus
-  lastSavedAt: number | null
-  /** 同 absPath 多面板共编：另一 pane 持有写租约时本 pane 的活动文件只读跟随 */
-  activeFileReadOnly: boolean
-  /** 当前活动文件写租约持有者 paneId；自持或无租约时为 null */
-  activeFileLeaseOwner: string | null
-  // 外部冲突：保存时检测到磁盘 mtime 比内存新，拉回来的磁盘版本内容
-  conflictDiskContent: string | null
-  // 可视化编辑期间注册的序列化回调：保存前拉取 iframe 内的最新 DOM
-  htmlEditFlusher: (() => Promise<string>) | null
-  /** .docx 编辑会话的保存接管：字节保存走 officeedit IPC，与文本写盘链完全分叉（impl-plan 7.2） */
-  officeEditSaveHandler: (() => Promise<SaveActiveFileResult>) | null
-  /** mindmap 类别级保存接管：画布挂载时注册、卸载注销；命中时 saveActiveFile 委托导图管线。 */
-  mindmapSaveHandler: (() => Promise<SaveActiveFileResult>) | null
-  // 切文件/切工作区前由可视化编辑组件接管确认，避免静默自动保存或直接丢改动
-  htmlEditLeaveGuard: (() => Promise<HtmlEditLeaveDecision>) | null
-  /** 当前是否处于 HTML 可视化编辑态；用于隐藏会遮挡浮层工具的通用状态胶囊。 */
-  htmlVisualEditing: boolean
-  /** 代码预览面板是否处于可编辑态（源码编辑/代码编辑）；只读查看态为 false。 */
-  codePreviewEditable: boolean
-  /** 富文本 Markdown 防抖同步注册的冲刷回调：切模式/保存/切文件前同步落入 activeFileContent */
-  markdownSyncFlusher: (() => void) | null
-  /** 源码模式防抖同步注册的冲刷回调：切模式/保存/切文件/Git 操作前同步落入 activeFileContent */
-  sourceSyncFlusher: (() => void) | null
-
-  // 搜索相关
-  searchQuery: string
-  isSearching: boolean
-  searchResults: WorkbenchSearchResult[]
-
-  // 工作区标签集合（用于标签自动补全与防泛滥）
-  workspaceTags: WorkspaceTagInfo[]
-
-  // 工作区双链快照：每个 Markdown 文件抽取出的 [[target]] 原始串，
-  // 供文档元数据区解析出链/反链；解析依赖文件树，渲染层按统一语义完成。
-  workspaceLinks: WorkspaceLinkEntry[]
-
-  // 文件树排序偏好
-  fileSort: WorkbenchSortPreference
-
-  // 布局尺寸与折叠
-  leftPaneWidth: number
-  /** 左侧栏动态最小宽度（随顶部模式标签与操作按钮所需宽度动态抬高，下限 WORKBENCH_BASE_MIN_LEFT_WIDTH） */
-  leftPaneMinWidth: number
-  rightPaneWidth: number
-  isLeftCollapsed: boolean
-  /** 当前视口宽度（仅内存态：用于工作台计算渲染期 effective 宽度与窄窗自适应，不持久化） */
-  viewportWidth: number
-  /** 方案 A：是否由窄窗自适应自动收起左栏（用户手动收起时为 false；不写盘） */
-  leftAutoCollapsed: boolean
-  /** 方案 A：窄窗下用户手动展开左栏导致的副栏临时自动折叠（不写盘，防止覆盖用户持久化偏好） */
-  secondaryAutoCollapsed: boolean
-  /** 侧边栏容器开合（redesign：右侧只有"侧边栏"一个概念，思维导图独立开关已移除） */
-  sidebarOpen: boolean
-  /** 面板实例表：身份与位置解耦的一等对象（主/副双栏 redesign） */
-  kbPanels: Record<string, KbPanelInstance>
-  /** 主侧边栏：当前面板 + 按类型保活缓存 */
-  kbPrimary: KbPrimaryState
-  /** 主栏内容区宽度（副栏展开时经内部分割条拖拽调节，持久化于 workbench_kbPanels.primaryWidth） */
-  kbPrimaryWidth: number
-  /** 副侧边栏：多面板容器（order=dock 顺序；open=展开态） */
-  kbSecondary: KbSecondaryState
-  /** 浏览器面板标签快照（panelId 键控；持久化恢复用，运行期权威在浏览器组件内） */
-  panelBrowser: Record<string, { tabs: KbBrowserTabSnapshot[]; activeTabId: string }>
-  /** 编辑区网页标签快照，键为 tabId；仅 legacy pane 使用 */
-  editorWebTabs: Record<string, KbBrowserTabSnapshot>
-  /** 最近激活的网页标签；编辑区显示文件时仍保留，用于保持该网页挂载 */
-  editorWebActiveId: string | null
-  /** 已关闭编辑区网页标签的恢复快照（运行态，路径键控，容量与 closedTabHistory 同步） */
-  closedWebTabSnapshots: Record<string, KbBrowserTabSnapshot>
-  /** 加载中的编辑区网页标签集（运行态瞬时不持久化，tabId 键控；WorkbenchTabBar 转圈指示，P0-6） */
-  editorWebLoading: Record<string, boolean>
-  /** 发声中的编辑区网页标签集（运行态瞬时不持久化，tabId 键控；WorkbenchTabBar 喇叭指示，P0-7） */
-  editorWebAudible: Record<string, boolean>
-  /** legacy pane 为 true；自由组合文件面板为 false，界面据此隐藏网页入口 */
-  supportsWebTabs: boolean
-  /** 终端面板标签快照（panelId 键控；PTY 会话本身随应用重启终结，只恢复位置/类型语义） */
-  panelTerminal: Record<string, KbTerminalSlotSnapshot>
-  /** 路由命中已有实例时的聚焦闪烁标记（临时态不持久化，UI 消费后淡出） */
-  focusFlash: { panelId: string; at: number } | null
-  /** 是否在文档右侧展示原位旁注便签 */
-  showMarginNotes: boolean
-  /** 图片预览画布背景，全局持久化，切换图片后保持一致 */
-  imageBackgroundTheme: ImageBackgroundTheme
-  /** Markdown 编辑/预览、PDF 预览、Word 预览各自独立持久化的背景主题 */
-  markdownBackgroundTheme: ReaderBackgroundTheme
-  pdfBackgroundTheme: ReaderBackgroundTheme
-  docxBackgroundTheme: ReaderBackgroundTheme
-  /** PPT 高保真预览的画布衬底主题（只有浅色/暗色两档有效），独立持久化 */
-  pptxBackgroundTheme: ReaderBackgroundTheme
-  /** 待生成的选区范围；由编辑器划词菜单写入，导图面板消费后清空。 */
-  pendingMindmapSelection: { text: string; headingPath: string[] } | null
-  /** 待打开的来源会话；笔记属性里的会话图标写入，AI 侧边栏消费后清空。 */
-  pendingConversationOpen: { platformId: string; url: string; token: number; target?: string } | null
-  editorMode: EditorMode
-  /** 笔记属性面板折叠态；出链/反链元数据属于笔记属性，跟随同一折叠 */
-  frontmatterPanelCollapsed: boolean
-  /** WYSIWYG 预览模式正文栏宽：narrow≈640px / medium≈720px / wide≈880px */
-  contentWidth: WorkbenchContentWidth
-  /** 由 WorkbenchAnnotationPlugin 注册；切文件、关闭和退出前等待最后一次对账。 */
-  documentAnnotationFlusher: (() => Promise<DocumentAnnotationFlushResult>) | null
-
-  // 错误提示
-  error: string | null
-  /** 非错误类轻提示（如跨工作区移动成功），自动消失，不影响错误条 */
-  notice: { message: string } | null
-
-  /** 对账判定为「外部删除」的待确认导图记录；确认后带 force+targets 执行。 */
-  pendingMindmapDeletions: Array<{ conversationId: string; relativePath: string }> | null
-
-  // 工作区文件拖拽态
-  draggingNodes: WorkbenchFileNode[] | null
-
-  // 版本管理
-  gitStatus: GitStatus | null
-  isGitLoading: boolean
-  isGitBusy: boolean
-  gitNotice: { tone: 'success' | 'info' | 'warning' | 'error'; message: string } | null
-
-  // 编辑器行内/块级标记的 Git 基准（仅当前活动文件单份缓存）
-  gitBaselinePath: string | null
-  gitBaselineStatus: 'idle' | 'loading' | GitBaselineStatus
-  gitBaselineSha: string | null
-  gitBaselineContent: string | null
-}
-
-interface WorkbenchStoreActions {
-  initWorkbench: () => Promise<void>
-  /** 自由工作台文件面板初始化：只装载全局偏好，不做工作区恢复与持久化恢复 */
-  initPaneWorkbench: (options?: { workspacePath?: string | null }) => Promise<void>
-  /** 释放当前 vault（仅自由工作台文件面板）：落盘后复位到未打开状态并释放仓库引用 */
-  closePaneWorkspace: () => Promise<boolean>
-  /** 从持有者 pane 手中接管当前活动文件的写租约（先尝试冲刷并保存其未落盘内容） */
-  takeoverActiveFileLease: () => Promise<'taken' | 'failed' | 'conflict' | 'idle'>
-  selectWorkspaceFolder: () => Promise<void>
-  /** 切换工作区；返回切换结果供调用方区分「取消」与「失败」。 */
-  setWorkspaceFolder: (dirPath: string, dirName?: string) => Promise<'switched' | 'cancelled' | 'failed'>
-  closeWorkspace: () => Promise<void>
-  removeRecentWorkspace: (dirPath: string) => void
-  loadFileTree: (options?: { skipGitStatus?: boolean }) => Promise<void>
-  toggleShowHiddenFiles: () => Promise<void>
-  loadDirectoryChildren: (relativePath: string) => Promise<void>
-  toggleFolder: (folderId: string) => void
-  expandAllFolders: () => void
-  collapseAllFolders: () => void
-  /** 展开某文件路径的全部祖先目录，供 openFile 后侧边栏定位复用。 */
-  expandAncestorsOf: (relativePath: string) => void
-  openFile: (
-    relativePath: string,
-    options?: {
-      keepActiveOnMissing?: boolean
-      preview?: boolean
-      forcePermanent?: boolean
-      insertTarget?: WorkbenchTabInsertTarget
-    }
-  ) => Promise<boolean>
-  createNewTab: () => Promise<void>
-  activateTab: (tabPath: string) => Promise<boolean>
-  createUntitledNote: () => Promise<string | null>
-  setQuickOpenOpen: (open: boolean, anchorRect?: { left: number; top: number; bottom: number; width: number } | null) => void
-  promoteTab: (relativePath: string) => void
-  togglePinTab: (relativePath: string) => void
-  reorderTabs: (fromPath: string, toPath: string) => void
-  closeTab: (
-    relativePath: string,
-    options?: { force?: boolean }
-  ) => Promise<'closed' | 'cancelled' | 'needs-confirm'>
-  closeOtherTabs: (keepPath: string) => Promise<void>
-  closeRightTabs: (fromPath: string) => Promise<void>
-  closeSavedTabs: () => Promise<void>
-  closeAllTabs: () => Promise<void>
-  reopenLastClosedTab: () => Promise<boolean>
-  saveActiveFile: () => Promise<SaveActiveFileResult>
-  setDocumentAnnotationFlusher: (
-    flusher: (() => Promise<DocumentAnnotationFlushResult>) | null
-  ) => void
-  flushDocumentAnnotations: () => Promise<DocumentAnnotationFlushResult>
-  setMarkdownSyncFlusher: (flusher: (() => void) | null) => void
-  flushMarkdownSync: () => void
-  markMarkdownPendingSync: () => void
-  setSourceSyncFlusher: (flusher: (() => void) | null) => void
-  flushSourceSync: () => void
-  markSourcePendingSync: () => void
-  flushActiveEditorSync: () => void
-  resolveExternalConflict: (choice: 'keep-mine' | 'take-disk') => Promise<boolean>
-  updateActiveContent: (content: string) => void
-  /** 标签页级快照撤销/重做：切换文件后仍可找回；关闭标签页即失效 */
-  canSnapshotUndo: () => boolean
-  canSnapshotRedo: () => boolean
-  revertSnapshot: (direction: 'undo' | 'redo') => boolean
-  setHtmlEditFlusher: (flusher: (() => Promise<string>) | null) => void
-  setOfficeEditSaveHandler: (handler: (() => Promise<SaveActiveFileResult>) | null) => void
-  setMindmapSaveHandler: (handler: (() => Promise<SaveActiveFileResult>) | null) => void
-  setHtmlEditLeaveGuard: (guard: (() => Promise<HtmlEditLeaveDecision>) | null) => void
-  setHtmlVisualEditing: (editing: boolean) => void
-  setCodePreviewEditable: (editable: boolean) => void
-  markActiveFileDirty: () => void
-  /** 可视化编辑撤销回到干净基线时回调，仅在该路径调用。 */
-  unmarkActiveFileDirty: () => void
-  discardActiveFileChanges: (content?: string) => void
-  createFile: (parentRelativeDir: string, fileName: string, fileKind?: WorkbenchCreateFileKind) => Promise<string | null>
-  createFolder: (parentRelativeDir: string, folderName: string) => Promise<boolean>
-  renameNode: (oldRelativePath: string, newRelativePath: string) => Promise<boolean>
-  moveNode: (sourceRelativePath: string, targetDirRelative: string) => Promise<boolean>
-  moveNodes: (sourceRelativePaths: string[], targetDirRelative: string) => Promise<boolean>
-  deleteNode: (relativePath: string) => Promise<boolean>
-  insertReplyIntoActiveMarkdown: (
-    replyMd: string,
-    meta?: { conversationUrl?: string; platformId?: string }
-  ) => Promise<{ success: boolean; error?: string }>
-  saveReplyAsNewMarkdown: (
-    replyMd: string,
-    meta: { platformId: string; title?: string; conversationUrl?: string }
-  ) => Promise<{ success: boolean; error?: string; filePath?: string }>
-  saveGeminiCanvasAsNewMarkdown: (
-    extracted: GeminiCanvasExtractedData,
-    meta: { platformId: string; title?: string; conversationUrl?: string }
-  ) => Promise<{ success: boolean; error?: string; filePath?: string }>
-  revealFile: (relativePath: string) => Promise<void>
-  revealInFileTree: (relativePath: string) => void
-  openInSystem: (relativePath: string) => Promise<void>
-  findUnreferencedImages: (documentRelativePath: string) => Promise<{ unreferenced: string[]; total: number } | null>
-  findWorkspaceUnreferencedImages: () => Promise<WorkspaceUnreferencedImagesSummary | null>
-  deleteNodes: (relativePaths: string[]) => Promise<boolean>
-  importExternalItems: (targetDirRelative: string, sourceAbsolutePaths: string[]) => Promise<{ imported: string[]; failed: { path: string; error: string }[] } | null>
-  moveExternalItems: (targetDirRelative: string, sourceAbsolutePaths: string[], expectedClipboardPaths?: string[]) => Promise<{ moved: string[]; failed: { path: string; error: string }[] } | null>
-  moveToWorkspace: (
-    targetWorkspaceRoot: string,
-    relativePaths: string[]
-  ) => Promise<{ moved: Array<{ source: string; target: string }>; failed: Array<{ path: string; error: string }> } | null>
-  handleExternalFsChanged: (workspaceRoot: string) => Promise<void>
-  searchFiles: (query: string) => void
-  clearSearch: () => void
-  loadWorkspaceTags: () => Promise<void>
-  loadWorkspaceLinks: () => Promise<void>
-  setFileSort: (pref: WorkbenchSortPreference) => void
-  setLeftPaneWidth: (width: number, persist?: boolean) => number
-  setLeftPaneMinWidth: (minWidth: number) => void
-  setRightPaneWidth: (width: number, persist?: boolean) => number
-  syncViewportWidth: (width: number) => void
-  toggleLeftCollapse: () => void
-  toggleMarginNotes: () => void
-  setPendingMindmapSelection: (selection: { text: string; headingPath: string[] } | null) => void
-  openConversationInAiSidebar: (platformId: string, url: string) => void
-  /** 侧边栏总开关（唯一入口；思维导图等类型不再有自己的顶栏开关） */
-  toggleSidebar: (open?: boolean) => void
-  // ── 面板实例操作（主/副双栏 redesign） ──
-  /**
-   * 创建面板实例并直接落位（实体必可达，不存在游离中间态）。
-   * place='secondary'（默认）落到副栏并激活；'primary' 落到主栏当前位。
-   * 全局查重内建：单例类型已有实例直接返回既有 id 不落位变更；
-   * AI 平台重复同样返回既有实例 id（同平台双实例在任何路径都不可产生）。
-   */
-  createKbPanel: (kind: KbPanelKind, opts?: { platform?: string; place?: 'secondary' | 'primary' }) => string | null
-  /**
-   * 销毁面板实例的统一收口：先执行注册的 disposer（governor 注销/PTY kill/
-   * Agent 实例清理），再删除位置引用与内容切片。任何销毁路径必须经此。
-   */
-  disposePanel: (panelId: string) => void
-  /** 主栏类型切换（保活语义）：缓存命中恢复；未命中全局查重收编；都不存在则新建 */
-  switchPrimaryType: (kind: KbPanelKind, opts?: { platform?: string }) => string | null
-  /** 副栏激活实例：激活 + 展开副栏（可选 ensureSidebarVisible 同时展开整体侧边栏） */
-  activateSecondaryPanel: (panelId: string, opts?: { ensureSidebarVisible?: boolean }) => void
-  /** 副栏开合切换（保活）：折叠即 dock-only 存活模式 */
-  toggleSecondaryOpen: (open?: boolean) => void
-  /** 设置主栏宽度（内部分割条拖拽；persist=false 用于拖拽过程防抖写盘） */
-  setKbPrimaryWidth: (width: number, persist?: boolean) => void
-  /** dock 右键「移至主侧边栏」：副栏实例与主栏当前面板交换（双向保活）；主栏空则直接移入 */
-  movePanelToPrimary: (panelId: string) => void
-  /** 主栏实例移入副栏并激活（新建菜单点选已开单例的落位）：主栏回空态，实例保活不重建 */
-  movePanelToSecondary: (panelId: string) => void
-  /** 更新实例活跃打点（换位/激活/路由命中时调用） */
-  touchKbPanel: (panelId: string) => void
-  /** AI 面板实例的就地平台切换（面板内下拉）：多平台保活挂载在组件内完成，实例 id 不变 */
-  setPanelPlatform: (panelId: string, platform: string) => void
-  /**
-   * 类型路由（替代 focusSlotType 的四规则）：按「实例位置×路由落点」矩阵。
-   * AI/Agent 类：命中主栏缓存实例迁移副栏激活（主栏零打扰）；不存在则副栏创建。
-   * 导图/浏览器类（用户显式唤起）：命中主栏缓存切回主栏当前（有意的打扰）。
-   * Agent 无参路由命中最近活跃实例。返回命中的 panelId。
-   */
-  routeKbPanel: (kind: KbPanelKind, opts?: { platform?: string; excludePanelId?: string }) => string | null
-  /** 浏览器面板标签快照写入（panelId 键控，防抖持久化） */
-  setPanelBrowser: (panelId: string, snapshot: { tabs: KbBrowserTabSnapshot[]; activeTabId: string }, persist?: boolean) => void
-  /** 终端面板标签快照写入（panelId 键控，防抖持久化） */
-  setPanelTerminal: (panelId: string, snapshot: KbTerminalSlotSnapshot, persist?: boolean) => void
-  /** 文档工作台外链内开：已有浏览器实例则新开标签，否则按路由矩阵落位；无可用落点时返回 false */
-  openExternalInBrowserSlot: (url: string) => boolean
-  /**
-   * 确保存在一个可见的浏览器面板并返回其 panelId：已有实例按矩阵激活/复用，否则创建。
-   */
-  ensureBrowserPanel: () => string | null
-  /** 终端面板的单例路由：已有实例按位置矩阵激活/复用，无实例副栏创建（同 ensureBrowserPanel 语义） */
-  ensureTerminalPanel: () => string | null
-  /** 只尝试侧边栏浏览器面板打开外链；无法落位时返回 false 由调用方降级 */
-  tryOpenInBrowserSlot: (url: string) => boolean
-  /**
-   * 打开编辑区网页标签（仅 legacy pane 生效，其余返回 null）。
-   * options.after 指定插入到哪个标签之后（缺省插到当前活动标签之后）；
-   * options.replacePath 原位替换一个新标签页；options.source 为历史来源。
-   * options.insertTarget 提供与文件拖入标签栏一致的完整落位语义
-   *（before/after/replace/append，存在时优先于 after/replacePath）；
-   * options.seed 预置快照元数据（侧边浏览器标签移入时延续标题/图标/缩放，
-   * 避免重载落定期标签条闪回默认占位）。
-   * 返回新标签路径（__web_tab__:<tabId>）。
-   */
-  openWebTab: (
-    url?: string,
-    options?: {
-      after?: string | null
-      replacePath?: string | null
-      insertTarget?: WorkbenchTabInsertTarget
-      seed?: { title?: string; favicon?: string; zoomFactor?: number }
-      source?: BrowserHistoryNavigationSource
-    }
-  ) => string | null
-  /** 对单个编辑区网页标签快照做纯函数更新；无变化不写状态，有变化触发防抖持久化 */
-  updateEditorWebTab: (tabId: string, mutate: (tab: KbBrowserTabSnapshot) => KbBrowserTabSnapshot) => void
-  /** 编辑区网页标签加载/发声集写入（KbBrowserSurface 桥接；浅比较防重复渲染） */
-  setEditorWebLoading: (map: Record<string, boolean>) => void
-  setEditorWebAudible: (map: Record<string, boolean>) => void
-  consumeConversationOpen: (token: number) => void
-  setEditorMode: (mode: EditorMode) => void
-  setContentWidth: (width: WorkbenchContentWidth) => void
-  setImageBackgroundTheme: (theme: ImageBackgroundTheme) => void
-  setMarkdownBackgroundTheme: (theme: ReaderBackgroundTheme) => void
-  setPdfBackgroundTheme: (theme: ReaderBackgroundTheme) => void
-  setDocxBackgroundTheme: (theme: ReaderBackgroundTheme) => void
-  setPptxBackgroundTheme: (theme: ReaderBackgroundTheme) => void
-  askAi: (text: string, actionType: WorkbenchAiAction, target?: string) => void
-  clearError: () => void
-  showNotice: (message: string) => void
-  clearNotice: () => void
-  setDraggingNodes: (nodes: WorkbenchFileNode[] | null) => void
-
-  /** 用户对账确认删除：把 pendingMindmapDeletions 带 force+targets 执行。 */
-  confirmMindmapDeletions: (targets: Array<{ conversationId: string; relativePath: string }>) => Promise<void>
-
-  refreshGitStatus: (options?: { showLoading?: boolean }) => Promise<void>
-  refreshGitBaseline: () => Promise<void>
-  gitCommit: (title: string, body?: string, allowLargeFiles?: boolean) => Promise<GitActionResult>
-  gitPull: () => Promise<GitActionResult>
-  gitMergeUpstream: () => Promise<GitActionResult>
-  gitAbortMerge: () => Promise<GitActionResult>
-  gitPush: (setUpstream?: boolean) => Promise<GitActionResult>
-  gitInit: () => Promise<GitActionResult>
-  gitSetRemote: (url: string, name?: string) => Promise<GitActionResult>
-  gitDiscardFile: (change: { path: string; oldPath?: string }) => Promise<GitActionResult>
-  gitTrashFile: (relativePath: string) => Promise<GitActionResult>
-  gitIgnorePath: (relativePath: string, mode: 'file' | 'extension') => Promise<GitActionResult>
-  setGitNotice: (notice: WorkbenchStoreState['gitNotice']) => void
-  clearGitNotice: () => void
-}
-
-export type WorkbenchStore = WorkbenchStoreState & WorkbenchStoreActions
-
 // 防抖与请求序列锁已按 pane 实例收口：pane 私有防抖在 createWorkbenchPaneStore 闭包内，
 // 仓库级在途合并锁收口到 WorkspaceRepoPool 的 WorkspaceRepo.locks。
 const recentRelinks = new Map<string, string>()
-
-/** 工作区维度缓存的标签页状态（持久化至 workbench_workspaceTabs） */
-const WORKSPACE_TABS_STORE_KEY = 'workbench_workspaceTabs'
-let workspaceTabsCache: Record<string, PersistedWorkspaceTabs> = {}
-
-/** 按工作区记忆的“显示隐藏项”开关状态 */
-const SHOW_HIDDEN_FILES_STORE_KEY = 'workbench_showHiddenFilesByWorkspace'
-let showHiddenFilesCache: Record<string, boolean> = {}
-
-function getSavedShowHiddenFiles(workspacePath: string | null): boolean {
-  if (!workspacePath) return false
-  return showHiddenFilesCache[normalizeWorkspaceTabKey(workspacePath)] === true
-}
-
-/** 仅 legacy pane（旧三栏工作台）允许写入的持久化键：布局/会话恢复类 */
-const LEGACY_ONLY_PREF_KEYS = new Set([
-  'workbench_leftPaneWidth',
-  'workbench_rightPaneWidth',
-  'workbench_isLeftCollapsed',
-  'workbench_rightPane',
-  'workbench_isRightCollapsed',
-  'workbench_sidebarModelId',
-  'workbench_sidebar2ModelId',
-  'workbench_isAiSidebar2Open',
-  'workbench_sidebarSlots',
-  'workbench_kbPanels',
-  'workbench_lastActiveFilePath'
-])
-
-/**
- * 面板清单原子持久化：实例表/主栏/副栏/开合与浏览器/终端内容快照一次写入，
- * 避免多键交错写导致恢复时状态组合错位。宽度变化走独立键（高频拖拽解耦）。
- * 新键 workbench_kbPanels 为全局键（不按工作区隔离，与旧槽位配置全局持久化一致）。
- */
-function persistKbPanels(
-  getState: () => WorkbenchStore,
-  storeSetPref: (key: string, value: unknown) => Promise<unknown>
-): void {
-  const snapshot = buildKbPanelsSnapshot(getState())
-  void storeSetPref('workbench_kbPanels', snapshot)
-}
-
-// 面板快照防抖持久化：浏览器标签标题/导航逐次回流是高频路径，若每次同步写盘，
-// 导航密集场景磁盘写放大数倍；结构性操作（建/删/切型/开合/比例）仍走直写，
-// 内容态回流（setPanelBrowser/setPanelTerminal）走防抖合并。
-// 快照在 flush 时刻生成，合并窗口内的全部中间态天然收敛为最终态。
-let kbPanelsPersistTimer: ReturnType<typeof setTimeout> | null = null
-
-function persistKbPanelsDebounced(
-  getState: () => WorkbenchStore,
-  storeSetPref: (key: string, value: unknown) => Promise<unknown>
-): void {
-  if (kbPanelsPersistTimer) clearTimeout(kbPanelsPersistTimer)
-  kbPanelsPersistTimer = setTimeout(() => {
-    kbPanelsPersistTimer = null
-    persistKbPanels(getState, storeSetPref)
-  }, 400)
-}
-
-export type WorkbenchPaneKind = 'legacy' | 'free'
+// 读盘仍并行。改名时让原写入者先接管新路径，避免只读面板因 IPC 先返回而抢占租约。
+const ownerRefreshes = new Map<string, Promise<void>>()
 
 /**
  * 创建单个文件面板（pane）的 workbench store 实例。
@@ -791,6 +276,12 @@ export function createWorkbenchPaneStore(
 
   // ---- pane 私有的防抖与请求序列锁（旧模块级单例，现按实例隔离） ----
   let autoSaveTimer: ReturnType<typeof setTimeout> | null = null
+  const clearPendingAutoSave = (): void => {
+    if (autoSaveTimer) {
+      clearTimeout(autoSaveTimer)
+      autoSaveTimer = null
+    }
+  }
   let searchTimer: ReturnType<typeof setTimeout> | null = null
   let noticeTimer: ReturnType<typeof setTimeout> | null = null
   let gitNoticeTimer: ReturnType<typeof setTimeout> | null = null
@@ -817,44 +308,12 @@ export function createWorkbenchPaneStore(
   let externalFsPendingWorkspace: string | null = null
   let lastLoadTreeRelinks: Array<{ from: string; to: string }> = []
   let gitStatusRefreshTimer: ReturnType<typeof setTimeout> | null = null
-  let newTabSeq = 0
 
   // ---- 仓库共享引用与文档租约接线（vault 切换时换绑） ----
   let boundRepo: WorkspaceRepo | null = null
 
-  /** 门控持久化：legacy 键仅 legacy pane 可写；其余键全局共享 */
-  const storeSetPref = (key: string, value: unknown): Promise<unknown> => {
-    if (!isLegacy && LEGACY_ONLY_PREF_KEYS.has(key)) return Promise.resolve()
-    return window.api.storeSet(key, value) as Promise<unknown>
-  }
-  const storeDeletePref = (key: string): Promise<unknown> => {
-    if (!isLegacy && LEGACY_ONLY_PREF_KEYS.has(key)) return Promise.resolve()
-    return window.api.storeDelete(key) as Promise<unknown>
-  }
-
-  /** 标签快照持久化仅 legacy pane 参与（自由工作台走布局预设，由主控接线） */
-  const persistWorkspaceTabs = (
-    workspacePath: string | null,
-    tabs: WorkbenchTabItem[],
-    activePath: string | null
-  ): void => {
-    if (!isLegacy) return
-    persistWorkspaceTabsImpl(workspacePath, tabs, activePath, store.getState().editorWebTabs)
-  }
-
-  // 网页标签元数据回流（标题/图标/缩放）是高频路径：与侧边槽位同一策略，
-  // 结构变化（开/关/排序）直写，内容态回流走约 400ms 防抖合并（参照 persistSidebarSlotsDebounced）。
-  let workspaceTabsPersistTimer: ReturnType<typeof setTimeout> | null = null
-  const persistWorkspaceTabsDebounced = (): void => {
-    if (!isLegacy) return
-    if (workspaceTabsPersistTimer) clearTimeout(workspaceTabsPersistTimer)
-    workspaceTabsPersistTimer = setTimeout(() => {
-      workspaceTabsPersistTimer = null
-      const state = store.getState()
-      if (!state.workspacePath) return
-      persistWorkspaceTabsImpl(state.workspacePath, state.openTabs, state.activeTabPath, state.editorWebTabs)
-    }, 400)
-  }
+  const panePersistence = createPanePersistence(isLegacy, () => store.getState())
+  const { storeSetPref, storeDeletePref, persistWorkspaceTabs } = panePersistence
 
   /** 传播仓库共享数据：本 pane 与所有同 vault pane 的镜像同步，并更新 Repo 快照 */
   const propagateRepoPatch = (patch: Partial<WorkbenchStoreState>): void => {
@@ -904,364 +363,8 @@ export function createWorkbenchPaneStore(
     boundRepo = null
   }
 
-
-
 // ---- 以下为原模块级 impure 助手，随工厂闭包按 pane 隔离 ----
 
-function persistWorkspaceTabsImpl(
-  workspacePath: string | null,
-  tabs: WorkbenchTabItem[],
-  activePath: string | null,
-  editorWebTabs?: Record<string, KbBrowserTabSnapshot>
-): void {
-  if (!workspacePath) return
-  const key = normalizeWorkspaceTabKey(workspacePath)
-  const fileTabs = tabs.filter((t) => !isNewTabPath(t.path))
-  const resolvedActive = activePath && !isNewTabPath(activePath) ? activePath : null
-  // 网页标签随同一快照持久化：只保存当前仍打开的网页标签中网址为 http/https 的条目；
-  // 空网址（起始页形态）与新标签页一样不落盘——重启后没有可恢复的内容。
-  const webTabIds = new Set(
-    fileTabs.filter((t) => isWebTabPath(t.path)).map((t) => webTabIdOf(t.path))
-  )
-  let webTabs: Record<string, PersistedEditorWebTab> | undefined
-  if (editorWebTabs) {
-    for (const [tabId, snapshot] of Object.entries(editorWebTabs)) {
-      if (!webTabIds.has(tabId)) continue
-      if (!/^https?:\/\//i.test(snapshot.url)) continue
-      if (!webTabs) webTabs = {}
-      webTabs[tabId] = {
-        url: snapshot.url,
-        title: snapshot.title,
-        ...(typeof snapshot.favicon === 'string' && snapshot.favicon ? { favicon: snapshot.favicon } : {}),
-        ...(typeof snapshot.zoomFactor === 'number' && snapshot.zoomFactor > 0
-          ? { zoomFactor: snapshot.zoomFactor }
-          : {}),
-        ...(snapshot.audioMuted === true ? { audioMuted: true } : {})
-      }
-    }
-  }
-  workspaceTabsCache = {
-    ...workspaceTabsCache,
-    [key]: {
-      tabs: fileTabs.map((t) => ({
-        path: t.path,
-        isPinned: t.isPinned,
-        isPreview: t.isPreview,
-        ...(t.editorMode ? { editorMode: t.editorMode } : {})
-      })),
-      activePath: resolvedActive,
-      ...(webTabs ? { webTabs } : {})
-    }
-  }
-  // 限制最多保留 12 个工作区的标签快照，防止配置膨胀
-  const keys = Object.keys(workspaceTabsCache)
-  if (keys.length > 12) {
-    const trimmed: Record<string, PersistedWorkspaceTabs> = {}
-    for (const k of keys.slice(keys.length - 12)) {
-      trimmed[k] = workspaceTabsCache[k]
-    }
-    workspaceTabsCache = trimmed
-  }
-  void window.api.storeSet(WORKSPACE_TABS_STORE_KEY, workspaceTabsCache)
-}
-
-function syncTabsOnOpen(
-  tabs: WorkbenchTabItem[],
-  mru: string[],
-  prevActiveFilePath: string | null,
-  prevActiveTabPath: string | null,
-  prevEditorMode: EditorMode,
-  nextPath: string,
-  options?: {
-    preview?: boolean
-    forcePermanent?: boolean
-    insertTarget?: WorkbenchTabInsertTarget
-  }
-): { openTabs: WorkbenchTabItem[]; mruTabOrder: string[]; restoredEditorMode?: EditorMode } {
-  let nextTabs = tabs.map((t) =>
-    prevActiveFilePath && t.path === prevActiveFilePath ? { ...t, editorMode: prevEditorMode } : t
-  )
-  let nextMru = [...mru]
-  const existingIdx = nextTabs.findIndex((t) => t.path === nextPath)
-  let restoredEditorMode: EditorMode | undefined
-  const insertTarget = options?.insertTarget
-
-  const replaceTargetIdx =
-    insertTarget?.kind === 'replace' && isNewTabPath(insertTarget.path)
-      ? nextTabs.findIndex((t) => t.path === insertTarget.path && !t.isPinned)
-      : -1
-
-  const outgoingNewTabIdx =
-    replaceTargetIdx !== -1
-      ? replaceTargetIdx
-      : prevActiveTabPath && isNewTabPath(prevActiveTabPath)
-        ? nextTabs.findIndex((t) => t.path === prevActiveTabPath && !t.isPinned)
-        : -1
-
-  if (existingIdx !== -1) {
-    const existing = nextTabs[existingIdx]
-    restoredEditorMode = existing.editorMode
-    if (options?.forcePermanent && existing.isPreview) {
-      nextTabs = nextTabs.map((t, i) => (i === existingIdx ? { ...t, isPreview: false } : t))
-    }
-    if (outgoingNewTabIdx !== -1) {
-      const droppedPath = nextTabs[outgoingNewTabIdx].path
-      nextTabs = nextTabs.filter((_, i) => i !== outgoingNewTabIdx)
-      nextMru = nextMru.filter((p) => p !== droppedPath)
-    }
-  } else if (outgoingNewTabIdx !== -1 && (!insertTarget || insertTarget.kind === 'replace' || insertTarget.kind === 'append')) {
-    // 若当前停留在空白“新标签页”或拖入“新标签页”槽位，打开或新建文件时就地替换该标签
-    const droppedPath = nextTabs[outgoingNewTabIdx].path
-    const replacement: WorkbenchTabItem = {
-      path: nextPath,
-      isPinned: false,
-      isPreview: !options?.forcePermanent && Boolean(options?.preview)
-    }
-    nextTabs = nextTabs.map((t, i) => (i === outgoingNewTabIdx ? replacement : t))
-    nextMru = nextMru.filter((p) => p !== droppedPath)
-  } else if (!insertTarget && options?.preview) {
-    const previewIdx = nextTabs.findIndex((t) => t.isPreview && !t.isPinned)
-    const fresh: WorkbenchTabItem = { path: nextPath, isPinned: false, isPreview: true }
-    if (previewIdx !== -1) {
-      nextTabs = nextTabs.map((t, i) => (i === previewIdx ? fresh : t))
-    } else {
-      nextTabs = orderPinnedTabs([...nextTabs, fresh])
-    }
-  } else {
-    if (outgoingNewTabIdx !== -1) {
-      const droppedPath = nextTabs[outgoingNewTabIdx].path
-      nextTabs = nextTabs.filter((_, i) => i !== outgoingNewTabIdx)
-      nextMru = nextMru.filter((p) => p !== droppedPath)
-    }
-    nextTabs = orderPinnedTabs([
-      ...nextTabs,
-      { path: nextPath, isPinned: false, isPreview: false }
-    ])
-  }
-
-  // 根据拖拽落位调整普通标签顺序（固定标签维持固定区位置）
-  if (insertTarget && insertTarget.kind !== 'replace') {
-    const targetTab = nextTabs.find((t) => t.path === nextPath)
-    if (targetTab && !targetTab.isPinned) {
-      if (insertTarget.kind === 'append') {
-        nextTabs = orderPinnedTabs([
-          ...nextTabs.filter((t) => t.path !== nextPath),
-          targetTab
-        ])
-      } else if (insertTarget.path !== nextPath) {
-        const withoutTarget = nextTabs.filter((t) => t.path !== nextPath)
-        const anchorIdx = withoutTarget.findIndex((t) => t.path === insertTarget.path)
-        if (anchorIdx !== -1) {
-          const anchor = withoutTarget[anchorIdx]
-          const insertIdx = anchor.isPinned
-            ? withoutTarget.filter((t) => t.isPinned).length
-            : insertTarget.kind === 'before'
-              ? anchorIdx
-              : anchorIdx + 1
-          const reordered = [...withoutTarget]
-          reordered.splice(insertIdx, 0, targetTab)
-          nextTabs = orderPinnedTabs(reordered)
-        }
-      }
-    }
-  }
-
-  nextMru = [nextPath, ...nextMru.filter((p) => p !== nextPath)]
-  return { openTabs: nextTabs, mruTabOrder: nextMru, restoredEditorMode }
-}
-
-function remapPathPrefix(target: string, oldPrefix: string, newPrefix: string): string {
-  if (target === oldPrefix) return newPrefix
-  if (target.startsWith(`${oldPrefix}/`)) return newPrefix + target.slice(oldPrefix.length)
-  return target
-}
-
-function dedupeTabsByPath(tabs: WorkbenchTabItem[]): WorkbenchTabItem[] {
-  const seen = new Set<string>()
-  const out: WorkbenchTabItem[] = []
-  for (const t of tabs) {
-    if (seen.has(t.path)) continue
-    seen.add(t.path)
-    out.push(t)
-  }
-  return orderPinnedTabs(out)
-}
-
-function isUnderAnyPath(target: string, prefixes: string[]): boolean {
-  return prefixes.some((p) => target === p || target.startsWith(`${p}/`))
-}
-
-function pickFallbackTabPath(tabs: WorkbenchTabItem[], mru: string[], closedIdx?: number): string | null {
-  const validSet = new Set(tabs.map((t) => t.path))
-  for (const p of mru) {
-    if (validSet.has(p)) return p
-  }
-  if (tabs.length === 0) return null
-  if (typeof closedIdx === 'number' && closedIdx >= 0) {
-    return tabs[Math.min(closedIdx, tabs.length - 1)]?.path ?? null
-  }
-  return tabs[0]?.path ?? null
-}
-
-// 收集树中所有相对路径（含目录），用于判断当前激活文件是否被外部删除/移走
-function collectTreePaths(nodes: WorkbenchFileNode[], out: Set<string>): Set<string> {
-  for (const node of nodes) {
-    out.add(node.path)
-    if (node.children) collectTreePaths(node.children, out)
-  }
-  return out
-}
-
-/** 文件树已经带 size/mtime，直接当对账索引，主进程无需再扫盘。 */
-function collectFileIndex(nodes: WorkbenchFileNode[], out: Array<{ path: string; size?: number; mtime?: number }>): void {
-  for (const node of nodes) {
-    if (node.isHiddenItem) continue
-    if (node.isDirectory) {
-      if (node.children) collectFileIndex(node.children, out)
-    } else {
-      out.push({ path: node.path, size: node.size, mtime: node.mtime })
-    }
-  }
-}
-
-function patchDirectoryChildren(
-  nodes: WorkbenchFileNode[],
-  targetPath: string,
-  children: WorkbenchFileNode[],
-  truncatedCount?: number
-): WorkbenchFileNode[] {
-  let changed = false
-  const next = nodes.map((node) => {
-    if (!node.isDirectory) return node
-    if (node.path === targetPath) {
-      changed = true
-      return {
-        ...node,
-        children,
-        lazyChildren: false,
-        truncatedCount
-      }
-    }
-    if (node.children && targetPath.startsWith(`${node.path}/`)) {
-      const updatedChildren = patchDirectoryChildren(node.children, targetPath, children, truncatedCount)
-      if (updatedChildren !== node.children) {
-        changed = true
-        return { ...node, children: updatedChildren }
-      }
-    }
-    return node
-  })
-  return changed ? next : nodes
-}
-
-function mergeExpandedLazyNodes(
-  prevTree: WorkbenchFileNode[],
-  nextTree: WorkbenchFileNode[],
-  expandedFolderIds: ReadonlySet<string>
-): { tree: WorkbenchFileNode[]; refreshPaths: string[] } {
-  if (expandedFolderIds.size === 0) return { tree: nextTree, refreshPaths: [] }
-  const prevDirs = new Map<string, WorkbenchFileNode>()
-  const collectPrev = (nodes: WorkbenchFileNode[]): void => {
-    for (const node of nodes) {
-      if (!node.isDirectory) continue
-      if (Array.isArray(node.children)) prevDirs.set(node.path, node)
-      if (node.children) collectPrev(node.children)
-    }
-  }
-  collectPrev(prevTree)
-
-  const refreshPaths: string[] = []
-  const apply = (nodes: WorkbenchFileNode[]): WorkbenchFileNode[] =>
-    nodes.map((node) => {
-      if (!node.isDirectory) return node
-      if (node.lazyChildren && expandedFolderIds.has(node.id)) {
-        refreshPaths.push(node.path)
-        const prev = prevDirs.get(node.path)
-        if (prev && Array.isArray(prev.children)) {
-          return {
-            ...node,
-            lazyChildren: false,
-            children: prev.children,
-            truncatedCount: prev.truncatedCount
-          }
-        }
-        return node
-      }
-      if (node.children && node.children.length > 0) {
-        return { ...node, children: apply(node.children) }
-      }
-      return node
-    })
-
-  return { tree: apply(nextTree), refreshPaths }
-}
-
-function findNode(nodes: WorkbenchFileNode[], target: string): WorkbenchFileNode | null {
-  for (const node of nodes) {
-    if (node.path === target) return node
-    if (node.isDirectory && node.children) {
-      const hit = findNode(node.children, target)
-      if (hit) return hit
-    }
-  }
-  return null
-}
-
-
-/** 路径是否命中待删除项（含被删目录下的子项） */
-function isDeletedPath(target: string, deletedPaths: readonly string[]): boolean {
-  return deletedPaths.some(path => target === path || target.startsWith(`${path}/`))
-}
-
-/** 删除后接管编辑器的文件：先向后取同序位的幸存文件，没有则向前取 */
-function pickAdjacentFileInDirectory(
-  flat: WorkbenchFileNode[],
-  activePath: string,
-  deletedPaths: readonly string[]
-): string | null {
-  const index = flat.findIndex(node => node.path === activePath)
-  if (index < 0) return null
-  const parentOf = (path: string): string => path.slice(0, path.lastIndexOf('/') + 1)
-  const parent = parentOf(activePath)
-  const canOpen = (path: string): boolean =>
-    parentOf(path) === parent && !isDeletedPath(path, deletedPaths)
-  for (let i = index + 1; i < flat.length; i++) {
-    if (canOpen(flat[i].path)) return flat[i].path
-  }
-  for (let i = index - 1; i >= 0; i--) {
-    if (canOpen(flat[i].path)) return flat[i].path
-  }
-  return null
-}
-
-/** 从树中移除指定路径；无命中时返回原引用，避免整棵树被重建触发全量重渲染 */
-function removeTreePaths(nodes: WorkbenchFileNode[], deletedPaths: readonly string[]): WorkbenchFileNode[] {
-  let changed = false
-  const next: WorkbenchFileNode[] = []
-  for (const node of nodes) {
-    if (isDeletedPath(node.path, deletedPaths)) {
-      changed = true
-      continue
-    }
-    if (!node.children) {
-      next.push(node)
-      continue
-    }
-    const children = removeTreePaths(node.children, deletedPaths)
-    if (children === node.children) {
-      next.push(node)
-    } else {
-      changed = true
-      next.push({ ...node, children })
-    }
-  }
-  return changed ? next : nodes
-}
-
-/**
- * 删除失败时还原编辑器：乐观移除已经清空了内容，必须把原状态写回去，
- * 否则文件还在磁盘上却显示为空文档。
- */
 function buildActiveFilePayload(relativePath: string, data: WorkbenchFileInfo) {
   return {
     activeFilePath: relativePath,
@@ -1279,6 +382,10 @@ function buildActiveFilePayload(relativePath: string, data: WorkbenchFileInfo) {
   }
 }
 
+/**
+ * 删除失败时还原编辑器：乐观移除已经清空了内容，必须把原状态写回去，
+ * 否则文件还在磁盘上却显示为空文档。
+ */
 function restoreActiveFileState(
   snapshot: Pick<
     WorkbenchStoreState,
@@ -1337,46 +444,6 @@ async function finishDeletedTabSelection(
   persistWorkspaceTabs(workspacePath, current.openTabs, current.activeTabPath)
 }
 
-/**
- * 编辑器跟随外部改名：没有导图的文档不会出现在对账结果里，
- * 用同一套“大小 + mtime”判据在内存里补一次。
- * 两层守卫：① 命中路径必须是本次扫描新出现的（在旧树同路径无节点）——
- * 一直存在于别处的同指纹文件不是改名目标，且批量生成/脚手架产物常共享
- * size+mtime，不排掉会把唯一命中污染成多义而放弃；② 多义时优先同目录
- * （外部重命名绝大多数发生在原目录内），同目录唯一即采信，否则放弃。
- */
-function findRenamedNode(
-  previous: WorkbenchFileNode[],
-  next: WorkbenchFileNode[],
-  activePath: string
-): string | null {
-  const before = findNode(previous, activePath)
-  if (!before || before.isDirectory) return null
-  const previousPaths = collectTreePaths(previous, new Set<string>())
-  const matches: Array<{ path: string; sameDirectory: boolean }> = []
-  const activeDir = activePath.includes('/') ? activePath.slice(0, activePath.lastIndexOf('/')) : ''
-  const walk = (nodes: WorkbenchFileNode[]): void => {
-    for (const node of nodes) {
-      if (node.isDirectory) {
-        if (node.children) walk(node.children)
-        continue
-      }
-      if (node.path === activePath) continue
-      if (node.size !== before.size || node.mtime !== before.mtime) continue
-      if (node.extension !== before.extension) continue
-      // 旧树同路径已有节点的文件一直在原处，与本次消失事件无关
-      if (previousPaths.has(node.path)) continue
-      const dir = node.path.includes('/') ? node.path.slice(0, node.path.lastIndexOf('/')) : ''
-      matches.push({ path: node.path, sameDirectory: dir === activeDir })
-    }
-  }
-  walk(next)
-  if (matches.length === 1) return matches[0].path
-  if (matches.length === 0) return null
-  const sameDir = matches.filter((m) => m.sameDirectory)
-  return sameDir.length === 1 ? sameDir[0].path : null
-}
-
 function reconcileMindmaps(
   workspaceRoot: string,
   tree: WorkbenchFileNode[]
@@ -1413,12 +480,12 @@ async function reconcileActiveFileWithTree(
   previousTree: WorkbenchFileNode[],
   nextTree: WorkbenchFileNode[],
   relinks: Array<{ from: string; to: string }>,
-  options?: { skipBaselineRefresh?: boolean }
+  options?: { skipBaselineRefresh?: boolean; ownerRefresh?: Promise<void> }
 ): Promise<void> {
   const paneSnapshot = store.getState()
   if (paneSnapshot.workspacePath !== workspacePath) return
   paneSnapshot.flushActiveEditorSync()
-  const { activeFilePath, isDirty, lastSavedAt, openTabs, mruTabOrder, closedTabHistory } =
+  const { activeFilePath, lastSavedAt, openTabs, mruTabOrder, closedTabHistory } =
     store.getState()
   const allPaths = collectTreePaths(nextTree, new Set<string>())
 
@@ -1446,7 +513,10 @@ async function reconcileActiveFileWithTree(
       let nextPath = relinkMap.get(tab.path) ?? tab.path
       if (!allPaths.has(nextPath)) {
         const guessed = findRenamedNode(previousTree, nextTree, tab.path)
-        if (guessed && allPaths.has(guessed)) nextPath = guessed
+        if (guessed && allPaths.has(guessed)) {
+          nextPath = guessed
+          relinkMap.set(tab.path, guessed)
+        }
       }
       if (!allPaths.has(nextPath)) {
         tabsChanged = true
@@ -1519,7 +589,7 @@ async function reconcileActiveFileWithTree(
       void store.getState().activateTab(fallbackPath)
     } else {
       persistWorkspaceTabs(workspacePath, [], null)
-      void window.api.storeDelete('workbench_lastActiveFilePath')
+      void storeDeletePref('workbench_lastActiveFilePath')
     }
     return
   }
@@ -1547,16 +617,13 @@ async function reconcileActiveFileWithTree(
   } catch {
     fileRes = null
   }
-  if (store.getState().workspacePath !== workspacePath) return
+  if (renamedTo && options?.ownerRefresh) await options.ownerRefresh
+  const live = store.getState()
+  if (live.workspacePath !== workspacePath || live.activeFilePath !== activeFilePath) return
 
-  if (renamedTo) {
-    void window.api.storeSet('workbench_lastActiveFilePath', renamedTo)
-    if (!options?.skipBaselineRefresh) {
-      void store.getState().refreshGitBaseline()
-    }
-  }
+  if (renamedTo) void storeSetPref('workbench_lastActiveFilePath', renamedTo)
 
-  if (isDirty) {
+  if (live.isDirty) {
     if (diskNewer) {
       store.setState({
         ...(renamedTo && fileRes?.success && fileRes.data
@@ -1603,10 +670,8 @@ async function reconcileActiveFileWithTree(
             }
       )
     }
-    return
-  }
-
-  if (fileRes?.success && fileRes.data) {
+    if (renamedTo) publishDocContent(normalizeDocKey(workspacePath, currentPath), paneId, live.activeFileContent)
+  } else if (fileRes?.success && fileRes.data) {
     store.setState(buildActiveFilePayload(currentPath, fileRes.data))
   } else if (renamedTo) {
     store.setState({
@@ -1616,6 +681,7 @@ async function reconcileActiveFileWithTree(
       activeFileDataUrl: null
     })
   }
+  if (renamedTo && !options?.skipBaselineRefresh) void store.getState().refreshGitBaseline()
 }
 
 
@@ -1777,8 +843,7 @@ async function reconcileActiveFileWithTree(
         window.api.storeGet(WORKSPACE_TABS_STORE_KEY) as Promise<unknown>,
         window.api.storeGet(SHOW_HIDDEN_FILES_STORE_KEY) as Promise<unknown>
       ])
-      workspaceTabsCache = sanitizePersistedTabs(savedWorkspaceTabs)
-      showHiddenFilesCache = sanitizeShowHiddenFilesMap(savedShowHiddenFiles)
+      restoreWorkspacePreferences(savedWorkspaceTabs, savedShowHiddenFiles, true)
 
       const updates: Partial<WorkbenchStoreState> = {
         isInitialized: true,
@@ -1791,231 +856,15 @@ async function reconcileActiveFileWithTree(
       if (typeof savedLeftCollapsed === 'boolean') {
         updates.isLeftCollapsed = savedLeftCollapsed
       }
-      const resolvedDualAi = typeof savedAiSidebar2Open === 'boolean' ? savedAiSidebar2Open : false
-      // ── 侧边栏面板实例恢复（主/副双栏 redesign 迁移） ──
-      // 读取顺序：新键 workbench_kbPanels 优先；缺失时从旧槽位键 workbench_sidebarSlots 迁移，
-      // 再缺失时从更早的四键（rightPane/isAiSidebar2Open/sidebarModelId×2）等价构造后迁移。
-      // 旧键冻结不再写入，仅作首次迁移读取；值里的 local-agent 迁移为 agent 类型实例。
-      const legacyModelToType = (modelId: string | null | undefined): KbPanelKind =>
-        modelId === 'local-agent' ? 'agent' : 'ai'
-
-      // 槽位快照 → 面板实例的迁移核心（两条旧键路径共用）：
-      // slot1 → 主栏 current；slot2 → 副栏首个面板。
-      // Agent 会话连续性：slot1 agent 继承 instanceKey 'ai'，slot2 继承 'ai2'——
-      // 主进程 agent_pane_prefs/pin 全按 ownerId 持久化，迁移后进行中的会话/记忆完整连续。
-      // 去重（新模型不变量）：单例类型同类型双开取先者弃后者；同平台双 AI 保留先者。
-      const migrateSlotsToPanels = (
-        slots: KbSidebarSlot[],
-        aiModel: Partial<Record<KbSlotId, string>>,
-        browser: Partial<Record<KbSlotId, { tabs: KbBrowserTabSnapshot[]; activeTabId: string }>> | undefined,
-        terminal: Partial<Record<KbSlotId, KbTerminalSlotSnapshot>> | undefined,
-        open: boolean
-      ): void => {
-        const models = useAppStore.getState().models
-        const fallbackPlatform = models[0]?.id ?? 'chatgpt'
-        const panels: Record<string, KbPanelInstance> = {}
-        const browserSlices: Record<string, { tabs: KbBrowserTabSnapshot[]; activeTabId: string }> = {}
-        const terminalSlices: Record<string, KbTerminalSlotSnapshot> = {}
-        const primary: KbPrimaryState = { current: null, cache: {} }
-        const secondary: KbSecondaryState = { order: [], activeId: null, open: true }
-        const migrationNotes: string[] = []
-        const now = Date.now()
-        interface SlotCandidate {
-          slotId: KbSlotId
-          instance: KbPanelInstance
-          browserSnap?: { tabs: KbBrowserTabSnapshot[]; activeTabId: string }
-          terminalSnap?: KbTerminalSlotSnapshot
-        }
-        const candidates: SlotCandidate[] = []
-        slots.forEach((slot, index) => {
-          const panelId = `kbp-migrated-${slot.id}`
-          const instance: KbPanelInstance = {
-            id: panelId,
-            kind: slot.type,
-            createdAt: now,
-            lastActiveAt: now - index
-          }
-          if (slot.type === 'ai') {
-            const modelId = aiModel[slot.id]
-            instance.platform =
-              modelId && models.some((m) => m.id === modelId) ? modelId : fallbackPlatform
-          }
-          if (slot.type === 'agent') {
-            instance.agentSessionKey = slot.id === 'slot2' ? 'ai2' : 'ai'
-          }
-          candidates.push({
-            slotId: slot.id,
-            instance,
-            browserSnap: browser?.[slot.id],
-            terminalSnap: terminal?.[slot.id]
-          })
-        })
-        // 去重扫描：按候选顺序，单例同类型后者丢弃；
-        // 同平台双 AI 不去重——平台非实例身份（面板内可切换），双 AI 在新模型下合法
-        const accepted: SlotCandidate[] = []
-        const seenSingletonKinds = new Set<string>()
-        for (const candidate of candidates) {
-          const kind = candidate.instance.kind
-          if (kind === 'browser' || kind === 'terminal' || kind === 'mindmap') {
-            if (seenSingletonKinds.has(kind)) {
-              migrationNotes.push(`丢弃重复单例「${kind}」（${candidate.slotId}，旧模型允许同类型双开）`)
-              continue
-            }
-            seenSingletonKinds.add(kind)
-          }
-          accepted.push(candidate)
-        }
-        for (const candidate of accepted) {
-          panels[candidate.instance.id] = candidate.instance
-          if (candidate.browserSnap) browserSlices[candidate.instance.id] = candidate.browserSnap
-          if (candidate.terminalSnap) terminalSlices[candidate.instance.id] = candidate.terminalSnap
-        }
-        // 落位：首位候选入主栏 current；其余按序入副栏。
-        // slot1 被去重丢弃而 slot2 存活的边缘场景下，slot2 提升为主栏
-        //（其 agent 键继承 'ai2' 不变，会话连续性保持）
-        const [first, ...rest] = accepted
-        if (first) primary.current = first.instance.id
-        for (const item of rest) {
-          secondary.order.push(item.instance.id)
-        }
-        secondary.activeId = rest.length > 0 ? rest[rest.length - 1].instance.id : null
-        if (migrationNotes.length > 0) {
-          console.warn('[kb-panels] 槽位→面板迁移去重：', migrationNotes)
-        }
-        updates.kbPanels = panels
-        updates.kbPrimary = primary
-        updates.kbSecondary = secondary
-        updates.panelBrowser = browserSlices
-        updates.panelTerminal = terminalSlices
-        updates.sidebarOpen = open
-      }
-
-      if (
-        savedKbPanels &&
-        savedKbPanels.version === 1 &&
-        savedKbPanels.panels &&
-        typeof savedKbPanels.panels === 'object'
-      ) {
-        // 新键直读：形状校验后落位；内容快照按实例 id 对齐过滤（防游离数据）
-        const panels: Record<string, KbPanelInstance> = {}
-        for (const [id, raw] of Object.entries(savedKbPanels.panels)) {
-          if (!raw || typeof raw !== 'object') continue
-          const kind = (raw as KbPanelInstance).kind
-          if (kind !== 'ai' && kind !== 'agent' && kind !== 'browser' && kind !== 'mindmap' && kind !== 'terminal') continue
-          panels[id] = {
-            id,
-            kind,
-            platform: typeof (raw as KbPanelInstance).platform === 'string' ? (raw as KbPanelInstance).platform : undefined,
-            agentSessionKey:
-              typeof (raw as KbPanelInstance).agentSessionKey === 'string'
-                ? (raw as KbPanelInstance).agentSessionKey
-                : undefined,
-            createdAt: typeof (raw as KbPanelInstance).createdAt === 'number' ? (raw as KbPanelInstance).createdAt : Date.now(),
-            lastActiveAt:
-              typeof (raw as KbPanelInstance).lastActiveAt === 'number' ? (raw as KbPanelInstance).lastActiveAt : Date.now()
-          }
-        }
-        // 位置引用对齐过滤：不可达的实例引用剔除；游离实例（不在任何位置）降级收进副栏尾部
-        const primary: KbPrimaryState = {
-          current: savedKbPanels.primary?.current && panels[savedKbPanels.primary.current] ? savedKbPanels.primary.current : null,
-          cache: {}
-        }
-        const rawCache = savedKbPanels.primary?.cache ?? {}
-        for (const [kind, pid] of Object.entries(rawCache)) {
-          if (pid && panels[pid] && panels[pid].kind === kind && pid !== primary.current) {
-            primary.cache[kind as KbPanelKind] = pid
-          }
-        }
-        const cachedIds = Object.values(primary.cache).filter((pid): pid is string => typeof pid === 'string')
-        const order = (savedKbPanels.secondary?.order ?? []).filter(
-          (pid) => panels[pid] && pid !== primary.current && !cachedIds.includes(pid)
-        )
-        const reachable = new Set<string>([primary.current ?? '', ...cachedIds, ...order])
-        for (const id of Object.keys(panels)) {
-          if (!reachable.has(id)) {
-            console.warn(`[kb-panels] 恢复发现游离实例 ${id}，降级收进副栏尾部`)
-            order.push(id)
-          }
-        }
-        const activeId =
-          savedKbPanels.secondary?.activeId && order.includes(savedKbPanels.secondary.activeId)
-            ? savedKbPanels.secondary.activeId
-            : order[order.length - 1] ?? null
-        const browserSlices: Record<string, { tabs: KbBrowserTabSnapshot[]; activeTabId: string }> = {}
-        for (const [pid, snap] of Object.entries(savedKbPanels.browser ?? {})) {
-          if (panels[pid] && Array.isArray(snap?.tabs) && typeof snap.activeTabId === 'string') browserSlices[pid] = snap
-        }
-        const terminalSlices: Record<string, KbTerminalSlotSnapshot> = {}
-        for (const [pid, snap] of Object.entries(savedKbPanels.terminal ?? {})) {
-          if (panels[pid] && Array.isArray(snap?.tabs) && typeof snap.activeTabId === 'string') terminalSlices[pid] = snap
-        }
-        updates.kbPanels = panels
-        updates.kbPrimary = primary
-        updates.kbSecondary = {
-          order,
-          activeId,
-          open: savedKbPanels.secondary?.open !== false
-        }
-        updates.panelBrowser = browserSlices
-        updates.panelTerminal = terminalSlices
-        updates.sidebarOpen = savedKbPanels.open !== false
-        if (typeof savedKbPanels.primaryWidth === 'number') {
-          updates.kbPrimaryWidth = Math.round(
-            Math.min(KB_PRIMARY_WIDTH_MAX, Math.max(KB_PRIMARY_WIDTH_MIN, savedKbPanels.primaryWidth))
-          )
-        }
-      } else if (
-        savedSidebarSlots &&
-        savedSidebarSlots.version === 1 &&
-        Array.isArray(savedSidebarSlots.slots) &&
-        savedSidebarSlots.slots.length > 0
-      ) {
-        const slots = savedSidebarSlots.slots
-          .filter((s): s is KbSidebarSlot =>
-            !!s &&
-            (s.id === 'slot1' || s.id === 'slot2') &&
-            (s.type === 'ai' || s.type === 'agent' || s.type === 'browser' || s.type === 'mindmap' || s.type === 'terminal')
-          )
-          .slice(0, 2)
-        if (slots.length > 0) {
-          console.log('[kb-panels] 从旧槽位快照迁移到面板实例模型')
-          migrateSlotsToPanels(
-            slots,
-            savedSidebarSlots.aiModel ?? {},
-            savedSidebarSlots.browser,
-            savedSidebarSlots.terminal,
-            savedSidebarSlots.open !== false
-          )
-        }
-      } else {
-        const legacySlots: KbSidebarSlot[] = []
-        const legacyAiModel: Partial<Record<KbSlotId, string>> = {}
-        const primaryModel = typeof savedSidebarModel === 'string' && savedSidebarModel ? savedSidebarModel : null
-        const secondaryModel = typeof savedSidebar2Model === 'string' && savedSidebar2Model ? savedSidebar2Model : null
-        const primaryOpen =
-          savedRightPane === 'ai' || savedRightPane === 'mindmap'
-            ? true
-            : savedRightPane === 'annotations'
-              ? false
-              : typeof savedRightCollapsed === 'boolean'
-                ? !savedRightCollapsed
-                : savedRightPane !== null
-        if (savedRightPane === 'mindmap') {
-          legacySlots.push({ id: 'slot1', type: 'mindmap' })
-        } else {
-          legacySlots.push({ id: 'slot1', type: legacyModelToType(primaryModel) })
-        }
-        if (primaryModel && legacySlots[0].type === 'ai') legacyAiModel.slot1 = primaryModel
-        if (resolvedDualAi) {
-          const secondaryType = legacyModelToType(secondaryModel)
-          legacySlots.push({ id: 'slot2', type: secondaryType })
-          if (secondaryModel && secondaryType === 'ai') legacyAiModel.slot2 = secondaryModel
-        }
-        if (legacySlots.length > 0) {
-          console.log('[kb-panels] 从旧四键布局迁移到面板实例模型')
-          migrateSlotsToPanels(legacySlots, legacyAiModel, undefined, undefined, primaryOpen || resolvedDualAi)
-        }
-      }
+      Object.assign(updates, restoreKbPanelPreferences({
+        savedKbPanels,
+        savedSidebarSlots,
+        savedSidebarModel,
+        savedSidebar2Model,
+        savedAiSidebar2Open,
+        savedRightPane,
+        savedRightCollapsed
+      }))
       if (typeof savedRightWidth === 'number' && savedRightWidth >= RIGHT_PANE_MIN) {
         // 保留用户偏好的右栏宽度（不按窄启动窗口裁剪写死），渲染收敛由 computeWorkbenchLayout 负责
         updates.rightPaneWidth = Math.min(1920, Math.round(savedRightWidth))
@@ -2149,10 +998,7 @@ async function reconcileActiveFileWithTree(
         window.api.storeGet('workbench_pptxBgTheme') as Promise<ReaderBackgroundTheme | null>,
         window.api.storeGet('workbench_recentWorkspaces') as Promise<string[] | null>
       ])
-      if (Object.keys(workspaceTabsCache).length === 0) {
-        workspaceTabsCache = sanitizePersistedTabs(savedWorkspaceTabs)
-      }
-      showHiddenFilesCache = sanitizeShowHiddenFilesMap(savedShowHiddenFiles)
+      restoreWorkspacePreferences(savedWorkspaceTabs, savedShowHiddenFiles, false)
       const updates: Partial<WorkbenchStoreState> = { isInitialized: true }
       if (savedEditorMode === 'wysiwyg' || savedEditorMode === 'source') {
         updates.editorMode = savedEditorMode
@@ -2458,7 +1304,7 @@ async function reconcileActiveFileWithTree(
     if (!isLegacy) {
       return 'switched'
     }
-    const savedSnapshot = workspaceTabsCache[normalizeWorkspaceTabKey(activePath)]
+    const savedSnapshot = getWorkspaceTabsSnapshot(activePath)
     if (savedSnapshot && savedSnapshot.tabs.length > 0) {
       const validPaths = collectTreePaths(get().fileTree, new Set<string>())
       const restoredTabs: WorkbenchTabItem[] = []
@@ -2670,103 +1516,7 @@ async function reconcileActiveFileWithTree(
     }
   },
 
-  toggleShowHiddenFiles: async () => {
-    const { workspacePath, showHiddenFiles } = get()
-    if (!workspacePath) return
-    const next = !showHiddenFiles
-    const key = normalizeWorkspaceTabKey(workspacePath)
-    if (next) showHiddenFilesCache[key] = true
-    else delete showHiddenFilesCache[key]
-    void window.api.storeSet(SHOW_HIDDEN_FILES_STORE_KEY, { ...showHiddenFilesCache })
-    propagateRepoPatch({ showHiddenFiles: next })
-    await get().loadFileTree({ skipGitStatus: true })
-  },
-
-  loadDirectoryChildren: async (relativePath: string) => {
-    const { workspacePath, loadingDirectoryPaths, showHiddenFiles } = get()
-    if (!workspacePath || !relativePath) return
-    if (loadingDirectoryPaths.has(relativePath)) return
-    const nextLoading = new Set(loadingDirectoryPaths)
-    nextLoading.add(relativePath)
-    set({ loadingDirectoryPaths: nextLoading })
-    try {
-      const res = await window.api.workbench.readDirectory(workspacePath, relativePath, {
-        includeHidden: showHiddenFiles
-      })
-      if (get().workspacePath !== workspacePath) return
-      if (res.success && res.data) {
-        const patched = patchDirectoryChildren(
-          get().fileTree,
-          relativePath,
-          res.data.children,
-          res.data.truncatedCount
-        )
-        propagateRepoPatch({ fileTree: patched })
-      }
-    } finally {
-      const latest = new Set(get().loadingDirectoryPaths)
-      if (latest.delete(relativePath)) {
-        set({ loadingDirectoryPaths: latest })
-      }
-    }
-  },
-
-  toggleFolder: (folderId: string) => {
-    const next = new Set(get().expandedFolderIds)
-    const wasExpanded = next.has(folderId)
-    if (wasExpanded) {
-      next.delete(folderId)
-    } else {
-      next.add(folderId)
-    }
-    set({ expandedFolderIds: next })
-    if (!wasExpanded) {
-      const target = findNode(get().fileTree, folderId)
-      if (target?.isDirectory && target.lazyChildren) {
-        void get().loadDirectoryChildren(target.path)
-      }
-    }
-  },
-
-  expandAllFolders: () => {
-    const all = new Set<string>()
-    const collect = (nodes: WorkbenchFileNode[]) => {
-      for (const node of nodes) {
-        if (node.isDirectory && !node.isHiddenItem && !node.lazyChildren) {
-          all.add(node.id)
-          if (node.children) collect(node.children)
-        }
-      }
-    }
-    collect(get().fileTree)
-    set({ expandedFolderIds: all })
-  },
-
-  collapseAllFolders: () => {
-    set({ expandedFolderIds: new Set<string>() })
-  },
-
-  expandAncestorsOf: (relativePath: string) => {
-    const next = new Set(get().expandedFolderIds)
-    const tree = get().fileTree
-    const lazyToLoad: string[] = []
-    let p: string | null = relativePath
-    while (p) {
-      const idx = p.lastIndexOf('/')
-      p = idx === -1 ? null : p.slice(0, idx)
-      if (p) {
-        next.add(p)
-        const node = findNode(tree, p)
-        if (node?.isDirectory && node.lazyChildren) {
-          lazyToLoad.push(node.path)
-        }
-      }
-    }
-    set({ expandedFolderIds: next })
-    for (const dirPath of lazyToLoad) {
-      void get().loadDirectoryChildren(dirPath)
-    }
-  },
+  ...createTreeActions(set, get, propagateRepoPatch, storeSetPref),
 
   openFile: async (
     relativePath: string,
@@ -2975,149 +1725,7 @@ async function reconcileActiveFileWithTree(
     }
   },
 
-  createNewTab: async () => {
-    const { workspacePath, activeFilePath } = get()
-    if (!workspacePath) return
-    if (activeFilePath) {
-      if (get().htmlVisualEditing || get().htmlEditLeaveGuard) {
-        const leaveGuard = get().htmlEditLeaveGuard
-        if (!leaveGuard) {
-          set({ error: '可视化编辑尚未就绪，无法新建标签页' })
-          return
-        }
-        const decision = await leaveGuard()
-        if (decision === 'cancelled') return
-      }
-      get().flushActiveEditorSync()
-      const annotationFlush = await get().flushDocumentAnnotations()
-      if (!annotationFlush.saved) {
-        set({ error: annotationFlush.error || '标注同步未完成，无法安全新建标签页' })
-        return
-      }
-      if (get().isDirty) {
-        if (autoSaveTimer) {
-          clearTimeout(autoSaveTimer)
-          autoSaveTimer = null
-        }
-        const saved = await get().saveActiveFile()
-        if (!saved.saved) {
-          set({ error: '当前文件保存未完成，无法安全新建标签页' })
-          return
-        }
-      }
-    }
-
-    const tabPath = `${WORKBENCH_NEW_TAB_PREFIX}${++newTabSeq}`
-    const prevEditorMode = get().editorMode
-    const baseTabs = get().openTabs.map((t) =>
-      activeFilePath && t.path === activeFilePath ? { ...t, editorMode: prevEditorMode } : t
-    )
-    const nextTabs = orderPinnedTabs([
-      ...baseTabs,
-      { path: tabPath, isPinned: false, isPreview: false }
-    ])
-    const nextMru = [tabPath, ...get().mruTabOrder.filter((p) => p !== tabPath)]
-    set({
-      openTabs: nextTabs,
-      mruTabOrder: nextMru,
-      activeTabPath: tabPath,
-      activeFilePath: null,
-      activeFileContent: '',
-      activeFileCategory: null,
-      activeFileDataUrl: null,
-      activeFileUrl: null,
-      activeFileMime: null,
-      activeFileSize: null,
-      activeFileOversized: false,
-      activeAnnotationCount: 0,
-      isDirty: false,
-      saveStatus: 'saved',
-      lastSavedAt: null,
-      conflictDiskContent: null,
-      gitBaselinePath: null,
-      gitBaselineStatus: 'idle',
-      gitBaselineSha: null,
-      gitBaselineContent: null,
-      error: null
-    })
-  },
-
-  activateTab: async (tabPath: string) => {
-    if (!isVirtualTabPath(tabPath)) {
-      return get().openFile(tabPath)
-    }
-    const { workspacePath, activeTabPath, activeFilePath, openTabs } = get()
-    if (!workspacePath || !openTabs.some((t) => t.path === tabPath)) return false
-    if (activeTabPath === tabPath) return true
-
-    if (activeFilePath) {
-      if (get().htmlVisualEditing || get().htmlEditLeaveGuard) {
-        const leaveGuard = get().htmlEditLeaveGuard
-        if (!leaveGuard) {
-          set({ error: '可视化编辑尚未就绪，无法切换标签页' })
-          return false
-        }
-        const decision = await leaveGuard()
-        if (decision === 'cancelled') return false
-      }
-      get().flushActiveEditorSync()
-      const annotationFlush = await get().flushDocumentAnnotations()
-      if (!annotationFlush.saved) {
-        set({ error: annotationFlush.error || '标注同步未完成，无法安全切换标签页' })
-        return false
-      }
-      if (get().isDirty) {
-        if (autoSaveTimer) {
-          clearTimeout(autoSaveTimer)
-          autoSaveTimer = null
-        }
-        const saved = await get().saveActiveFile()
-        if (!saved.saved) {
-          set({ error: '当前文件保存未完成，无法安全切换标签页' })
-          return false
-        }
-      }
-    }
-
-    const prevEditorMode = get().editorMode
-    const syncedTabs = get().openTabs.map((t) =>
-      activeFilePath && t.path === activeFilePath ? { ...t, editorMode: prevEditorMode } : t
-    )
-    const nextMru = [tabPath, ...get().mruTabOrder.filter((p) => p !== tabPath)]
-    set({
-      openTabs: syncedTabs,
-      mruTabOrder: nextMru,
-      activeTabPath: tabPath,
-      // 激活目标是网页标签时同步最近激活 id；新标签页不动它，
-      // 这样文件/新标签页显示期间 editorWebActiveId 仍指向最近的网页（保活挂载依据）
-      ...(isWebTabPath(tabPath) ? { editorWebActiveId: webTabIdOf(tabPath) } : {}),
-      activeFilePath: null,
-      activeFileContent: '',
-      activeFileCategory: null,
-      activeFileDataUrl: null,
-      activeFileUrl: null,
-      activeFileMime: null,
-      activeFileSize: null,
-      activeFileOversized: false,
-      activeAnnotationCount: 0,
-      isDirty: false,
-      saveStatus: 'saved',
-      lastSavedAt: null,
-      conflictDiskContent: null,
-      gitBaselinePath: null,
-      gitBaselineStatus: 'idle',
-      gitBaselineSha: null,
-      gitBaselineContent: null,
-      error: null
-    })
-    // 激活目标是网页标签时立即写持久化：网页已加载完成后纯切换无任何元数据回流，
-    // 防抖持久化不会触发，activePath 会一直停留在上一份文件——重启/切工作区
-    // 恢复出的激活标签就错了。新标签页不落盘（不可恢复），沿用旧语义。
-    if (isWebTabPath(tabPath)) {
-      persistWorkspaceTabs(workspacePath, syncedTabs, tabPath)
-    }
-    return true
-  },
+  ...createTabActions(set, get, isLegacy, panePersistence, clearPendingAutoSave),
 
   createUntitledNote: async () => {
     const { openTabs, fileTree } = get()
@@ -3134,320 +1742,6 @@ async function reconcileActiveFileWithTree(
       name = `未命名笔记-${index}.md`
     }
     return get().createFile('', name)
-  },
-
-  setQuickOpenOpen: (open, anchorRect = null) =>
-    set({ isQuickOpenOpen: open, quickOpenAnchorRect: open ? anchorRect : null }),
-
-  promoteTab: (relativePath: string) => {
-    const { openTabs, workspacePath, activeFilePath } = get()
-    const target = openTabs.find((t) => t.path === relativePath)
-    if (!target || !target.isPreview) return
-    const nextTabs = openTabs.map((t) =>
-      t.path === relativePath ? { ...t, isPreview: false } : t
-    )
-    set({ openTabs: nextTabs })
-    persistWorkspaceTabs(workspacePath, nextTabs, activeFilePath)
-  },
-
-  togglePinTab: (relativePath: string) => {
-    const { openTabs, workspacePath, activeFilePath } = get()
-    const target = openTabs.find((t) => t.path === relativePath)
-    if (!target) return
-    const nextPinned = !target.isPinned
-    const updated = openTabs.map((t) =>
-      t.path === relativePath
-        ? { ...t, isPinned: nextPinned, isPreview: nextPinned ? false : t.isPreview }
-        : t
-    )
-    const ordered = orderPinnedTabs(updated)
-    set({ openTabs: ordered })
-    persistWorkspaceTabs(workspacePath, ordered, activeFilePath)
-  },
-
-  reorderTabs: (fromPath: string, toPath: string) => {
-    if (fromPath === toPath) return
-    const { openTabs, workspacePath, activeFilePath } = get()
-    const srcIdx = openTabs.findIndex((t) => t.path === fromPath)
-    const dstIdx = openTabs.findIndex((t) => t.path === toPath)
-    if (srcIdx === -1 || dstIdx === -1) return
-    // 固定区与普通区隔离排序
-    if (openTabs[srcIdx].isPinned !== openTabs[dstIdx].isPinned) return
-    const next = [...openTabs]
-    const [moved] = next.splice(srcIdx, 1)
-    next.splice(dstIdx, 0, moved)
-    set({ openTabs: next })
-    persistWorkspaceTabs(workspacePath, next, activeFilePath)
-  },
-
-  closeTab: async (relativePath: string, options?: { force?: boolean }) => {
-    const { workspacePath, activeFilePath, activeTabPath, openTabs, mruTabOrder, closedTabHistory } = get()
-    const closedIdx = openTabs.findIndex((t) => t.path === relativePath)
-    if (closedIdx === -1) return 'closed'
-
-    // 虚拟标签跳过文档保存、标注同步与文档快照清理。
-    // 网页标签（P0-7）：进入「最近关闭」历史并暂存快照，Ctrl+Shift+T 可恢复；
-    // 新标签页没有可恢复的内容，仍不入栈。
-    const isVirtualNewTab = isVirtualTabPath(relativePath)
-    const isWebTab = isWebTabPath(relativePath)
-    const closingActive = activeTabPath === relativePath
-    if (closingActive && !isVirtualNewTab && activeFilePath) {
-      if (!options?.force && get().saveStatus === 'conflict') {
-        return 'needs-confirm'
-      }
-      if (get().htmlVisualEditing || get().htmlEditLeaveGuard) {
-        const leaveGuard = get().htmlEditLeaveGuard
-        if (!leaveGuard) {
-          set({ error: '可视化编辑尚未就绪，无法关闭标签页' })
-          return 'cancelled'
-        }
-        const decision = await leaveGuard()
-        if (decision === 'cancelled') return 'cancelled'
-      }
-      get().flushActiveEditorSync()
-      const annotationFlush = await get().flushDocumentAnnotations()
-      if (!annotationFlush.saved && !options?.force) {
-        set({ error: annotationFlush.error || '标注同步未完成，无法安全关闭标签页' })
-        return 'cancelled'
-      }
-      if (get().isDirty && !options?.force) {
-        if (autoSaveTimer) {
-          clearTimeout(autoSaveTimer)
-          autoSaveTimer = null
-        }
-        if (get().saveStatus === 'conflict') return 'needs-confirm'
-        const saved = await get().saveActiveFile()
-        if (!saved.saved) return 'needs-confirm'
-      }
-    }
-
-    const nextTabs = openTabs.filter((t) => t.path !== relativePath)
-    const nextMru = mruTabOrder.filter((p) => p !== relativePath)
-    if (workspacePath && !isVirtualNewTab) {
-      clearDocSnapshot(normalizeDocKey(workspacePath, relativePath))
-    }
-    const nextClosed = isVirtualNewTab
-      ? isWebTab
-        ? [relativePath, ...closedTabHistory.filter((p) => p !== relativePath)].slice(0, 20)
-        : closedTabHistory
-      : [relativePath, ...closedTabHistory.filter((p) => p !== relativePath)].slice(0, 20)
-
-    // 网页标签：删除运行快照前暂存进 closedWebTabSnapshots（重开恢复依据）；
-    // 被关闭的是最近激活网页时将 editorWebActiveId 置空
-    const webTabPatch = isWebTabPath(relativePath)
-      ? (() => {
-          const tabId = webTabIdOf(relativePath)
-          const nextEditorWebTabs = { ...get().editorWebTabs }
-          const closingSnapshot = nextEditorWebTabs[tabId]
-          const nextClosedSnapshots = { ...get().closedWebTabSnapshots }
-          if (closingSnapshot) {
-            nextClosedSnapshots[relativePath] = { ...closingSnapshot }
-          }
-          delete nextEditorWebTabs[tabId]
-          // 容量与 closedTabHistory 同步裁剪：历史淘汰的条目快照一并释放
-          const closedSet = new Set(nextClosed)
-          for (const key of Object.keys(nextClosedSnapshots)) {
-            if (!closedSet.has(key)) delete nextClosedSnapshots[key]
-          }
-          return {
-            editorWebTabs: nextEditorWebTabs,
-            closedWebTabSnapshots: nextClosedSnapshots,
-            ...(get().editorWebActiveId === tabId ? { editorWebActiveId: null } : {})
-          }
-        })()
-      : {}
-
-    set({
-      openTabs: nextTabs,
-      mruTabOrder: nextMru,
-      closedTabHistory: nextClosed,
-      ...webTabPatch
-    })
-
-    if (closingActive) {
-      const nextPath = pickFallbackTabPath(nextTabs, nextMru, closedIdx)
-      if (nextPath) {
-        // 清空当前脏状态再切走，避免 openFile/activateTab 再次保存刚关闭的文件
-        set({ isDirty: false, saveStatus: 'saved', conflictDiskContent: null })
-        const opened = await get().activateTab(nextPath)
-        if (opened) return 'closed'
-      }
-      set({
-        activeFilePath: null,
-        activeTabPath: null,
-        activeFileContent: '',
-        activeFileCategory: null,
-        activeFileDataUrl: null,
-        activeFileUrl: null,
-        activeFileMime: null,
-        activeFileSize: null,
-        activeFileOversized: false,
-        isDirty: false,
-        saveStatus: 'saved',
-        lastSavedAt: null,
-        conflictDiskContent: null,
-        gitBaselinePath: null,
-        gitBaselineStatus: 'idle',
-        gitBaselineSha: null,
-        gitBaselineContent: null
-      })
-      persistWorkspaceTabs(workspacePath, nextTabs, null)
-      void storeDeletePref('workbench_lastActiveFilePath')
-    } else {
-      persistWorkspaceTabs(workspacePath, nextTabs, activeTabPath)
-    }
-    return 'closed'
-  },
-
-  closeOtherTabs: async (keepPath: string) => {
-    const { openTabs, activeTabPath } = get()
-    const toClose = openTabs.filter((t) => t.path !== keepPath && !t.isPinned).map((t) => t.path)
-    if (!toClose.length) return
-    if (activeTabPath !== keepPath) {
-      const ok = await get().activateTab(keepPath)
-      if (!ok) return
-    }
-    const remaining = get().openTabs.filter((t) => t.path === keepPath || t.isPinned)
-    // 可恢复集合：真实文件 + 网页标签（P0-7）；新标签页无可恢复内容不入栈
-    const closedFiles = toClose.filter((p) => !isVirtualTabPath(p) || isWebTabPath(p))
-    const nextClosed = [
-      ...closedFiles.reverse(),
-      ...get().closedTabHistory.filter((p) => !toClose.includes(p))
-    ].slice(0, 20)
-    // 被关闭的网页标签同步删除快照（编辑区宿主的运行时清理依赖 editorWebTabs 收缩信号）
-    const nextEditorWebTabs = { ...get().editorWebTabs }
-    const nextClosedSnapshots = { ...get().closedWebTabSnapshots }
-    let editorWebActiveId = get().editorWebActiveId
-    for (const p of toClose) {
-      if (!isWebTabPath(p)) continue
-      const tabId = webTabIdOf(p)
-      const closingSnapshot = nextEditorWebTabs[tabId]
-      if (closingSnapshot) nextClosedSnapshots[p] = { ...closingSnapshot }
-      delete nextEditorWebTabs[tabId]
-      if (editorWebActiveId === tabId) editorWebActiveId = null
-    }
-    const closedSet = new Set(nextClosed)
-    for (const key of Object.keys(nextClosedSnapshots)) {
-      if (!closedSet.has(key)) delete nextClosedSnapshots[key]
-    }
-    set({
-      openTabs: remaining,
-      mruTabOrder: get().mruTabOrder.filter((p) => remaining.some((t) => t.path === p)),
-      closedTabHistory: nextClosed,
-      editorWebTabs: nextEditorWebTabs,
-      closedWebTabSnapshots: nextClosedSnapshots,
-      editorWebActiveId
-    })
-    persistWorkspaceTabs(get().workspacePath, remaining, get().activeTabPath)
-  },
-
-  closeRightTabs: async (fromPath: string) => {
-    const { openTabs, activeTabPath } = get()
-    const idx = openTabs.findIndex((t) => t.path === fromPath)
-    if (idx === -1) return
-    const rightPaths = openTabs
-      .slice(idx + 1)
-      .filter((t) => !t.isPinned)
-      .map((t) => t.path)
-    if (!rightPaths.length) return
-    if (activeTabPath && rightPaths.includes(activeTabPath)) {
-      const ok = await get().activateTab(fromPath)
-      if (!ok) return
-    }
-    const rightSet = new Set(rightPaths)
-    const remaining = get().openTabs.filter((t) => !rightSet.has(t.path))
-    const closedFiles = rightPaths.filter((p) => !isVirtualTabPath(p) || isWebTabPath(p))
-    const nextClosed = [
-      ...closedFiles.reverse(),
-      ...get().closedTabHistory.filter((p) => !rightSet.has(p))
-    ].slice(0, 20)
-    // 被关闭的网页标签同步删除快照（同 closeOtherTabs）
-    const nextEditorWebTabs = { ...get().editorWebTabs }
-    const nextClosedSnapshots = { ...get().closedWebTabSnapshots }
-    let editorWebActiveId = get().editorWebActiveId
-    for (const p of rightPaths) {
-      if (!isWebTabPath(p)) continue
-      const tabId = webTabIdOf(p)
-      const closingSnapshot = nextEditorWebTabs[tabId]
-      if (closingSnapshot) nextClosedSnapshots[p] = { ...closingSnapshot }
-      delete nextEditorWebTabs[tabId]
-      if (editorWebActiveId === tabId) editorWebActiveId = null
-    }
-    const closedSet = new Set(nextClosed)
-    for (const key of Object.keys(nextClosedSnapshots)) {
-      if (!closedSet.has(key)) delete nextClosedSnapshots[key]
-    }
-    set({
-      openTabs: remaining,
-      mruTabOrder: get().mruTabOrder.filter((p) => !rightSet.has(p)),
-      closedTabHistory: nextClosed,
-      editorWebTabs: nextEditorWebTabs,
-      closedWebTabSnapshots: nextClosedSnapshots,
-      editorWebActiveId
-    })
-    persistWorkspaceTabs(get().workspacePath, remaining, get().activeTabPath)
-  },
-
-  closeSavedTabs: async () => {
-    const { openTabs, activeFilePath, activeTabPath, isDirty } = get()
-    const keepActiveBecauseDirty = Boolean(activeFilePath && isDirty)
-    const toClose = openTabs
-      .filter((t) => !t.isPinned && !(keepActiveBecauseDirty && t.path === activeTabPath))
-      .map((t) => t.path)
-    if (!toClose.length) return
-    for (const path of toClose) {
-      const res = await get().closeTab(path)
-      if (res === 'cancelled') break
-    }
-  },
-
-  closeAllTabs: async () => {
-    const { openTabs } = get()
-    const targets = openTabs.filter((t) => !t.isPinned).map((t) => t.path)
-    for (const path of targets) {
-      const res = await get().closeTab(path)
-      if (res === 'cancelled' || res === 'needs-confirm') break
-    }
-  },
-
-  reopenLastClosedTab: async () => {
-    const { workspacePath, closedTabHistory, fileTree } = get()
-    if (!workspacePath || !closedTabHistory.length) return false
-    const validPaths = collectTreePaths(fileTree, new Set<string>())
-    const nextHistory = [...closedTabHistory]
-    while (nextHistory.length > 0) {
-      const candidate = nextHistory.shift()!
-      // 网页标签（P0-7）：不经文件树校验，用暂存快照重建——
-      // 标题/图标/缩放/静音随快照恢复，页面从该网址重新加载
-      if (isWebTabPath(candidate)) {
-        const snapshot = get().closedWebTabSnapshots[candidate]
-        set({ closedTabHistory: nextHistory })
-        if (snapshot) {
-          const nextClosedSnapshots = { ...get().closedWebTabSnapshots }
-          delete nextClosedSnapshots[candidate]
-          set({ closedWebTabSnapshots: nextClosedSnapshots })
-          const opened = get().openWebTab(snapshot.url, {
-            source: 'user',
-            seed: {
-              title: snapshot.title,
-              favicon: snapshot.favicon,
-              zoomFactor: snapshot.zoomFactor
-            }
-          })
-          if (opened && snapshot.audioMuted === true) {
-            const tabId = webTabIdOf(opened)
-            get().updateEditorWebTab(tabId, (t) => ({ ...t, audioMuted: true }))
-          }
-          return Boolean(opened)
-        }
-        continue
-      }
-      if (!validPaths.has(candidate)) continue
-      set({ closedTabHistory: nextHistory })
-      return get().openFile(candidate, { forcePermanent: true })
-    }
-    set({ closedTabHistory: [] })
-    return false
   },
 
   saveActiveFile: async () => {
@@ -4821,6 +3115,8 @@ async function reconcileActiveFileWithTree(
     }
 
     externalFsInFlight = true
+    const ownerRefresh = get().activeFileReadOnly ? null : Promise.withResolvers<void>()
+    if (ownerRefresh) ownerRefreshes.set(paneId, ownerRefresh.promise)
     try {
       let targetRoot: string | null = workspaceRoot
       while (targetRoot) {
@@ -4828,6 +3124,9 @@ async function reconcileActiveFileWithTree(
         const activeRoot = get().workspacePath
         if (!activeRoot || normalize(targetRoot) !== normalize(activeRoot)) break
 
+        // 同仓库的其他面板会在读盘期间广播新树，改名比对必须保留本次刷新前的树。
+        const previousTree = get().fileTree
+        const writer = get().activeFileLeaseOwner
         const res = await window.api.workbench.readTree(activeRoot, {
           includeHidden: get().showHiddenFiles
         })
@@ -4837,9 +3136,8 @@ async function reconcileActiveFileWithTree(
         void get().refreshGitStatus()
         void get().refreshGitBaseline()
 
-        const previousTree = get().fileTree
         const { tree: nextTree, refreshPaths } = mergeExpandedLazyNodes(
-          previousTree,
+          get().fileTree,
           res.data,
           get().expandedFolderIds
         )
@@ -4854,10 +3152,16 @@ async function reconcileActiveFileWithTree(
         const reconciled = await reconcileMindmaps(activeRoot, nextTree)
         if (get().workspacePath !== activeRoot) break
 
-        await reconcileActiveFileWithTree(activeRoot, previousTree, nextTree, reconciled?.relinks ?? [])
+        await reconcileActiveFileWithTree(activeRoot, previousTree, nextTree, reconciled?.relinks ?? [], {
+          ownerRefresh: !ownerRefresh && writer ? ownerRefreshes.get(writer) : undefined
+        })
         targetRoot = externalFsPendingWorkspace
       }
     } finally {
+      if (ownerRefresh) {
+        ownerRefresh.resolve()
+        if (ownerRefreshes.get(paneId) === ownerRefresh.promise) ownerRefreshes.delete(paneId)
+      }
       externalFsInFlight = false
     }
   },
@@ -4897,43 +3201,6 @@ async function reconcileActiveFileWithTree(
     if (searchTimer) clearTimeout(searchTimer)
     currentSearchSeq++
     set({ searchQuery: '', isSearching: false, searchResults: [] })
-  },
-
-  loadWorkspaceTags: async () => {
-    const { workspacePath } = get()
-    if (!workspacePath) {
-      propagateRepoPatch({ workspaceTags: [] })
-      return
-    }
-    try {
-      const res = await window.api.workbench.getWorkspaceTags(workspacePath)
-      if (res.success && res.data) {
-        propagateRepoPatch({ workspaceTags: res.data })
-      }
-    } catch (err) {
-      console.error('[workbenchStore] loadWorkspaceTags failed:', err)
-    }
-  },
-
-  loadWorkspaceLinks: async () => {
-    const { workspacePath } = get()
-    if (!workspacePath) {
-      propagateRepoPatch({ workspaceLinks: [] })
-      return
-    }
-    try {
-      const res = await window.api.workbench.getWorkspaceLinks(workspacePath)
-      if (res.success && res.data && get().workspacePath === workspacePath) {
-        propagateRepoPatch({ workspaceLinks: res.data })
-      }
-    } catch (err) {
-      console.error('[workbenchStore] loadWorkspaceLinks failed:', err)
-    }
-  },
-
-  setFileSort: (pref: WorkbenchSortPreference) => {
-    set({ fileSort: pref })
-    void storeSetPref('workbench_fileSort', pref)
   },
 
   setLeftPaneWidth: (width: number, persist = true) => {
@@ -5047,584 +3314,7 @@ async function reconcileActiveFileWithTree(
 
   setPendingMindmapSelection: (selection) => set({ pendingMindmapSelection: selection }),
 
-  openConversationInAiSidebar: (platformId, url) => {
-    // 面板只在 legacy（文档工作台）渲染；free 面板复用组件族时会取到本 store，
-    // 必须拒绝路由——否则静默改写 legacy 面板清单且用户看不到任何落点。
-    if (!isLegacy) return
-    // 来源会话的平台由 URL 蕴含：路由落到该平台的 AI 实例（不存在则创建），
-    // 主栏零打扰语义与「在侧边栏 AI 中提问」一致。
-    const target = get().routeKbPanel('ai', { platform: platformId })
-    if (!target) return
-    set({ pendingConversationOpen: { platformId, url, token: Date.now(), target } })
-  },
-
-  toggleSidebar: (open) => {
-    const next = typeof open === 'boolean' ? open : !get().sidebarOpen
-    // 零实例时打开侧边栏需播种默认主栏面板（网页 AI），否则用户面对空白容器
-    if (next && !get().kbPrimary.current && Object.keys(get().kbPanels).length === 0) {
-      const fallbackPlatform = useAppStore.getState().models[0]?.id
-      get().createKbPanel('ai', { platform: fallbackPlatform, place: 'primary' })
-      set({ sidebarOpen: true })
-      persistKbPanels(get, storeSetPref)
-      reconcileNarrow('secondary-opened')
-      return
-    }
-    set({ sidebarOpen: next })
-    persistKbPanels(get, storeSetPref)
-    reconcileNarrow(next ? 'secondary-opened' : 'secondary-closed')
-  },
-
-  // ── 面板实例操作（主/副双栏 redesign，路由矩阵见 dev-plan） ──
-
-  createKbPanel: (kind, opts) => {
-    if (!isLegacy) return null
-    const state = get()
-    // 全局查重：单例类型（浏览器/终端/导图）在任何路径都不可产生重复实例；
-    // AI 面板不做同平台查重——平台是面板内可切换的会话身份而非实例身份，
-    // 多开对照场景下出现同平台冗余实例是可接受的用户选择（可手动销毁）。
-    // 命中时返回既有实例 id，不做位置变更（位置裁决归路由/切换调用方）。
-    if (kind === 'browser' || kind === 'terminal' || kind === 'mindmap') {
-      const existing = Object.values(state.kbPanels).find((p) => p.kind === kind)
-      if (existing) return existing.id
-    }
-    const now = Date.now()
-    const instance: KbPanelInstance = {
-      id: `kbp-${now.toString(36)}-${(++kbPanelSeqCounter).toString(36)}`,
-      kind,
-      createdAt: now,
-      lastActiveAt: now
-    }
-    if (kind === 'ai') {
-      instance.platform = opts?.platform ?? useAppStore.getState().models[0]?.id
-    }
-    if (kind === 'agent') {
-      instance.agentSessionKey = `kb-panel-${instance.id}`
-    }
-    const place = opts?.place ?? 'secondary'
-    set((s) => {
-      const next: Partial<WorkbenchStoreState> = {
-        kbPanels: { ...s.kbPanels, [instance.id]: instance }
-      }
-      if (place === 'primary') {
-        const positioned = positionAsPrimary(s, instance)
-        next.kbPrimary = positioned.kbPrimary
-        next.kbSecondary = positioned.kbSecondary
-        next.sidebarOpen = true
-      } else {
-        // 副栏创建：激活之并展开副栏（路由/新建语义统一）
-        const order = [...s.kbSecondary.order, instance.id]
-        next.kbSecondary = { ...s.kbSecondary, order, activeId: instance.id, open: true }
-        next.sidebarOpen = true
-        next.secondaryAutoCollapsed = false
-      }
-      return next
-    })
-    persistKbPanels(get, storeSetPref)
-    reconcileNarrow(place === 'secondary' ? 'secondary-opened' : 'resize')
-    return instance.id
-  },
-
-  disposePanel: (panelId) => {
-    if (!isLegacy) return
-    const state = get()
-    const panel = state.kbPanels[panelId]
-    if (!panel) return
-    // 销毁是显式动作而非 React 生命周期的副产品：先执行注册的清理器
-    //（governor 注销/Agent 实例 store 清理/终端 PTY kill），再摘除引用。
-    runKbPanelDisposer(panelId)
-    set((s) => {
-      const panels = { ...s.kbPanels }
-      delete panels[panelId]
-      const cache: Partial<Record<KbPanelKind, string>> = { ...s.kbPrimary.cache }
-      for (const [kind, pid] of Object.entries(cache)) {
-        if (pid === panelId) delete cache[kind as KbPanelKind]
-      }
-      const order = s.kbSecondary.order.filter((id) => id !== panelId)
-      const activeId =
-        s.kbSecondary.activeId === panelId ? order[order.length - 1] ?? null : s.kbSecondary.activeId
-      const panelBrowser = { ...s.panelBrowser }
-      delete panelBrowser[panelId]
-      const panelTerminal = { ...s.panelTerminal }
-      delete panelTerminal[panelId]
-      return {
-        kbPanels: panels,
-        // 销毁主栏当前后从缓存递补最近活跃实例——主栏只要有可用面板就不停留空态
-        kbPrimary: promoteLatestCacheEntry(
-          {
-            current: s.kbPrimary.current === panelId ? null : s.kbPrimary.current,
-            cache
-          },
-          panels
-        ),
-        kbSecondary: { ...s.kbSecondary, order, activeId },
-        panelBrowser,
-        panelTerminal,
-        focusFlash: s.focusFlash?.panelId === panelId ? null : s.focusFlash
-      }
-    })
-    // 孤儿防护全量校验：每个实例必在 primary.current/cache/secondary.order 三者之一中可达，
-    // 交换/收编/切换任何路径都不得产生无引用实例；发现即降级副栏尾部修复并告警。
-    repairOrphanPanels(get, set)
-    persistKbPanels(get, storeSetPref)
-    reconcileNarrow('resize')
-  },
-
-  switchPrimaryType: (kind, opts) => {
-    if (!isLegacy) return null
-    const state = get()
-    const currentId = state.kbPrimary.current
-    const currentPanel = currentId ? state.kbPanels[currentId] : undefined
-    if (currentPanel?.kind === kind) {
-      // 已是目标类型：闪烁聚焦反馈即可（AI 平台粒度差异不强制新建）
-      set({ focusFlash: { panelId: currentPanel.id, at: Date.now() } })
-      return currentPanel.id
-    }
-    const cachedId = state.kbPrimary.cache[kind]
-    const cachedPanel = cachedId ? state.kbPanels[cachedId] : undefined
-    if (cachedPanel) {
-      // 缓存命中：旧当前降级缓存（保活语义延续），恢复缓存实例为当前
-      set((s) => {
-        const base: WorkbenchStoreState = {
-          ...s,
-          kbPrimary: { ...s.kbPrimary, cache: { ...s.kbPrimary.cache } }
-        }
-        delete base.kbPrimary.cache[kind]
-        const demoted = demotePrimaryToCache(base)
-        demoted.kbPrimary.current = cachedPanel.id
-        demoted.kbPrimary.cache[kind] = cachedPanel.id
-        touchInstance(demoted, cachedPanel.id)
-        return { kbPrimary: demoted.kbPrimary, kbSecondary: demoted.kbSecondary, kbPanels: demoted.kbPanels }
-      })
-      persistKbPanels(get, storeSetPref)
-      set({ focusFlash: { panelId: cachedPanel.id, at: Date.now() } })
-      return cachedPanel.id
-    }
-    // 未命中缓存 → 全局查重收编：AI 按平台、单例按类型、Agent 多实例按最近活跃。
-    // 实例在副栏则收编升入主栏（AI 与单例同一套位置迁移语义，位置迁移非复制）。
-    let adopted: KbPanelInstance | undefined
-    if (kind === 'ai') {
-      const platform = opts?.platform
-      const pool = Object.values(state.kbPanels).filter(
-        (p) => p.kind === 'ai' && (!platform || p.platform === platform) && state.kbSecondary.order.includes(p.id)
-      )
-      adopted = platform
-        ? pool.find((p) => p.platform === platform)
-        : pool.sort((a, b) => b.lastActiveAt - a.lastActiveAt)[0]
-    } else if (kind === 'agent') {
-      adopted = Object.values(state.kbPanels)
-        .filter((p) => p.kind === 'agent' && state.kbSecondary.order.includes(p.id))
-        .sort((a, b) => b.lastActiveAt - a.lastActiveAt)[0]
-    } else {
-      adopted = Object.values(state.kbPanels).find(
-        (p) => p.kind === kind && state.kbSecondary.order.includes(p.id)
-      )
-    }
-    if (adopted) {
-      set((s) => {
-        const positioned = positionAsPrimary(s, adopted as KbPanelInstance)
-        touchInstance(positioned, (adopted as KbPanelInstance).id)
-        return { kbPrimary: positioned.kbPrimary, kbSecondary: positioned.kbSecondary, kbPanels: positioned.kbPanels }
-      })
-      persistKbPanels(get, storeSetPref)
-      reconcileNarrow('resize')
-      set({ focusFlash: { panelId: adopted.id, at: Date.now() } })
-      return adopted.id
-    }
-    // 都不存在：新建实例落主栏
-    return get().createKbPanel(kind, { platform: opts?.platform, place: 'primary' })
-  },
-
-  activateSecondaryPanel: (panelId, opts) => {
-    const state = get()
-    if (!state.kbPanels[panelId] || !state.kbSecondary.order.includes(panelId)) return
-    set((s) => ({
-      kbSecondary: { ...s.kbSecondary, activeId: panelId, open: true },
-      sidebarOpen: opts?.ensureSidebarVisible ? true : s.sidebarOpen,
-      secondaryAutoCollapsed: false
-    }))
-    touchPanelRecord(get, set, panelId)
-    persistKbPanels(get, storeSetPref)
-    reconcileNarrow('secondary-opened')
-  },
-
-  toggleSecondaryOpen: (open) => {
-    const next = typeof open === 'boolean' ? open : !get().kbSecondary.open
-    set((s) => ({
-      kbSecondary: { ...s.kbSecondary, open: next },
-      secondaryAutoCollapsed: false
-    }))
-    persistKbPanels(get, storeSetPref)
-    reconcileNarrow(next ? 'secondary-opened' : 'secondary-closed')
-  },
-
-  setKbPrimaryWidth: (width, persist = true) => {
-    const clamped = Math.round(Math.min(KB_PRIMARY_WIDTH_MAX, Math.max(KB_PRIMARY_WIDTH_MIN, width)))
-    set({ kbPrimaryWidth: clamped })
-    if (persist) persistKbPanels(get, storeSetPref)
-  },
-
-  movePanelToPrimary: (panelId) => {
-    if (!isLegacy) return
-    const state = get()
-    const panel = state.kbPanels[panelId]
-    if (!panel || !state.kbSecondary.order.includes(panelId)) return
-    const demotedId = state.kbPrimary.current
-    // 交换语义（spec「双向保活」）：被换下的主栏面板补进 dock 原位——进缓存会让
-    // 「移至主侧边栏」在用户视角变成单向吞并（demoted 面板从 dock 消失），违背菜单承诺
-    const vacatedIndex = state.kbSecondary.order.indexOf(panelId)
-    set((s) => {
-      const positioned = positionAsPrimary(s, panel)
-      touchInstance(positioned, panelId)
-      if (demotedId && demotedId !== panelId && positioned.kbPanels[demotedId]) {
-        // demoted 实例从缓存中取出（它不再是主栏轮换保活位），落到被移面板腾出的 dock 原位
-        const cache = { ...positioned.kbPrimary.cache }
-        for (const [kind, pid] of Object.entries(cache)) {
-          if (pid === demotedId) delete cache[kind as KbPanelKind]
-        }
-        positioned.kbPrimary = { ...positioned.kbPrimary, cache }
-        const order = positioned.kbSecondary.order.filter((id) => id !== demotedId)
-        const insertAt = Math.min(Math.max(vacatedIndex, 0), order.length)
-        order.splice(insertAt, 0, demotedId)
-        positioned.kbSecondary = {
-          ...positioned.kbSecondary,
-          order,
-          activeId: positioned.kbSecondary.activeId ?? demotedId
-        }
-      }
-      return {
-        kbPrimary: positioned.kbPrimary,
-        kbSecondary: positioned.kbSecondary,
-        kbPanels: positioned.kbPanels,
-        // 交换不强制展开副栏：副栏折叠态下被降级实例进 dock（保持折叠），尊重用户的折叠意图
-        focusFlash: demotedId ? { panelId: demotedId, at: Date.now() } : s.focusFlash
-      }
-    })
-    persistKbPanels(get, storeSetPref)
-    reconcileNarrow('resize')
-  },
-
-
-  movePanelToSecondary: (panelId) => {
-    if (!isLegacy) return
-    const state = get()
-    const panel = state.kbPanels[panelId]
-    if (!panel) return
-    if (state.kbSecondary.order.includes(panelId)) {
-      // 已在副栏：激活即可
-      get().activateSecondaryPanel(panelId, { ensureSidebarVisible: true })
-      return
-    }
-    const isCurrent = state.kbPrimary.current === panelId
-    const inCache = Object.values(state.kbPrimary.cache).includes(panelId)
-    if (!isCurrent && !inCache) return
-    set((s) => {
-      const cache = { ...s.kbPrimary.cache }
-      for (const [kind, pid] of Object.entries(cache)) {
-        if (pid === panelId) delete cache[kind as KbPanelKind]
-      }
-      const order = insertIntoSecondary(s.kbSecondary.order, panelId)
-      const nextPrimary = promoteLatestCacheEntry(
-        { current: isCurrent ? null : s.kbPrimary.current, cache },
-        s.kbPanels
-      )
-      return {
-        kbPrimary: nextPrimary,
-        kbSecondary: { ...s.kbSecondary, order, activeId: panelId, open: true },
-        sidebarOpen: true,
-        secondaryAutoCollapsed: false
-      }
-    })
-    touchPanelRecord(get, set, panelId)
-    persistKbPanels(get, storeSetPref)
-    reconcileNarrow('secondary-opened')
-  },
-
-  touchKbPanel: (panelId) => {
-    touchPanelRecord(get, set, panelId)
-  },
-
-  setPanelPlatform: (panelId, platform) => {
-    if (!isLegacy) return
-    const panel = get().kbPanels[panelId]
-    if (!panel || panel.kind !== 'ai' || panel.platform === platform) return
-    set((s) => ({
-      kbPanels: {
-        ...s.kbPanels,
-        [panelId]: { ...panel, platform, lastActiveAt: Date.now() }
-      }
-    }))
-    persistKbPanels(get, storeSetPref)
-  },
-
-  routeKbPanel: (kind, opts) => {
-    if (!isLegacy) return null
-    const state = get()
-    // 候选选择：AI 按平台；Agent 取最近活跃实例；单例取唯一实例。
-    let candidate: KbPanelInstance | undefined
-    if (kind === 'ai') {
-      const pool = Object.values(state.kbPanels).filter(
-        (p) => p.kind === 'ai' && p.id !== opts?.excludePanelId && (!opts?.platform || p.platform === opts.platform)
-      )
-      candidate = pool.sort((a, b) => b.lastActiveAt - a.lastActiveAt)[0]
-    } else if (kind === 'agent') {
-      candidate = Object.values(state.kbPanels)
-        .filter((p) => p.kind === 'agent')
-        .sort((a, b) => b.lastActiveAt - a.lastActiveAt)[0]
-    } else {
-      candidate = Object.values(state.kbPanels).find((p) => p.kind === kind)
-    }
-    const chatRoute = kind === 'ai' || kind === 'agent'
-    if (candidate) {
-      // 实例位置 × 路由落点矩阵
-      if (state.kbPrimary.current === candidate.id) {
-        // 主栏当前：flash 聚焦
-        set({ focusFlash: { panelId: candidate.id, at: Date.now() } })
-        if (!state.sidebarOpen) {
-          set({ sidebarOpen: true })
-          persistKbPanels(get, storeSetPref)
-        }
-        touchPanelRecord(get, set, candidate.id)
-        return candidate.id
-      }
-      if (state.kbSecondary.order.includes(candidate.id)) {
-        // 副栏（激活中/非激活/折叠 dock-only）：激活之并展开副栏
-        set({ focusFlash: { panelId: candidate.id, at: Date.now() } })
-        get().activateSecondaryPanel(candidate.id, { ensureSidebarVisible: true })
-        return candidate.id
-      }
-      const inCache = Object.values(state.kbPrimary.cache).includes(candidate.id)
-      if (inCache) {
-        if (chatRoute) {
-          // AI/Agent 路由：迁移到副栏并激活——零打扰/可见性/身份唯一三者同时成立
-          set((s) => {
-            const cache = { ...s.kbPrimary.cache }
-            for (const [k, pid] of Object.entries(cache)) {
-              if (pid === candidate!.id) delete cache[k as KbPanelKind]
-            }
-            const order = s.kbSecondary.order.includes(candidate!.id)
-              ? s.kbSecondary.order
-              : [...s.kbSecondary.order, candidate!.id]
-            return {
-              kbPrimary: { ...s.kbPrimary, cache },
-              kbSecondary: { ...s.kbSecondary, order, activeId: candidate!.id, open: true },
-              sidebarOpen: true,
-              secondaryAutoCollapsed: false,
-              focusFlash: { panelId: candidate!.id, at: Date.now() }
-            }
-          })
-          touchPanelRecord(get, set, candidate.id)
-          persistKbPanels(get, storeSetPref)
-          reconcileNarrow('secondary-opened')
-          return candidate.id
-        }
-        // 导图/浏览器显式唤起：切回主栏当前——有意的打扰，内容归属主栏时必须可见
-        return get().switchPrimaryType(kind)
-      }
-    }
-    // 无候选实例时的处理：
-    // - AI 平台路由（opts.platform 存在）且已有 AI 实例：复用最近活跃实例就地切换平台（面板内多平台保活，实例与位置不变）；
-    // - 否则副栏创建并激活。
-    if (kind === 'ai' && opts?.platform) {
-      const pool = Object.values(state.kbPanels).filter((p) => p.kind === 'ai' && p.id !== opts?.excludePanelId)
-      const fallback = pool.sort((a, b) => b.lastActiveAt - a.lastActiveAt)[0]
-      if (fallback) {
-        get().setPanelPlatform(fallback.id, opts.platform)
-        return get().routeKbPanel(kind, { ...opts, platform: undefined })
-      }
-    }
-    // 不存在：副栏创建并激活
-    return get().createKbPanel(kind, { platform: opts?.platform, place: 'secondary' })
-  },
-
-  setPanelBrowser: (panelId, snapshot, persist = true) => {
-    set((state) => ({ panelBrowser: { ...state.panelBrowser, [panelId]: snapshot } }))
-    if (persist) persistKbPanelsDebounced(get, storeSetPref)
-  },
-
-  setPanelTerminal: (panelId, snapshot, persist = true) => {
-    set((state) => ({ panelTerminal: { ...state.panelTerminal, [panelId]: snapshot } }))
-    if (persist) persistKbPanelsDebounced(get, storeSetPref)
-  },
-
-  openExternalInBrowserSlot: (url) => {
-    // 编辑区网页标签落地后：侧边栏装不下的外链统一兜底到编辑区新开网页标签，
-    // 不再回退系统浏览器（自由组合文件面板与非 http(s) 网址仍返回 false 由调用方回退）。
-    if (get().tryOpenInBrowserSlot(url)) return true
-    if (!isLegacy) return false
-    let href: string
-    try {
-      const parsed = new URL(url)
-      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
-      href = parsed.href
-    } catch {
-      return false
-    }
-    void get().openWebTab(href)
-    return true
-  },
-
-  tryOpenInBrowserSlot: (url) => {
-    if (!isLegacy) return false
-
-    let href: string
-    try {
-      const parsed = new URL(url)
-      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
-      href = parsed.href
-    } catch {
-      return false
-    }
-
-    const panelId = get().ensureBrowserPanel()
-    if (!panelId) {
-      return false
-    }
-
-    const tab: KbBrowserTabSnapshot = {
-      id: nextFreeId('tab'),
-      url: href,
-      title: '',
-      isHibernated: false,
-      hibernatedSnapshot: null
-    }
-    set((latest) => ({
-      sidebarOpen: true,
-      panelBrowser: {
-        ...latest.panelBrowser,
-        [panelId]: {
-          tabs: [...(latest.panelBrowser[panelId]?.tabs ?? []), tab],
-          activeTabId: tab.id
-        }
-      },
-      focusFlash: { panelId, at: Date.now() }
-    }))
-    persistKbPanels(get, storeSetPref)
-    return true
-  },
-
-  ensureBrowserPanel: () => {
-    // 自由工作台文件面板复用同一 store 形状，但没有右侧面板容器；
-    // 仅 legacy（文档工作台）实例提供面板创建。
-    if (!isLegacy) return null
-    // 已有浏览器单例：按位置矩阵激活/复用；否则创建
-    return get().routeKbPanel('browser')
-  },
-
-  ensureTerminalPanel: () => {
-    // 同 ensureBrowserPanel 的实例前提与位置矩阵语义；脚本运行编排经此落点
-    if (!isLegacy) return null
-    return get().routeKbPanel('terminal')
-  },
-
-  openWebTab: (url, options) => {
-    // 仅 legacy（文档工作台）编辑区支持网页标签；自由组合文件面板返回 null
-    if (!isLegacy) return null
-    const trimmed = typeof url === 'string' ? url.trim() : ''
-    const source = options?.source ?? 'user'
-    const tabId = nextFreeId('webtab')
-    const tabPath = webTabPathOf(tabId)
-    const snapshot: KbBrowserTabSnapshot = {
-      id: tabId,
-      url: trimmed,
-      title: '',
-      isHibernated: false,
-      hibernatedSnapshot: null
-    }
-    if (options?.seed?.title) snapshot.title = options.seed.title
-    if (options?.seed?.favicon) snapshot.favicon = options.seed.favicon
-    if (typeof options?.seed?.zoomFactor === 'number' && options.seed.zoomFactor !== 1) {
-      snapshot.zoomFactor = options.seed.zoomFactor
-    }
-    const current = get()
-    const baseTabs = current.openTabs
-    const newItem: WorkbenchTabItem = { path: tabPath, isPinned: false, isPreview: false }
-    let nextTabs: WorkbenchTabItem[]
-    const insertTarget = options?.insertTarget
-    const replacePath = insertTarget?.kind === 'replace' ? insertTarget.path : options?.replacePath
-    if (replacePath && baseTabs.some((t) => t.path === replacePath && !t.isPinned)) {
-      // 原位替换目标（新标签页空白页点「打开网页」的路径）
-      nextTabs = baseTabs.map((t) => (t.path === replacePath ? newItem : t))
-    } else if (insertTarget) {
-      // 拖拽落位语义与文件拖入标签栏一致（applyOpenFileTabUpdate 同款 pinned 约束）：
-      // before/after 锚定普通标签；锚是固定标签时落到固定区末尾；append 追加到普通区末尾
-      if (insertTarget.kind === 'append') {
-        nextTabs = orderPinnedTabs([...baseTabs, newItem])
-      } else {
-        const anchorIdx = baseTabs.findIndex((t) => t.path === insertTarget.path)
-        if (anchorIdx === -1) {
-          nextTabs = orderPinnedTabs([...baseTabs, newItem])
-        } else {
-          const anchor = baseTabs[anchorIdx]
-          const insertIdx = anchor.isPinned
-            ? baseTabs.filter((t) => t.isPinned).length
-            : insertTarget.kind === 'before'
-              ? anchorIdx
-              : anchorIdx + 1
-          const reordered = [...baseTabs]
-          reordered.splice(insertIdx, 0, newItem)
-          nextTabs = orderPinnedTabs(reordered)
-        }
-      }
-    } else {
-      const afterPath = options?.after ?? null
-      const anchorIdx = afterPath
-        ? baseTabs.findIndex((t) => t.path === afterPath)
-        : current.activeTabPath
-          ? baseTabs.findIndex((t) => t.path === current.activeTabPath)
-          : -1
-      if (anchorIdx >= 0 && !baseTabs[anchorIdx].isPinned) {
-        nextTabs = [...baseTabs.slice(0, anchorIdx + 1), newItem, ...baseTabs.slice(anchorIdx + 1)]
-      } else {
-        nextTabs = orderPinnedTabs([...baseTabs, newItem])
-      }
-    }
-    if (trimmed) {
-      // 历史来源标注：agent 打开的网页不进用户历史（与槽位浏览器同一意图通道）
-      markBrowserNavigation(EDITOR_BROWSER_PANE_KEY, tabId, source)
-    }
-    set((state) => ({
-      editorWebTabs: { ...state.editorWebTabs, [tabId]: snapshot },
-      openTabs: nextTabs,
-      // 原位替换时顺带从 MRU 摘除被替换的新标签页路径
-      mruTabOrder: replacePath
-        ? [tabPath, ...state.mruTabOrder.filter((p) => p !== tabPath && p !== replacePath)]
-        : [tabPath, ...state.mruTabOrder.filter((p) => p !== tabPath)]
-    }))
-    persistWorkspaceTabs(get().workspacePath, get().openTabs, get().activeTabPath)
-    // 激活复用虚拟标签分支：同一次 set 写入 editorWebActiveId，清空文件态
-    void get().activateTab(tabPath)
-    return tabPath
-  },
-
-  updateEditorWebTab: (tabId, mutate) => {
-    const current = get().editorWebTabs[tabId]
-    if (!current) return
-    const next = mutate(current)
-    if (next === current) return
-    set((state) => ({ editorWebTabs: { ...state.editorWebTabs, [tabId]: next } }))
-    persistWorkspaceTabsDebounced()
-  },
-
-  setEditorWebLoading: (map) => {
-    const prev = get().editorWebLoading
-    const prevKeys = Object.keys(prev)
-    const nextKeys = Object.keys(map)
-    if (prevKeys.length === nextKeys.length && nextKeys.every((key) => prev[key])) return
-    set({ editorWebLoading: map })
-  },
-
-  setEditorWebAudible: (map) => {
-    const prev = get().editorWebAudible
-    const prevKeys = Object.keys(prev)
-    const nextKeys = Object.keys(map)
-    if (prevKeys.length === nextKeys.length && nextKeys.every((key) => prev[key])) return
-    set({ editorWebAudible: map })
-  },
-
-  consumeConversationOpen: (token) =>
-    set((state) =>
-      state.pendingConversationOpen?.token === token ? { pendingConversationOpen: null } : state
-    ),
+  ...createKbPanelActions(set, get, isLegacy, storeSetPref, reconcileNarrow),
 
   setEditorMode: (mode: EditorMode) => {
     if (get().editorMode !== mode) {
@@ -5677,48 +3367,6 @@ async function reconcileActiveFileWithTree(
   setPptxBackgroundTheme: (theme: ReaderBackgroundTheme) => {
     set({ pptxBackgroundTheme: theme })
     void storeSetPref('workbench_pptxBgTheme', theme)
-  },
-
-  askAi: (text: string, actionType: WorkbenchAiAction, target?: string) => {
-    const trimmed = text.trim()
-    if (!trimmed) return
-
-    let formattedPrompt = trimmed
-    switch (actionType) {
-      case 'explain':
-        formattedPrompt = `请详细解释一下内容：\n\n"""\n${trimmed}\n"""`
-        break
-      case 'polish':
-        formattedPrompt = `请对以下文本进行润色，优化行文逻辑：\n\n"""\n${trimmed}\n"""`
-        break
-      case 'summarize':
-        formattedPrompt = `请提取并总结以下内容的关键要点：\n\n"""\n${trimmed}\n"""`
-        break
-      case 'ask':
-      default:
-        formattedPrompt = trimmed
-        break
-    }
-
-    // 目标面板不是 AI 实例或不存在时，经面板路由矩阵定位 AI 实例
-    //（主栏零打扰：命中主栏缓存实例迁移副栏激活）；缺省目标也走同一路由。
-    let resolvedTarget = target
-    const state = get()
-    const targetPanel = resolvedTarget ? state.kbPanels[resolvedTarget] : undefined
-    if (!targetPanel || targetPanel.kind !== 'ai' || !state.sidebarOpen) {
-      resolvedTarget = get().routeKbPanel('ai') ?? undefined
-      if (!resolvedTarget) return
-    }
-
-    // 通过 CustomEvent 通知 WorkbenchAiSidebar 注入文本；
-    // 让出一个宏任务，等刚创建/切换的槽位实例挂载并绑定监听后再派发。
-    window.setTimeout(() => {
-      window.dispatchEvent(
-        new CustomEvent('workbench:insert-prompt', {
-          detail: { prompt: formattedPrompt, target: resolvedTarget }
-        })
-      )
-    }, 0)
   },
 
   clearError: () => set({ error: null }),
@@ -6471,201 +4119,12 @@ async function reconcileActiveFileWithTree(
 }
 
 // ---------------------------------------------------------------------------
-// pane 注册表与全局监听 Hub
-// ---------------------------------------------------------------------------
-
-// dev 下 vite HMR 任何上游失效都可能使本模块重新执行，模块级 Map 会随之分裂出
-// 「幻影注册表」：组件经新代际 getOrCreate 写入的实例与编排（dispose/flushAll）
-// 读取的旧代际实例失联，回写与清理全部失效（free 工作台 file 面板初始化/写回丢失
-// 的直接根因）。经 globalThis 兜底共享注册表，确保跨代际命中同一批实例；
-// 生产构建模块只执行一次，行为不变。
-interface WorkbenchPaneRegistry {
-  stores: Map<string, UseBoundStore<StoreApi<WorkbenchStore>>>
-  hubListenersBound: boolean
-}
-
-const registryHost = globalThis as { __multichatWorkbenchPaneRegistry?: WorkbenchPaneRegistry }
-if (!registryHost.__multichatWorkbenchPaneRegistry) {
-  registryHost.__multichatWorkbenchPaneRegistry = {
-    stores: new Map<string, UseBoundStore<StoreApi<WorkbenchStore>>>(),
-    hubListenersBound: false
-  }
-}
-const workbenchPaneStores = registryHost.__multichatWorkbenchPaneRegistry.stores
-
-export function listWorkbenchPaneStores(): Array<{
-  paneId: string
-  api: UseBoundStore<StoreApi<WorkbenchStore>>
-}> {
-  return [...workbenchPaneStores.entries()].map(([paneId, api]) => ({ paneId, api }))
-}
-
-export function getWorkbenchPaneStore(paneId: string): UseBoundStore<StoreApi<WorkbenchStore>> | null {
-  return workbenchPaneStores.get(paneId) ?? null
-}
-
-/**
- * 获取或创建自由工作台文件面板的 store 实例；重复调用幂等返回同一实例。
- */
-export function getOrCreateFilePaneStore(paneId: string): UseBoundStore<StoreApi<WorkbenchStore>> {
-  const existing = workbenchPaneStores.get(paneId)
-  if (existing) return existing
-  const api = createWorkbenchPaneStore(paneId, 'free')
-  workbenchPaneStores.set(paneId, api)
-  bindWorkbenchHubListeners()
-  return api
-}
-
-function registerPaneStore(paneId: string, api: UseBoundStore<StoreApi<WorkbenchStore>>): void {
-  workbenchPaneStores.set(paneId, api)
-  bindWorkbenchHubListeners()
-}
-
-/**
- * 销毁文件面板：尽力冲刷编辑缓冲后摘除注册、释放租约与仓库引用。
- * 调用方（面板关闭流程）应在销毁前先完成确认与保存。
- */
-export function disposeFilePaneStore(paneId: string): void {
-  const api = workbenchPaneStores.get(paneId)
-  if (!api) return
-  const state = api.getState()
-  try {
-    state.flushActiveEditorSync()
-  } catch {
-    // 组件已卸载时 flusher 可能失效，不阻断销毁
-  }
-  unregisterPaneFlushers(paneId)
-  releaseAllDocLeasesForPane(paneId)
-  if (state.workspacePath) {
-    // 面板直接销毁（未走 closePaneWorkspace）时也必须注销 owner 引用计数，
-    // 否则主进程注册池泄漏该根目录的 watcher 与授权。
-    void releaseWorkspaceOwnerAdapter(state.workspacePath, paneId)
-    releaseWorkspaceRepo(state.workspacePath, paneId)
-  }
-  workbenchPaneStores.delete(paneId)
-}
-
-/**
- * 退出/关闭兜底：冲刷全部已注册文件面板的编辑缓冲并尽力落盘。
- * 仅覆盖自由工作台 pane：legacy 的精细流程（htmlEditLeaveGuard 等）由 App.tsx
- * 原有逻辑先行处理，避免重复保存。
- * 返回 false 表示至少一个面板落盘失败（调用方据此否决退出）。
- */
-export async function flushAllWorkbenchPaneBuffers(): Promise<boolean> {
-  let allSaved = true
-  for (const { paneId, api } of listWorkbenchPaneStores()) {
-    if (paneId === LEGACY_FILE_PANE_ID) continue
-    const state = api.getState()
-    try {
-      state.flushActiveEditorSync()
-    } catch {
-      allSaved = false
-      continue
-    }
-    if (state.htmlVisualEditing) continue
-    try {
-      const annotationFlush = await state.flushDocumentAnnotations()
-      if (!annotationFlush.saved) {
-        allSaved = false
-        continue
-      }
-    } catch {
-      allSaved = false
-      continue
-    }
-    if (state.isDirty) {
-      try {
-        const saved = await api.getState().saveActiveFile()
-        if (!saved.saved) allSaved = false
-      } catch {
-        allSaved = false
-      }
-    }
-  }
-  return allSaved
-}
-
-// ---- 全局监听 Hub：主进程 watcher 事件按 vault 匹配分发到各 pane ----
-// 绑定标记与注册表同源跨代际共享：监听器闭包经 listWorkbenchPaneStores() 访问共享注册表，
-// 旧代际闭包继续命中正确实例；若用模块级标记，模块重执行会叠加重复监听导致广播风暴。
-
-function normalizeRootForCompare(p: string): string {
-  return p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
-}
-
-function bindWorkbenchHubListeners(): void {
-  const registry = registryHost.__multichatWorkbenchPaneRegistry
-  if (registry?.hubListenersBound) return
-  if (registry) registry.hubListenersBound = true
-
-  // 外部文件系统变更：主进程 watcher 去抖广播，按 vault 匹配各 pane 静默重扫
-  window.api.workbench.onFsChanged((payload) => {
-    const target = normalizeRootForCompare(payload.workspaceRoot)
-    for (const { api } of listWorkbenchPaneStores()) {
-      const wp = api.getState().workspacePath
-      if (wp && normalizeRootForCompare(wp) === target) {
-        void api.getState().handleExternalFsChanged(payload.workspaceRoot)
-      }
-    }
-  })
-
-  // 双链索引快照：消除过期 path 键（幽灵反链）的唯一通道，扇出到同 vault 全部 pane
-  window.api.workbench.onLinksChanged((payload) => {
-    const target = normalizeRootForCompare(payload.workspaceRoot)
-    for (const { api } of listWorkbenchPaneStores()) {
-      const wp = api.getState().workspacePath
-      if (wp && normalizeRootForCompare(wp) === target) {
-        api.setState({ workspaceLinks: payload.links })
-      }
-    }
-  })
-
-  // 聚焦 Git 刷新：仓库级锁天然同 vault 去重；legacy pane 保持仅在 workbench 模式刷新
-  window.addEventListener('focus', () => {
-    const productMode = useAppStore.getState().productMode
-    for (const { paneId, api } of listWorkbenchPaneStores()) {
-      const state = api.getState()
-      const workspacePath = state.workspacePath
-      if (!workspacePath) continue
-      if (paneId === LEGACY_FILE_PANE_ID && productMode !== 'workbench') continue
-      const repo = getWorkspaceRepo(workspacePath)
-      const locks = repo?.locks ?? null
-      if (!locks) {
-        void state.refreshGitStatus()
-        void state.refreshGitBaseline()
-        continue
-      }
-      if (Date.now() - locks.lastGitRefreshAt >= 2500) {
-        void state.refreshGitStatus()
-        void state.refreshGitBaseline()
-        continue
-      }
-      void window.api.workbench.gitRepoStamp(workspacePath)
-        .then((res) => {
-          if (!res.success || !res.data) return
-          if (locks.lastGitRepoStamp === null) {
-            locks.lastGitRepoStamp = res.data
-            return
-          }
-          if (res.data !== locks.lastGitRepoStamp) {
-            locks.lastGitRepoStamp = res.data
-            const latest = api.getState()
-            if (latest.workspacePath === workspacePath) {
-              if (paneId !== LEGACY_FILE_PANE_ID || useAppStore.getState().productMode === 'workbench') {
-                void latest.refreshGitStatus()
-                void latest.refreshGitBaseline()
-              }
-            }
-          }
-        })
-        .catch(() => undefined)
-    }
-  })
-}
-
-// ---------------------------------------------------------------------------
 // legacy pane（旧三栏工作台）实例与 Context 感知的兼容导出
 // ---------------------------------------------------------------------------
+
+export function getOrCreateFilePaneStore(paneId: string): UseBoundStore<StoreApi<WorkbenchStore>> {
+  return getOrCreateRegisteredFilePaneStore(paneId, (id) => createWorkbenchPaneStore(id, 'free'))
+}
 
 const legacyPaneStore = createWorkbenchPaneStore(LEGACY_FILE_PANE_ID, 'legacy')
 registerPaneStore(LEGACY_FILE_PANE_ID, legacyPaneStore)
