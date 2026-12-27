@@ -1,11 +1,11 @@
 > Created: 2026-11-27 21:59 (Asia/Shanghai)
-> Updated: 2026-11-29 18:59 (Asia/Shanghai)
+> Updated: 2026-12-27 13:10 (Asia/Shanghai)
 
 # html-report 来源记录
 
 - **上游仓库**: https://github.com/max-doo/html-report.git
-- **快照 commit**: `8671a5d`（"feat: add showcase examples and expandable scaffold themes"）
-- **拷贝时间**: 2026-11-27 首次拷贝；2026-11-29 同步上游更新
+- **快照 commit**: `efa6c5f`（"feat: harden print/audit gates, add editorial-white preset, refine CJK typography"）
+- **拷贝时间**: 2026-11-27 首次拷贝；2026-11-29、2026-12-27 同步上游更新（本次同步：A4 打印安全、editorial-white 预设、安全压缩内联、三态视觉审计/A4 PDF 导出、CJK 排版与分级校验规则）
 - **拷贝方式**: 完整拷贝，剔除 `README.md`、`showcase/`（用户指示）、`.gitignore`、`.git/` 目录；`assets/` 仅有空占位 `.gitkeep`，未拷贝
 
 ## 许可状态：✅ 无风险（用户本人项目）
@@ -22,13 +22,19 @@
    Playwright 视觉审计的可选增强定位与成本警示。
 2. SKILL.md"四、 配套工具脚本使用说明"的引导段注明 `python` 与 `scripts/` 前缀的
    替换约定（指向第 0 步取得的 pythonExe 绝对路径）。
+3. SKILL.md frontmatter 的 `description` 保持中文触发锚点（上游为英文长描述，按本项目
+   自研 skill 描述规范本地化）。
 
-脚本与 references 已与上游 `8671a5d` 完全一致：上游已在 `validate_report.py` /
+脚本与 references 已与上游 `efa6c5f` 完全一致：上游已在 `validate_report.py` /
 `build_report.py` 内做 UTF-8 stdout 重配（中文 Windows GBK 控制台乱码修复），
 此前内置目录的本地补丁不再存在。
 
 ## 已知上游局限（未改动，如实保留）
 
-- `--visual-audit` 依赖 Playwright，未安装时自动跳过（脚本自身行为）。
+- `--visual-audit` 依赖 Playwright Python 包（未安装时自动跳过并由脚本提示）；
+  已安装时会自动回退调用系统 Chrome/Edge，三态审计（桌面 1440 / A4 718 / 移动 390）
+  与 A4 PDF 导出同样依赖该链路。
+- `inline_assets.py` 的超体积压缩依赖可选 Pillow：未安装时仅告警并跳过压缩，
+  不影响内联与校验主链路。
 - Google Fonts 是 scaffold 模板中唯一允许的外部资源（skill 自身规范如此），
   离线环境字体降级为系统字体，不影响打开。
