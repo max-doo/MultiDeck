@@ -1,4 +1,4 @@
-import { createContext, memo, useContext, useMemo, useState } from 'react'
+import { createContext, memo, useContext, useMemo, useState, type MouseEvent } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import rehypeRaw from 'rehype-raw'
@@ -8,12 +8,37 @@ import { AppIcon } from '../../icons/AppIcon'
 import { InlineFileChip, InlineFileCode } from './AttachmentChips'
 import { createRehypeRestoreMath, extractMathPlaceholders } from './markdownMath'
 import { AgentMermaidBlock, isMermaidLanguage, type MermaidTheme } from '../mermaid'
+import { openUrlInAppBrowser } from '../../../utils/browserOpenRouting'
 
 const REMARK_PLUGINS = [remarkGfm]
 const BASE_REHYPE_PLUGINS = [rehypeRaw]
 const MarkdownCwdContext = createContext<string | undefined>(undefined)
 const MarkdownStreamingContext = createContext(false)
 const MarkdownMermaidThemeContext = createContext<MermaidTheme>('light')
+
+/**
+ * Agent 回复正文外链：优先走应用内浏览器路由（文档工作台落到编辑区网页标签/侧边浏览器，
+ * 自由组合落到 web 面板），当前模式不支持或落位失败时回退系统浏览器。
+ * 返回 true 表示已处理（调用方需阻止默认的 target=_blank 跳转）。
+ */
+function openAgentMarkdownLink(href: string): boolean {
+  const trimmed = href.trim()
+  if (!/^https?:\/\//i.test(trimmed)) return false
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    return false
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
+  const outcome = openUrlInAppBrowser(parsed.href, false)
+  if (!outcome.ok) {
+    void window.api.openExternal(parsed.href).catch(() => {
+      window.open(parsed.href, '_blank', 'noopener')
+    })
+  }
+  return true
+}
 
 interface MarkdownRendererProps {
   content: string
@@ -282,11 +307,17 @@ const MARKDOWN_COMPONENTS: Components = {
   },
 
   a({ href, children }) {
+    const handleClick = (event: MouseEvent<HTMLAnchorElement>): void => {
+      if (event.defaultPrevented || event.button !== 0) return
+      if (typeof href !== 'string') return
+      if (openAgentMarkdownLink(href)) event.preventDefault()
+    }
     return (
       <a
         href={href}
         target="_blank"
         rel="noreferrer"
+        onClick={handleClick}
         className="text-primary hover:underline underline-offset-2 font-medium"
       >
         {children}
