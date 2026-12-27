@@ -2,6 +2,185 @@
 
 ## 2026-12-27
 
+### 16:03 | claude-code
+
+- done: 提交本轮并行工作树中的画布 v3、Flow 插件提示、Markdown HTML/图片渲染、工作区移除确认、警告色 token 与 Agent 外链路由改动，并将画布与 Flow 遗留事项记入 TODO.md；lint、双端 tsc、1800 项 Vitest 通过
+- decision: 按主题拆分提交，保留各并行线程工作内容；TODO 仅记录用户确认的画布一期收尾、Obsidian 往返、统一绘图入口、性能续验及 Flow 线上包/真实授权验收
+- modified:
+  - `TODO.md`
+
+### 15:49 | Codex
+
+- done: 将内置 canvas 合并到 workbench-assets，画布与导图规则按需读取，排版脚本原样迁移。同步相关测试和文档，26 项定向测试通过，实际加载器、搜索过滤和两份示例验证通过。
+- decision: 保留 workbench-assets 原名与原始搜索行为，不提供独立 canvas 技能或搜索别名。
+- added:
+  - `build/skills/internal/workbench-assets/references/canvas.md`
+  - `build/skills/internal/workbench-assets/references/mindmap.md`
+  - `build/skills/internal/workbench-assets/scripts/layout_canvas.mjs`
+- modified:
+  - `build/skills/internal/workbench-assets/SKILL.md`
+  - `docs/agent/skill-trigger-regression-set.md`
+  - `docs/workbench/infinite-canvas-implementation-plan.md`
+  - `src/main/services/canvasFileService.test.ts`
+- removed:
+  - `build/skills/internal/canvas/SKILL.md`
+  - `build/skills/internal/canvas/scripts/layout_canvas.mjs`
+
+### 15:47 | Codex
+
+- done: 移除无限画布旧原型迁移分支、状态、测试和计划条目。补齐标准 JSON Canvas 同目录副本导出，修复连续滚轮丢事件，优化大画布缩放。lint、双端 tsc、生产构建、1800 项测试通过，排版脚本路径并行调整后再跑 23 项通过。隔离 Electron 验证副本、只读、缩放、拖动及双宿主。
+- decision: 标准 JSON Canvas 1.0 和 MultiDeck v3 为正式支持范围，显式不支持的扩展版本保留原文。历史 HTML 原型仅留档。
+- modified:
+  - `docs/workbench/infinite-canvas-implementation-plan.md`
+  - `docs/workbench/canvas-flow-review.md`
+  - `src/shared/types/canvas.ts`
+  - `src/shared/utils/canvasFile.ts`
+  - `src/main/services/canvasFileService.test.ts`
+  - `src/renderer/src/components/workbench/canvas/canvasDocStore.ts`
+  - `src/renderer/src/components/workbench/canvas/CanvasViewport.tsx`
+  - `src/renderer/src/components/workbench/canvas/WorkbenchCanvasEditor.tsx`
+- unresolved: 通用副本尚未在 Obsidian 实测，500 卡压力采样仍有波动。
+
+### 15:29 | Codex
+
+- done: 续验无限画布和 Flow CLI，修复并回归拖动提交、双宿主焦点、冲突保存及插件取消和重装，改进冲突条与第三方授权提示。完成 lint、双端类型、生产构建、1796 项 Vitest、隔离 Electron 操作和本地 CLI 探测。
+- context: 复验时仓库已含 84ce6221、409437d1，保留并行修改。脚本、截图、日志在 scratch/review26。
+- decision: 复用文件宿主并保留导图库，后续优先统一绘图入口。未调整 Flow 固定摘要。
+- added:
+  - `docs/workbench/canvas-flow-review.md`
+  - `src/renderer/src/store/canvasDocStore.test.ts`
+- modified:
+  - `src/main/services/PluginService.test.ts`
+  - `src/main/services/PluginService.ts`
+  - `src/main/services/canvasFileService.test.ts`
+  - `src/main/services/canvasFileService.ts`
+  - `src/main/services/canvasGenerationService.ts`
+  - `src/main/services/plugins/pluginCliRuntime.test.ts`
+  - `src/main/services/plugins/pluginCliRuntime.ts`
+  - `src/renderer/src/components/workbench/agent/plugins/PluginSetupModal.tsx`
+  - `src/renderer/src/components/workbench/canvas/CanvasNodeCard.tsx`
+  - `src/renderer/src/components/workbench/canvas/CanvasViewport.tsx`
+  - `src/renderer/src/components/workbench/canvas/WorkbenchCanvasEditor.tsx`
+  - `src/renderer/src/components/workbench/canvas/canvasCaptureBus.ts`
+  - `src/renderer/src/components/workbench/canvas/canvasDocStore.ts`
+  - `src/renderer/src/store/workbenchStore.ts`
+  - `src/shared/utils/canvasFile.ts`
+  - `src/main/services/plugins/pluginRegistry.ts`
+  - `src/renderer/src/components/workbench/agent/plugins/pluginUi.tsx`
+  - `src/renderer/src/components/workbench/canvas/CanvasModals.tsx`
+- unresolved: 本地 Flow 包与注册表摘要不同，未下载线上包，未登录或执行计费生成。500 卡缩放、旧格式往返和 P5/P6 待验。
+
+### 15:16 | claude-code
+
+- done: Agent 回复正文中的 http(s) 链接改为优先经应用内浏览器路由打开，支持文档工作台/自由组合模式，不支持的场景回退系统浏览器
+- decision: 复用 browserOpenRouting.openUrlInAppBrowser：文档工作台复用同 URL 标签或已有侧边浏览器面板，否则在编辑区预览区新开网页标签；自由组合复用 web 面板或新建面板；非主界面/其他模式回退系统浏览器
+- modified:
+  - `src/renderer/src/components/workbench/agent/MarkdownRenderer.tsx`
+
+### 15:09 | Antigravity
+
+- done: 统一链接图片、行内图片与 HTML 块内图片的选中行为与卡片视觉样式：单行独立 [![alt](img)](url) 升级为带 linkUrl/linkTitle 的 customImage 块；HtmlResolvedImage 对内容大图自动应用卡片样式与 data-mc-image-* 交互包装器；修复 inlineImage 单击选中与 htmlBlock 链接点击吞选中；补齐 selectionHighlight 与 CSS 选区遮罩。
+- decision: 保留连续多行无空行徽章与文字混排链接图片为 paragraph 内 mcLink > inlineImage；对 HtmlResolvedImage 内高>64且宽>=120的内容大图才启用卡片样式与交互包装器，并隐藏内嵌图片的删除/保存本地操作以防误删外层 HTML 块。
+- modified:
+  - `src/renderer/src/components/workbench/markdown/core/irTypes.ts`
+  - `src/renderer/src/components/workbench/markdown/core/irParse.ts`
+  - `src/renderer/src/components/workbench/markdown/core/irSerialize.ts`
+  - `src/renderer/src/components/workbench/markdown/core/irBlockNote.ts`
+  - `src/renderer/src/components/workbench/markdown/nodes/customImageBlock.tsx`
+  - `src/renderer/src/components/workbench/markdown/nodes/HtmlResolvedImage.tsx`
+  - `src/renderer/src/components/workbench/markdown/nodes/inlineImageInline.tsx`
+  - `src/renderer/src/components/workbench/markdown/nodes/htmlBlock.tsx`
+  - `src/renderer/src/components/workbench/markdown/plugins/imageInteractions.tsx`
+  - `src/renderer/src/components/workbench/markdown/plugins/selectionHighlight.ts`
+  - `src/renderer/src/components/workbench/markdown/bnTheme.css`
+  - `src/renderer/src/components/workbench/markdown/core/irSyntax.test.ts`
+  - `src/renderer/src/components/workbench/markdown/nodes/htmlBlockUtils.test.ts`
+  - `src/renderer/src/components/workbench/markdown/nodes/blockSpecs.test.ts`
+  - `src/renderer/src/components/workbench/markdown/plugins/selectionHighlight.test.ts`
+- lesson: BlockNote 0.57 对 content:'none' 自定义 inline 默认置 selectable:false，需显式接管普通左键 mousedown 设 TextSelection；不透明图片需 ::after 覆层才能显示选区底色，且 htmlBlock 内需抑制内嵌图片包装器的二次 ::after 叠加。
+- unresolved: 需在 pnpm run dev 中实机复核单行链接图片选中框、htmlBlock 内 <a> 左键选中/Ctrl+点击打开以及小徽章排除卡片边框效果。
+
+### 15:08 | Antigravity
+
+- done: 将全局实心警告色 warning-fill 从棕色 #B45309 调整为亮琥珀 #F59E0B 并新增深色前景 token on-warning-fill (#262626)，迁移全量 bg-warning-fill 前景及独立警告图标至 text-accent-amber，同步更新 DESIGN.md、主题契约测试与 KNOWLEDGE.md
+- modified:
+  - `src/renderer/src/styles/themeTokens.css`
+  - `tailwind.config.js`
+  - `DESIGN.md`
+  - `src/renderer/src/styles/themeTokens.test.ts`
+  - `src/renderer/src/components/ConfirmModal.tsx`
+  - `src/renderer/src/components/ui/FormControls.tsx`
+  - `src/renderer/src/pages/WorkbenchPage.tsx`
+  - `src/renderer/src/components/workbench/agent/AgentHistoryMenu.tsx`
+  - `src/renderer/src/components/workbench/docx-edit/WorkbenchDocxDocument.tsx`
+  - `src/renderer/src/components/workbench/markdown/annotations/AnnotationUiHost.tsx`
+  - `src/renderer/src/components/workbench/markdown/diff/diffProjection.css`
+  - `src/renderer/src/components/workbench/WorkbenchGitPanel.tsx`
+  - `src/renderer/src/components/workbench/WorkbenchHtmlAnnotationPreview.tsx`
+  - `src/renderer/src/components/workbench/WorkbenchHtmlVisualEditor.tsx`
+  - `src/renderer/src/components/workbench/WorkbenchStatusPill.tsx`
+  - `src/renderer/src/components/workbench/WorkbenchXlsxDocument.tsx`
+  - `src/renderer/src/pages/DiagnosticsPage.tsx`
+  - `src/renderer/src/components/workbench/canvas/WorkbenchCanvasEditor.tsx`
+  - `.memory/KNOWLEDGE.md`
+  - `.memory/INDEX.md`
+
+### 15:01 | Antigravity
+
+- done: 将移除当前工作区确认弹窗从 warning 警告色改为 danger 红色
+- modified:
+  - `src/renderer/src/components/workbench/WorkspaceMenuContent.tsx`
+
+### 14:54 | Antigravity
+
+- done: 实现工作台 Markdown 编辑器方案 A：新增 htmlBlock 块级安全渲染与源码编辑、inlineHtml 行内 HTML 原子与编辑浮层、inlineImage 与 mcLink 嵌套图片链接支持，同步消费方白名单/样式/测试并通过全量 vitest、tsc、lint 与 build
+- decision: 保留 <table> 归 htmlTable（单元格编辑），新增 htmlBlock 承载其余闭合容器型与独立媒体/链接图片 HTML 块，并借助 react-markdown + remark-gfm + rehype-raw + 自定义白名单 rehypeSanitizeHtmlBlock 支持容器内混写 Markdown；inlineHtml 与 inlineImage 补齐行内 HTML 与嵌套图片链接（[![alt](img)](url)）。
+- added:
+  - `src/renderer/src/components/workbench/markdown/nodes/htmlBlockUtils.ts`
+  - `src/renderer/src/components/workbench/markdown/nodes/htmlLinkNavigation.ts`
+  - `src/renderer/src/components/workbench/markdown/nodes/HtmlResolvedImage.tsx`
+  - `src/renderer/src/components/workbench/markdown/nodes/htmlBlock.tsx`
+  - `src/renderer/src/components/workbench/markdown/nodes/inlineHtmlInline.tsx`
+  - `src/renderer/src/components/workbench/markdown/nodes/inlineImageInline.tsx`
+  - `src/renderer/src/components/workbench/markdown/nodes/htmlBlockUtils.test.ts`
+- modified:
+  - `src/renderer/src/components/workbench/markdown/core/irTypes.ts`
+  - `src/renderer/src/components/workbench/markdown/core/irParse.ts`
+  - `src/renderer/src/components/workbench/markdown/core/irSerialize.ts`
+  - `src/renderer/src/components/workbench/markdown/core/irVisibleText.ts`
+  - `src/renderer/src/components/workbench/markdown/core/irBlockNote.ts`
+  - `src/renderer/src/components/workbench/markdown/core/inputRuleLogic.ts`
+  - `src/renderer/src/components/workbench/markdown/nodes/index.ts`
+  - `src/renderer/src/components/workbench/markdown/api/facadeTypes.ts`
+  - `src/renderer/src/components/workbench/markdown/api/editorFacade.ts`
+  - `src/renderer/src/components/workbench/markdown/annotations/pmTextModel.ts`
+  - `src/renderer/src/components/workbench/markdown/annotations/annotationFootnoteExport.ts`
+  - `src/renderer/src/components/workbench/markdown/diff/diffProjectionMath.ts`
+  - `src/renderer/src/components/workbench/markdown/plugins/selectionHighlight.ts`
+  - `src/renderer/src/components/workbench/markdown/bnTheme.css`
+  - `src/renderer/src/components/workbench/markdown/core/irSyntax.test.ts`
+  - `src/renderer/src/components/workbench/markdown/core/irLossy.test.ts`
+  - `src/renderer/src/components/workbench/markdown/nodes/blockSpecs.test.ts`
+  - `src/renderer/src/components/workbench/markdown/nodes/inlineSpecs.test.ts`
+- lesson: htmlBlockUtils.ts 通过动态 import browserOpenRouting 与零 DOM 依赖保证 Node vitest 可直接导入 nodes/index.ts；htmlBlock 根容器需 w-full min-w-0 flex-1，CSS 覆盖 Tailwind preflight 的 img display:block 确保徽章同行与 align=center 生效。
+- unresolved: 当前开发机运行的是无 CDP 调试端口的正式 MultiDeck 进程，未做实机桌面 UI/交互验收，需在 pnpm run dev 中按 README 语料手动核对。
+
+### 14:46 | Antigravity
+
+- done: 修复工作区切换弹窗移除当前打开工作区无确认且不关闭切换的 bug：区分当前与非当前移除流程、补全 ConfirmModal 与浮层 disableDismiss 防穿透、统一 Windows 路径归一化并跨面板同步 recentWorkspaces
+- decision: 移除当前工作区弹 warning 确认框并说明不删本地文件；非当前历史项保持一键移除；文档工作台关闭后回落默认工作区，自由工作台面板关闭后回到空工作区选择页
+- modified:
+  - `src/renderer/src/store/workbench/workbenchPureHelpers.ts`
+  - `src/renderer/src/store/workbench/workbenchPureHelpers.test.ts`
+  - `src/renderer/src/store/workbench/workbenchTypes.ts`
+  - `src/renderer/src/store/workbenchStore.ts`
+  - `src/renderer/src/components/workbench/WorkspaceDropdownMenu.tsx`
+  - `src/renderer/src/components/workbench/WorkspaceMenuContent.tsx`
+  - `src/renderer/src/components/workbench/WorkbenchVaultPopover.tsx`
+  - `src/renderer/src/components/free-workbench/runtime/FreePaneHost.tsx`
+  - `src/renderer/src/components/free-workbench/content/FreeFilePaneContent.tsx`
+- lesson(promoted): ConfirmModal 经 Portal 挂到 document.body 且无浮层标记，从浮层内打开时父级浮层必须支持 disableDismiss，并在点击确认后先关弹层再调用 store action，避免点击穿透卸载或与 htmlEditLeaveGuard 冲突
+
 ### 14:41 | claude-code
 
 - done: 加固无限画布共享文档并发保存、外部变更与交互预览边界，并加固插件 CLI 操作互斥、取消与重装回滚
