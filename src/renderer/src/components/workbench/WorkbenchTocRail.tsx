@@ -326,7 +326,7 @@ export default function WorkbenchTocRail({
                       ▸
                     </span>
                   )}
-                  <span className="text-tiny font-mono px-1.5 py-0.5 rounded bg-info/10 text-primary font-bold shrink-0">
+                  <span className="text-label leading-none font-mono text-primary font-bold shrink-0">
                     H{item.level}
                   </span>
                   <span className="text-label font-medium text-fg-primary truncate">
