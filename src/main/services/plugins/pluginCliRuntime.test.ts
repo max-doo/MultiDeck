@@ -1,7 +1,7 @@
 import { existsSync } from 'fs'
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
-import { join } from 'path'
+import { delimiter, join } from 'path'
 import { gzipSync } from 'zlib'
 import JSZip from 'jszip'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -13,6 +13,7 @@ vi.mock('electron', () => ({
 
 import { extractDirectoryPackage, PluginCliRuntime } from './pluginCliRuntime'
 import { getPluginManifest } from './pluginRegistry'
+import { addManagedRuntimePath, removeManagedRuntimePath } from '../agentRuntimeEnv'
 
 const tempDirs: string[] = []
 
@@ -78,6 +79,18 @@ function directoryAsset(
 }
 
 describe('extractDirectoryPackage', () => {
+  it('取消的 Flow 解压任务不写入口脚本', async () => {
+    const dest = await tempDir()
+    const archive = await new JSZip().file('flow/gflow.cmd', 'test').generateAsync({ type: 'nodebuffer' })
+    const controller = new AbortController()
+    const pending = extractDirectoryPackage(directoryAsset('zip', 'gflow.cmd'), archive, dest, 'win32', {
+      signal: controller.signal
+    })
+    controller.abort()
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+    expect(existsSync(join(dest, 'gflow.cmd'))).toBe(false)
+  })
+
   it('解压 zip 目录包时剥离统一顶层目录并保留多文件结构', async () => {
     const dest = await tempDir()
     const zip = new JSZip()
@@ -270,6 +283,60 @@ describe('PluginCliRuntime probe/status behaviors', () => {
 })
 
 describe('PluginCliRuntime directory layout', () => {
+  it('Flow 取消真实子进程只发一次取消终态，之后可重新探测失败退出码', async () => {
+    const dir = await tempDir()
+    const events: string[] = []
+    const runtime = new PluginCliRuntime(dir, (e) => {
+      events.push(e.phase)
+      if (e.phase === 'output' && e.message?.includes('ready')) void runtime.cancel('flow')
+    }, () => undefined)
+    const manifest = structuredClone(getPluginManifest('flow')!)
+    const isWin = process.platform === 'win32'
+    const script = isWin ? 'fake-flow.cmd' : 'fake-flow'
+    const asset = directoryAsset('zip', script)
+    manifest.cliRuntime!.assets = {
+      'win32-x64': asset, 'darwin-arm64': asset, 'darwin-x64': asset, 'linux-x64': asset
+    }
+    const target = runtime.getManagedInstallDir(manifest)!
+    await mkdir(target, { recursive: true })
+    const command = `"${process.execPath}" -e "console.log('ready'); setTimeout(() => {}, 10000)"`
+    const scriptBody = isWin
+      ? `@echo off\r\nif "%1"=="--version" exit /b 7\r\n${command}\r\n`
+      : `#!/bin/sh\nif [ "$1" = "--version" ]; then exit 7; fi\n${command}\n`
+    await writeFile(join(target, script), scriptBody, { mode: 0o755 })
+    const pathKey = Object.keys(process.env).find((k) => k.toLowerCase() === 'path') ?? 'PATH'
+    const original = process.env[pathKey]
+    try {
+      addManagedRuntimePath(target)
+      expect(process.env[pathKey]?.split(delimiter)[0]).toBe(target)
+      await expect(runtime.runAction(manifest, 'status')).rejects.toThrow('操作已取消')
+      expect(events.filter((e) => ['cancelled', 'completed', 'error'].includes(e))).toEqual(['cancelled'])
+      expect((await runtime.inspect(manifest)).lastError).toContain('退出码 7')
+      removeManagedRuntimePath(target)
+      expect(process.env[pathKey]?.split(delimiter)).not.toContain(target)
+    } finally {
+      if (original === undefined) delete process.env[pathKey]
+      else process.env[pathKey] = original
+      await runtime.dispose()
+    }
+  })
+
+  it('解析代理期间取消不应再启动 CLI', async () => {
+    const manifest = structuredClone(getPluginManifest('flow')!)
+    const asset = directoryAsset('zip', 'absent-cli')
+    manifest.cliRuntime!.assets = {
+      'win32-x64': asset, 'darwin-arm64': asset, 'darwin-x64': asset, 'linux-x64': asset
+    }
+    const runtime = new PluginCliRuntime(await tempDir(), () => undefined, () => undefined, async () => {
+      await runtime.cancel('flow')
+      return null
+    })
+    const target = runtime.getManagedInstallDir(manifest)!
+    await mkdir(target, { recursive: true })
+    await writeFile(join(target, 'absent-cli'), '')
+    await expect(runtime.runAction(manifest, 'status')).rejects.toThrow('操作已取消')
+  })
+
   it('受管目录解析与存在性检查使用 plugins/<id>/<version>', async () => {
     const agentDir = await tempDir()
     const manifest = getPluginManifest('computer-use')

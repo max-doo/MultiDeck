@@ -20,6 +20,10 @@ vi.mock('electron', () => ({
   net: { fetch: vi.fn() }
 }))
 
+vi.mock('../updater/buildConfig', () => ({
+  getUpdateBuildConfig: () => ({ publicKeyPem: '' })
+}))
+
 vi.mock('./bundledSkills', () => ({
   getPluginAssetsRoot: () => `${process.cwd()}/build/skills/plugin-assets`
 }))
@@ -59,25 +63,33 @@ function setOAuthSignInMock(mock: OAuthSignInMock | null): void {
   (globalThis as { __pluginOAuthSignIn?: typeof mock }).__pluginOAuthSignIn = mock
 }
 
+const recordProbe = vi.hoisted(() => vi.fn())
+
 vi.mock('./plugins/pluginCliRuntime', () => ({
   PluginCliRuntime: class {
-    private state(): { installed: boolean; installDir: string | null; installs: number; removed: number } {
+    private state(): { installed: boolean; installDir: string | null; installs: number; removed: number; failInstall: boolean } {
       return (globalThis as unknown as {
-        __pluginCliRuntimeState: { installed: boolean; installDir: string | null; installs: number; removed: number }
+        __pluginCliRuntimeState: { installed: boolean; installDir: string | null; installs: number; removed: number; failInstall: boolean }
       }).__pluginCliRuntimeState
     }
-    async inspect(): Promise<Record<string, unknown>> {
+    async inspect(manifest: { id: string }): Promise<Record<string, unknown>> {
+      recordProbe(manifest.id)
       const state = this.state()
       if (!state.installed) return { installed: false, source: 'none' }
       return { installed: true, source: 'managed', version: '0.85.0' }
     }
+    async pruneOtherVersions(): Promise<void> {
+      await Promise.resolve()
+    }
     async install(): Promise<void> {
       const state = this.state()
+      if (state.failInstall) throw new Error('操作已取消')
       state.installed = true
       state.installs += 1
       await Promise.resolve()
     }
     getManagedInstallDir(manifest: { id: string }): string | null {
+      if (manifest.id === 'flow') return join(this.state().installDir!, '..', '..', 'flow', '0.123.0-portable.1')
       return manifest.id === 'computer-use' ? this.state().installDir : null
     }
     isInstalled(): boolean {
@@ -166,6 +178,7 @@ async function setup(
     installed: false,
     installDir: join(agentDir, 'plugins', 'computer-use', '0.85.0'),
     installs: 0,
+    failInstall: false,
     removed: 0
   }
   ;(globalThis as unknown as { __pluginCliRuntimeState: typeof cliState }).__pluginCliRuntimeState = cliState
@@ -422,6 +435,60 @@ describe('PluginService', () => {
     expect(result.mcpBridgeError).toBe('MCP 内核不可用')
     expect(feishu?.lastError).toBeUndefined()
     expect(feishu?.status).toBe('not_installed')
+  })
+
+  it('索引刷新期间取消 Flow 安装不启动下载，并发安装与卸载不清理进行中的操作', async () => {
+    const { service, cliState } = await setup()
+    const install = service.cliAction({ id: 'flow', action: 'install' })
+    const duplicate = service.cliAction({ id: 'flow', action: 'install' })
+    const uninstall = service.uninstall('flow')
+    await Promise.all([
+      service.cancelCliAction('flow'),
+      expect(install).rejects.toThrow('操作已取消'),
+      expect(duplicate).rejects.toThrow('已有进行中的 CLI 操作'),
+      expect(uninstall).rejects.toThrow('等待 CLI 操作结束')
+    ])
+    expect(cliState).toMatchObject({ installs: 0, removed: 0 })
+    await service.cliAction({ id: 'flow', action: 'install' })
+    expect(cliState.installs).toBe(1)
+  })
+
+  it('Flow 未登录可停用，重装失败时保留原版本、技能和宿主状态', async () => {
+    const { service, agentDir, disabled, events, cliState } = await setup()
+    await service.cliAction({ id: 'flow', action: 'install' })
+    const skill = join(agentDir, 'skills', 'plugin-flow', 'flow-cli', 'SKILL.md')
+    expect(existsSync(skill)).toBe(true)
+    expect(await pluginView(service, 'flow')).toMatchObject({ status: 'needs_auth', enabled: true })
+    expect(await service.setEnabled('flow', false)).toMatchObject({ status: 'disabled', enabled: false })
+    expect(disabled.has('flow-cli')).toBe(true)
+    expect(events.at(-1)).toMatchObject({ pluginId: 'flow', installed: true, enabled: false })
+    cliState.failInstall = true
+    await expect(service.cliAction({ id: 'flow', action: 'install' })).rejects.toThrow('操作已取消')
+    expect(cliState.removed).toBe(0)
+    expect(existsSync(skill)).toBe(true)
+    expect(events.at(-1)).toMatchObject({ pluginId: 'flow', installed: true, enabled: false })
+    expect(await service.setEnabled('flow', true)).toMatchObject({ status: 'needs_auth', enabled: true })
+    expect(events.at(-1)).toMatchObject({ pluginId: 'flow', installed: true, enabled: true })
+    await service.uninstall('flow')
+    expect(existsSync(skill)).toBe(false)
+    expect(cliState.removed).toBe(1)
+  })
+
+  it('未安装和停用的受管 Flow 不探测账号，恢复启用才执行 CLI', async () => {
+    const { service } = await setup()
+    recordProbe.mockClear()
+    expect((await pluginView(service, 'flow')).status).toBe('not_installed')
+    expect(recordProbe).not.toHaveBeenCalledWith('flow')
+    expect(recordProbe).toHaveBeenCalledWith('feishu')
+    await service.cliAction({ id: 'flow', action: 'install' })
+    recordProbe.mockClear()
+    await service.setEnabled('flow', false)
+    const disabled = await pluginView(service, 'flow')
+    expect(disabled.cliState).toMatchObject({ installed: true, source: 'managed' })
+    expect(disabled.cliState?.loggedIn).toBeUndefined()
+    expect(recordProbe).not.toHaveBeenCalledWith('flow')
+    await service.setEnabled('flow', true)
+    expect(recordProbe).toHaveBeenCalledWith('flow')
   })
 
   it('Computer Use 安装挂载 Skill 并同步宿主运行时，停用和卸载会先撤销运行时', async () => {

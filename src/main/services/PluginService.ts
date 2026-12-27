@@ -6,6 +6,7 @@ import type {
   PluginAuthEvent,
   PluginCapabilityView,
   PluginCliActionInput,
+  PluginCliState,
   PluginCredentialInput,
   PluginInstallInput,
   PluginInstallRecord,
@@ -126,6 +127,7 @@ export class PluginService {
   private readonly cli: PluginCliRuntime
   private readonly cliCatalog: CliPluginCatalog
   private readonly activeOAuth = new Map<string, ActiveOAuth>()
+  private readonly activeCliActions = new Map<string, AbortController>()
 
   constructor(private readonly deps: PluginServiceDeps) {
     this.cli = new PluginCliRuntime(
@@ -154,6 +156,7 @@ export class PluginService {
   }
 
   public async dispose(): Promise<void> {
+    for (const action of this.activeCliActions.values()) action.abort()
     for (const action of this.activeOAuth.values()) {
       action.controller.abort()
       action.pendingRedirect = null
@@ -327,6 +330,7 @@ export class PluginService {
   }
 
   public async uninstall(id: string): Promise<void> {
+    if (this.activeCliActions.has(id)) throw new Error('请等待 CLI 操作结束后再卸载')
     const manifest = this.requireManifest(id)
     const record = this.records()[id]
     const installedSkillNames = new Set(record?.installedSkillNames ?? [])
@@ -613,17 +617,33 @@ export class PluginService {
   }
 
   public async cliAction(input: PluginCliActionInput): Promise<{ state?: unknown }> {
+    // 下载之前还有异步索引刷新和 Skill 检查。此阶段取消也必须阻止后续下载，
+    // 同时避免重复安装进入失败清理分支，误删另一个操作正在使用的目录。
+    if (this.activeCliActions.has(input.id)) throw new Error('该插件已有进行中的 CLI 操作')
+    const action = new AbortController()
+    this.activeCliActions.set(input.id, action)
+    try {
+      return await this.performCliAction(input, action.signal)
+    } finally {
+      this.activeCliActions.delete(input.id)
+    }
+  }
+
+  private async performCliAction(input: PluginCliActionInput, signal: AbortSignal): Promise<{ state?: unknown }> {
     const baseManifest = this.requireManifest(input.id)
     if (baseManifest.carrier !== 'cli' || !baseManifest.cliRuntime) throw new Error('该插件不是 CLI 插件')
     if (input.action === 'install') {
-      await this.cliCatalog.refresh({ force: true }).catch(() => undefined)
+      await this.cliCatalog.refresh({ force: true, signal }).catch(() => undefined)
+      signal.throwIfAborted()
       const manifest = this.effectiveManifest(baseManifest)
       const runtime = manifest.cliRuntime!
       await this.assertSkillConflicts(manifest)
+      signal.throwIfAborted()
       const previous = this.records()[input.id]
       const prevVersion = previous?.managedBinary?.version
       await this.deactivateCliRuntime(manifest, prevVersion)
       try {
+        signal.throwIfAborted()
         await this.cli.install(manifest)
         const copied = await this.copyPluginSkills(manifest)
         const platformKey = process.platform === 'win32' && process.arch === 'x64'
@@ -653,11 +673,11 @@ export class PluginService {
         }
         this.saveRecord(input.id, record)
         await this.syncCliRuntime(manifest, record)
+        await this.cli.pruneOtherVersions(manifest)
       } catch (error) {
         const canPreservePrevious = Boolean(
           previous &&
           prevVersion &&
-          prevVersion !== runtime.pinnedVersion &&
           this.cli.isInstalled(manifest, prevVersion)
         )
         if (canPreservePrevious && previous) {
@@ -713,6 +733,7 @@ export class PluginService {
   }
 
   public async cancelCliAction(id: string): Promise<void> {
+    this.activeCliActions.get(id)?.abort(new Error('操作已取消'))
     await this.cli.cancel(id)
   }
 
@@ -728,9 +749,22 @@ export class PluginService {
     const activeAuthMode = record?.authMode ?? manifest.auth.modeId
     const auth = resolvePluginAuthSpec(manifest, activeAuthMode) ?? manifest.auth
     const installedVersion = record?.managedBinary?.version
-    const rawCliState = manifest.carrier === 'cli' && manifest.cliRuntime
-      ? await this.cli.inspect(manifest, { installedVersion })
-      : undefined
+    const installedSkills = record?.installedSkillNames ?? []
+    const skillsDisabled = installedSkills.length > 0 &&
+      installedSkills.every((name) => disabledSkills.has(name))
+    let rawCliState: PluginCliState | undefined
+    if (manifest.carrier === 'cli' && manifest.cliRuntime) {
+      // 纯受管目录包的授权检测可能联网。没有安装记录或已停用时只查入口文件，
+      // 保留支持系统 CLI 的单文件插件原有的 PATH 发现与授权流程。
+      const assets = Object.values(manifest.cliRuntime.assets)
+      const managedOnly = assets.length > 0 && assets.every((asset) => asset?.layout === 'directory')
+      if (managedOnly && (!record || skillsDisabled)) {
+        const installed = Boolean(record) && this.cli.isInstalled(manifest, installedVersion)
+        rawCliState = { installed, source: installed ? 'managed' : 'none' }
+      } else {
+        rawCliState = await this.cli.inspect(manifest, { installedVersion })
+      }
+    }
     const latestVersion = manifest.carrier === 'cli' ? manifest.cliRuntime?.pinnedVersion : undefined
     const cliInstalled = manifest.carrier === 'cli' && Boolean(record) && Boolean(rawCliState?.installed)
     const cliState = rawCliState
@@ -781,23 +815,20 @@ export class PluginService {
         ...(configuredFields ? { configuredFields } : {})
       })
     }
-    const installedSkills = record?.installedSkillNames ?? []
     const installed = manifest.carrier === 'cli' ? cliInstalled : Boolean(record)
     let enabled = false
     let status: PluginStatus = installed ? 'needs_auth' : 'not_installed'
     if (manifest.carrier === 'cli') {
       const requiresLogin = Boolean(manifest.cliRuntime?.statusCmd)
-      const skillsDisabled = installedSkills.length > 0 &&
-        installedSkills.every((name) => disabledSkills.has(name))
-      const ready = cliInstalled && !cliState?.lastError && (!requiresLogin || cliState?.loggedIn === true)
-      enabled = ready && !skillsDisabled
+      // 开关跟随 Skill 和受管 PATH 的实际挂载状态，未登录也要允许用户停用。
+      enabled = cliInstalled && !skillsDisabled
       if (installed) {
         status = cliState?.lastError
           ? 'error'
-          : requiresLogin && !cliState?.loggedIn
-            ? 'needs_auth'
-            : skillsDisabled
-              ? 'disabled'
+          : skillsDisabled
+            ? 'disabled'
+            : requiresLogin && !cliState?.loggedIn
+              ? 'needs_auth'
               : 'enabled'
       }
       if (cliState?.lastError && !lastError) lastError = cliState.lastError

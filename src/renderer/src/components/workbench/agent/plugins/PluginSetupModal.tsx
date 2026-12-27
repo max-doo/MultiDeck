@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type {
   AuthFieldSpec,
   PluginAuthEvent,
@@ -111,7 +111,9 @@ export function PluginSetupModal({
     Object.fromEntries(serverEntries.map((entry) => [entry.serverName, { running: false, callbackUrl: '' }]))
   )
   const [cliStep, setCliStep] = useState<CliStep>(() => initialCliStep(plugin))
-  const [cliRunning, setCliRunning] = useState(false)
+  const [cliPhase, setCliPhase] = useState<'idle' | 'running' | 'cancelling' | 'finishing'>('idle')
+  const cliRequest = useRef<symbol | null>(null)
+  const cliRunning = cliPhase !== 'idle'
   const [cliMessage, setCliMessage] = useState('')
   const [cliError, setCliError] = useState('')
   const [cliProgress, setCliProgress] = useState<number | undefined>()
@@ -135,30 +137,24 @@ export function PluginSetupModal({
     return window.api.onPluginAuthEvent((event: PluginAuthEvent) => {
       if (event.pluginId !== plugin.manifest.id) return
       if (event.channel === 'cli') {
+        // 进程结束后主进程仍要同步技能、检查登录态。仅原始 IPC 回执可以解锁向导。
+        if (!cliRequest.current) return
         if (event.phase === 'started') {
-          setCliRunning(true)
           setCliError('')
           setCliMessage(event.message ?? '')
         } else if (event.phase === 'progress') {
-          setCliRunning(true)
           setCliMessage(event.message ?? '')
           setCliProgress(event.progressPercent)
         } else if (event.phase === 'auth_url') {
-          setCliRunning(true)
           setCliAuthUrl(event.authUrl ?? '')
           setCliMessage(event.message ?? '')
         } else if (event.phase === 'output') {
           setCliMessage(event.message ?? '')
-        } else if (event.phase === 'completed') {
-          setCliRunning(false)
-          setCliMessage(event.message ?? '操作完成')
-          void onChanged()
-        } else if (event.phase === 'cancelled') {
-          setCliRunning(false)
-          setCliMessage('已取消')
-        } else if (event.phase === 'error') {
-          setCliRunning(false)
-          setCliError(event.message ?? 'CLI 操作失败')
+        } else if (event.phase === 'completed' || event.phase === 'cancelled' || event.phase === 'error') {
+          setCliPhase('finishing')
+          setCliProgress(undefined)
+          setCliMessage('')
+          setCliAuthUrl('')
         }
         return
       }
@@ -447,20 +443,25 @@ export function PluginSetupModal({
   }
 
   const runCliAction = async (action: 'install' | 'init' | 'login' | 'status' | 'logout'): Promise<void> => {
-    setCliRunning(true)
+    if (cliRequest.current) return
+    cliRequest.current = Symbol(action)
+    setCliPhase('running')
     setCliError('')
     setCliMessage('')
+    setCliAuthUrl('')
     setCliProgress(undefined)
     try {
       const response = await window.api.pluginCliAction({ id: plugin.manifest.id, action })
+      setCliPhase('finishing')
+      setCliMessage('')
+      setCliError('')
       if (!response.success) {
-        if ((response.error || '').includes('取消')) setCliMessage('已取消')
+        if (response.error === '操作已取消') setCliMessage('已取消')
         else setCliError(response.error || 'CLI 操作失败')
-        setCliRunning(false)
         return
       }
-      setCliRunning(false)
       await onChanged()
+      setCliMessage('操作完成')
       if (action === 'logout') {
         const runtime = plugin.manifest.cliRuntime
         setCliStep(runtime?.loginCmd?.length ? 'login' : 'done')
@@ -471,16 +472,29 @@ export function PluginSetupModal({
         setCliStep(nextCliStep(plugin, action))
       }
     } catch (error) {
-      setCliRunning(false)
+      setCliMessage('')
       setCliError(error instanceof Error ? error.message : 'CLI 操作失败')
+    } finally {
+      cliRequest.current = null
+      setCliProgress(undefined)
+      setCliAuthUrl('')
+      setCliPhase('idle')
     }
   }
 
   const cancelCliAction = async (): Promise<void> => {
-    const response = await window.api.pluginCancelCliAction(plugin.manifest.id)
-    if (!response.success) setCliError(response.error || '取消操作失败')
-    setCliRunning(false)
-    setCliMessage('已取消')
+    const request = cliRequest.current
+    if (!request || cliPhase !== 'running') return
+    setCliPhase('cancelling')
+    setCliError('')
+    try {
+      const response = await window.api.pluginCancelCliAction(plugin.manifest.id)
+      if (!response.success) throw new Error(response.error || '取消操作失败')
+    } catch (error) {
+      if (cliRequest.current !== request) return
+      setCliError(error instanceof Error ? error.message : '取消操作失败')
+      setCliPhase((phase) => phase === 'cancelling' ? 'running' : phase)
+    }
   }
 
   const renderModeSwitch = (): JSX.Element | null => {
@@ -907,8 +921,8 @@ export function PluginSetupModal({
         )}
         <div className="flex flex-wrap items-center gap-2">
           {cliRunning ? (
-            <Button variant="secondary" size="sm" onClick={() => void cancelCliAction()}>
-              取消操作
+            <Button variant="secondary" size="sm" disabled={cliPhase !== 'running'} onClick={() => void cancelCliAction()}>
+              {cliPhase === 'finishing' ? '更新状态…' : cliPhase === 'cancelling' ? '取消中…' : '取消操作'}
             </Button>
           ) : cliStep !== 'done' ? (
             <Button

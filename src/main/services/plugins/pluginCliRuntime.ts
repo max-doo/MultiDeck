@@ -202,13 +202,14 @@ function normalizeZipPermissions(value: number | string | null | undefined): num
 
 async function readZipEntries(
   archive: Buffer,
-  limits: { maxTotalBytes: number; maxFiles: number }
+  limits: { maxTotalBytes: number; maxFiles: number; signal?: AbortSignal }
 ): Promise<ExtractedArchiveEntry[]> {
   const zip = await JSZip.loadAsync(archive)
   const entries: ExtractedArchiveEntry[] = []
   let totalBytes = 0
   let fileCount = 0
   for (const entry of Object.values(zip.files)) {
+    limits.signal?.throwIfAborted()
     const normalized = assertSafeArchivePath(entry.name).replace(/\/+$/, '')
     if (!normalized) continue
     const permissions = normalizeZipPermissions(entry.unixPermissions)
@@ -239,9 +240,10 @@ export async function extractDirectoryPackage(
   archive: Buffer,
   destDir: string,
   platform: NodeJS.Platform = process.platform,
-  limits: Partial<{ maxTotalBytes: number; maxFiles: number }> = {}
+  limits: Partial<{ maxTotalBytes: number; maxFiles: number; signal: AbortSignal }> = {}
 ): Promise<void> {
   const resolvedLimits = {
+    signal: limits.signal,
     maxTotalBytes: limits.maxTotalBytes ?? MAX_EXTRACTED_BYTES,
     maxFiles: limits.maxFiles ?? asset.maxExtractedFiles ?? MAX_EXTRACTED_FILES
   }
@@ -251,6 +253,7 @@ export async function extractDirectoryPackage(
   const entries = stripArchiveRoot(rawEntries)
   await mkdir(destDir, { recursive: true })
   for (const entry of entries) {
+    limits.signal?.throwIfAborted()
     const target = join(destDir, entry.path)
     if (entry.kind === 'directory') {
       await mkdir(target, { recursive: true })
@@ -476,6 +479,7 @@ export class PluginCliRuntime {
         probeTimeout,
         { env: spawnEnv, autoOpenUrls: false }
       )
+      if (versionResult.code !== 0) throw new Error(`CLI 版本检测失败（退出码 ${versionResult.code ?? '未知'}）`)
       const version = `${versionResult.stdout}\n${versionResult.stderr}`.trim().split(/\r?\n/)[0]
       if (!runtime.statusCmd) {
         const state: PluginCliState = {
@@ -504,8 +508,13 @@ export class PluginCliRuntime {
         if (runtime.initCmd) {
           configured = !/not\s+configured|未配置|config required/i.test(statusText)
         }
-      } catch {
-        loggedIn = false
+      } catch (error) {
+        // 超时和进程启动失败不能证明账号已退出，不应引导用户重复登录。
+        return {
+          installed: true, source: resolved.source, configured,
+          ...(version ? { version } : {}),
+          lastError: error instanceof Error ? error.message : String(error)
+        }
       }
       const state: PluginCliState = {
         installed: true,
@@ -566,16 +575,28 @@ export class PluginCliRuntime {
         const extractDir = join(workDir, 'extract')
         this.emit({ pluginId: manifest.id, channel: 'cli', phase: 'progress', message: '正在解压' })
         await extractDirectoryPackage(asset, archive, extractDir, process.platform, {
+          signal: action.controller.signal,
           maxFiles: asset.maxExtractedFiles ?? MAX_EXTRACTED_FILES
         })
+        action.controller.signal.throwIfAborted()
         if (!existsSync(join(extractDir, asset.binaryRelPath))) {
           throw new Error(`压缩包中未找到 ${asset.binaryRelPath}`)
         }
         const targetDir = this.managedDirectory(manifest)
         await mkdir(dirname(targetDir), { recursive: true })
-        await rm(targetDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
-        await rename(extractDir, targetDir)
-        await this.pruneOtherVersions(pluginRoot, runtime.pinnedVersion)
+        action.controller.signal.throwIfAborted()
+        // 同版本重装也先保留可运行的旧目录，替换失败时恢复。
+        const backup = join(pluginRoot, `.tmp-backup-${process.pid}-${Date.now()}`)
+        const replacing = existsSync(targetDir)
+        if (replacing) await rename(targetDir, backup)
+        try {
+          action.controller.signal.throwIfAborted()
+          await rename(extractDir, targetDir)
+        } catch (error) {
+          if (replacing) await rename(backup, targetDir)
+          throw error
+        }
+        if (replacing) await rm(backup, { recursive: true, force: true }).catch(() => undefined)
       } else {
         const binary = await extractBinary(asset, archive)
         if (action.controller.signal.aborted) throw new Error('操作已取消')
@@ -611,7 +632,11 @@ export class PluginCliRuntime {
     }
   }
 
-  private async pruneOtherVersions(pluginRoot: string, keepVersion: string): Promise<void> {
+  /** 仅在技能、安装记录、宿主路径全部切换成功后清理旧版本。 */
+  public async pruneOtherVersions(manifest: PluginManifest): Promise<void> {
+    const keepVersion = manifest.cliRuntime?.pinnedVersion
+    if (!keepVersion || !this.getManagedInstallDir(manifest)) return
+    const pluginRoot = join(this.agentDir, 'plugins', manifest.id)
     try {
       const entries = await readdir(pluginRoot, { withFileTypes: true })
       for (const entry of entries) {
@@ -686,7 +711,6 @@ export class PluginCliRuntime {
         throw new Error('CLI 操作超时')
       }
       if (result.cancelled) {
-        this.emit({ pluginId: manifest.id, channel: 'cli', phase: 'cancelled' })
         throw new Error('操作已取消')
       }
       if (result.code !== 0) {
@@ -698,13 +722,15 @@ export class PluginCliRuntime {
       return result
     } catch (error) {
       const timedOut = error instanceof Error && error.message === 'CLI 操作超时'
+      const cancelled = action.controller.signal.aborted && !timedOut
+      const failure = cancelled ? new Error('操作已取消') : error
       this.emit({
         pluginId: manifest.id,
         channel: 'cli',
-        phase: timedOut ? 'error' : action.controller.signal.aborted ? 'cancelled' : 'error',
-        message: error instanceof Error ? error.message : String(error)
+        phase: cancelled ? 'cancelled' : 'error',
+        message: failure instanceof Error ? failure.message : String(failure)
       })
-      throw error
+      throw failure
     } finally {
       this.finish(manifest.id, action)
     }
@@ -745,6 +771,7 @@ export class PluginCliRuntime {
   ): Promise<CommandResult> {
     return new Promise((resolve, reject) => {
       const action = options.action ?? { controller: new AbortController(), child: null }
+      action.controller.signal.throwIfAborted()
       const autoOpenUrls = options.autoOpenUrls === true
       const useShell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(command)
       const child = useShell
