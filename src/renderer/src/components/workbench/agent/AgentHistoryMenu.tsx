@@ -1,4 +1,5 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { AppIcon } from '../../icons/AppIcon'
 import { AgentPopover } from './AgentPopover'
 import type { AgentApprovalRequest, AgentSessionSummary } from '../../../types/agent'
@@ -87,6 +88,11 @@ export const AgentHistoryMenu = forwardRef<AgentHistoryMenuHandle, AgentHistoryM
     },
     [setSessionPinned, showHistoryToast]
   )
+
+  // 历史弹层关闭时同步收起行级"更多"子菜单，避免子菜单残留悬空。
+  useEffect(() => {
+    if (!historyMenuOpen) setHistoryMoreMenu(null)
+  }, [historyMenuOpen])
 
   // 历史行"更多"菜单：点击外部 / Esc 关闭。
   useEffect(() => {
@@ -680,8 +686,11 @@ export const AgentHistoryMenu = forwardRef<AgentHistoryMenuHandle, AgentHistoryM
               </AgentPopover>
             </div>
 
-            {/* 历史行"更多"菜单：fixed 定位避免被 popover 的 overflow 裁剪。 */}
-            {historyMoreMenu && (
+            {/* 历史行"更多"菜单：经 createPortal 挂到 document.body，避免被顶栏容器
+                (.agent-header-container 的 container-type: inline-size) 创建的层叠上下文
+                与包含块锁死，导致 fixed 定位偏移或被同样 Portal 到 body 的 AgentPopover 遮挡。 */}
+            {historyMoreMenu &&
+              createPortal(
               <div
                 key={historyMoreMenu.id}
                 data-history-more-menu
@@ -766,7 +775,8 @@ export const AgentHistoryMenu = forwardRef<AgentHistoryMenuHandle, AgentHistoryM
                     </button>
                   </>
                 )}
-              </div>
+              </div>,
+              document.body
             )}
     </>
   )

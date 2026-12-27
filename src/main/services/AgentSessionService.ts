@@ -72,7 +72,7 @@ import { getBundledNodeHostExe, getCliBundlePath } from './agentRuntimeEnv'
 import { CuaDriverHost, getCuaDriverSocketPath } from './CuaDriverHost'
 import { resolveCuaDriverBinary } from './cuaDriverRuntime'
 import { ComputerUseIndicator } from './ComputerUseIndicator'
-import { excludedShellTools, shellEnvironmentPrompt, shellToolForPlatform, shellToolModifiers } from './shell'
+import { DEFAULT_SHELL_TIMEOUT_SECONDS, excludedShellTools, shellEnvironmentPrompt, shellShimFunctionSnippet, shellToolForPlatform, shellToolModifiers } from './shell'
 import { createWebSearchTool } from './webSearchTool'
 import { normalizeWebSearchPlatform, WEB_SEARCH_PLATFORM_STORE_KEY } from '../../shared/utils/webSearchPlatform'
 import { createWebFetchTool } from './webFetchTool'
@@ -1369,10 +1369,9 @@ export class AgentSessionService {
     )
     // 打包版注入 node 函数：skill 的 JS 脚本链（docx/pptx 等）依赖 node 命令，
     // 而普通用户机器没有 Node。Electron 本体在 ELECTRON_RUN_AS_NODE=1 下就是
-    // 完整 Node 解释器，spawnHook 向每条 shell 命令前部注入函数定义——
-    // @args 是 PowerShell 原生转发（不经 cmd 二次分词，含空格/&/引号的参数
-    // 无损到达 argv），变量只存在于本次 -Command 进程作用域，绝不写进
-    // 主进程 process.env（会被 Chromium 子进程继承导致应用退化）。
+    // 完整 Node 解释器，spawnHook 向每条 shell 命令前部注入函数定义（片段由
+    // shellShimFunctionSnippet 生成：同步等待 GUI 子系统宿主退出、透传退出码、
+    // 恢复环境变量），绝不写进主进程 process.env（会被 Chromium 子进程继承导致应用退化）。
     // dev 用系统 node，不注入。
     const nodeHostExe = getBundledNodeHostExe()
     // multideck CLI 入口注入：dev 与打包统一——host 是 process.execPath（dev 下即
@@ -1389,26 +1388,11 @@ export class AgentSessionService {
     const spawnHook = needsHook
       ? (context: { command: string; cwd: string; env: NodeJS.ProcessEnv }) => {
           const lines: string[] = []
-          if (shellToolForPlatform() === 'powershell') {
-            if (nodeHostExe) {
-              const escapedExe = nodeHostExe.replace(/'/g, "''")
-              lines.push(`function node { $env:ELECTRON_RUN_AS_NODE='1'; & '${escapedExe}' @args }`)
-            }
-            if (multideckHostExe && cliBundle) {
-              const escapedExe = multideckHostExe.replace(/'/g, "''")
-              const escapedBundle = cliBundle.replace(/'/g, "''")
-              lines.push(`function multideck { $env:ELECTRON_RUN_AS_NODE='1'; & '${escapedExe}' '${escapedBundle}' @args }`)
-            }
-          } else {
-            if (nodeHostExe) {
-              const escapedExe = nodeHostExe.replace(/'/g, `'\\''`)
-              lines.push(`node() { ELECTRON_RUN_AS_NODE=1 '${escapedExe}' "$@"; }`)
-            }
-            if (multideckHostExe && cliBundle) {
-              const escapedExe = multideckHostExe.replace(/'/g, `'\\''`)
-              const escapedBundle = cliBundle.replace(/'/g, `'\\''`)
-              lines.push(`multideck() { ELECTRON_RUN_AS_NODE=1 '${escapedExe}' '${escapedBundle}' "$@"; }`)
-            }
+          if (nodeHostExe) {
+            lines.push(shellShimFunctionSnippet(process.platform, 'node', nodeHostExe))
+          }
+          if (multideckHostExe && cliBundle) {
+            lines.push(shellShimFunctionSnippet(process.platform, 'multideck', multideckHostExe, cliBundle))
           }
           let nextEnv = context.env
           if (this.cachedFlowProxyUrl && /\b(?:gflow|gflow-cli)(?:\.cmd|\.exe)?\b/i.test(context.command)) {
@@ -1433,9 +1417,12 @@ export class AgentSessionService {
     // createPowerShellToolDefinition returns a ToolDefinition specialized to the
     // shell schema; customTools expects the wider ToolDefinition<TSchema>, so
     // widen via `unknown`. Runtime behavior is unaffected.
-    const definition = shellToolForPlatform() === 'powershell'
-      ? mod.createPowerShellToolDefinition(cwd, { operations, spawnHook })
-      : mod.createBashToolDefinition(cwd, { operations, spawnHook })
+    const definition = ShellTool.withDefaultTimeout(
+      shellToolForPlatform() === 'powershell'
+        ? mod.createPowerShellToolDefinition(cwd, { operations, spawnHook })
+        : mod.createBashToolDefinition(cwd, { operations, spawnHook }),
+      DEFAULT_SHELL_TIMEOUT_SECONDS
+    )
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     return definition as any
   }

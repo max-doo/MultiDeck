@@ -1,8 +1,9 @@
 import { appendFile, mkdir } from 'fs/promises'
 import { dirname } from 'path'
-import type { BashOperations } from '@earendil-works/pi-coding-agent'
+import type { BashOperations, BashToolInput, ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { decodeCommandOutput, getFallbackDecoder } from './encoding'
 import { redactShellOutput } from './redact'
+import { DEFAULT_SHELL_TIMEOUT_SECONDS } from './shell'
 
 const importEsm = new Function('s', 'return import(s)') as <T>(s: string) => Promise<T>
 
@@ -76,10 +77,58 @@ function lastUtf16LeLineEnd(buf: Buffer): number {
 
 export class ShellTool {
   /**
+   * Wrap a shell ToolDefinition so omitted `timeout` falls back to
+   * `defaultSeconds`, and update tool/parameter descriptions so the model knows
+   * the default. Uses `??` (not `||`) so explicit values (including invalid `0`)
+   * still flow through pi's own validation. Does not mutate pi's shared schema.
+   */
+  public static withDefaultTimeout<
+    TP extends ToolDefinition['parameters'],
+    TD,
+    TS
+  >(
+    definition: ToolDefinition<TP, TD, TS>,
+    defaultSeconds: number = DEFAULT_SHELL_TIMEOUT_SECONDS
+  ): ToolDefinition<TP, TD, TS> {
+    const props =
+      (definition.parameters as { properties?: Record<string, { description?: string }> })
+        .properties ?? {}
+    return {
+      ...definition,
+      description:
+        `${definition.description.replace(
+          'Optionally provide a timeout in seconds.',
+          `Optionally provide a timeout in seconds (default ${defaultSeconds}s).`
+        )} Default timeout is ${defaultSeconds} seconds when timeout is omitted; pass a larger timeout for long-running commands (e.g. builds, tests, media encoding).`,
+      parameters: {
+        ...definition.parameters,
+        properties: {
+          ...props,
+          timeout: {
+            ...(props.timeout ?? { type: 'number' }),
+            description: `Timeout in seconds (default ${defaultSeconds}; pass a larger value for long-running commands such as builds or tests)`
+          }
+        }
+      } as unknown as TP,
+      execute: (toolCallId, params, signal, onUpdate, ctx) => {
+        const input = params as BashToolInput
+        return definition.execute(
+          toolCallId,
+          { ...input, timeout: input.timeout ?? defaultSeconds } as unknown as typeof params,
+          signal,
+          onUpdate,
+          ctx
+        )
+      }
+    }
+  }
+
+  /**
    * Wrap pi's built-in local shell operations (`createLocalPowerShellOperations`
    * on Windows, `createLocalBashOperations` on Unix) so we inherit process-tree
    * termination, pipe/descendant handling (`waitForChildProcess`), timeout
-   * validation/errors (`timeout:<seconds>`), and no forced default timeout,
+   * validation/errors (`timeout:<seconds>`), and no forced default timeout at
+   * the operations layer (see `withDefaultTimeout` for the tool-level default),
    * while adding line-buffered GBK/UTF-8 decoding, secret redaction, and audit logging.
    */
   public static createBashOperations(auditLogPath?: string): BashOperations {
