@@ -1,13 +1,13 @@
 /**
  * 画布文件与资产服务（主进程）：
  * - SHA-256 修订基线 + per-path 串行保存队列（防并发覆盖）
- * - 原子写盘（同目录临时文件 + rename + Windows fallback）与 BOM 保真
+ * - 原子写盘（同目录临时文件 + rename + 失败保留原件）与 BOM 保真
  * - 截图/粘贴图片安全落盘到 画布资源/<画布名>/
  * 严禁反向导入 workbenchService.ts。
  */
 import path from 'path'
 import { createHash, randomUUID } from 'crypto'
-import { mkdir, open, readFile, rename, rm, stat, writeFile } from 'fs/promises'
+import { mkdir, readFile, rename, rm, stat, writeFile } from 'fs/promises'
 import {
   CANVAS_ASSET_MAX_BYTES,
   CANVAS_MAX_BYTES,
@@ -100,24 +100,6 @@ export async function readCanvasFile(
   }
 }
 
-async function readBomPrefix(filePath: string): Promise<string> {
-  try {
-    const handle = await open(filePath, 'r')
-    try {
-      const head = Buffer.alloc(3)
-      const { bytesRead } = await handle.read(head, 0, 3, 0)
-      if (bytesRead === 3 && head[0] === 0xef && head[1] === 0xbb && head[2] === 0xbf) {
-        return '\uFEFF'
-      }
-    } finally {
-      await handle.close()
-    }
-  } catch {
-    // 新建或不可读时按无 BOM 处理
-  }
-  return ''
-}
-
 export async function saveCanvasFile(
   workspaceRoot: string,
   relativePath: string,
@@ -137,17 +119,20 @@ export async function saveCanvasFile(
   const lockKey = process.platform === 'win32' ? safePath.toLowerCase() : safePath
   return withCanvasPathLock(lockKey, async () => {
     let existingExists = false
+    let bomPrefix = ''
     let diskContent = ''
     let diskRevision = ''
     try {
       const info = await stat(safePath)
       if (info.isFile()) {
         existingExists = true
-        if (info.size <= CANVAS_MAX_BYTES) {
-          const raw = await readFile(safePath, 'utf8')
-          diskContent = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw
-          diskRevision = computeCanvasRevision(diskContent)
-        }
+        if (info.size > CANVAS_MAX_BYTES) throw new Error('磁盘画布超过大小上限，请另存副本')
+        const raw = await readFile(safePath, 'utf8')
+        bomPrefix = raw.charCodeAt(0) === 0xfeff ? '\uFEFF' : ''
+        diskContent = raw.slice(bomPrefix.length)
+        diskRevision = computeCanvasRevision(diskContent)
+      } else {
+        throw new Error('目标不是普通文件')
       }
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
@@ -155,27 +140,23 @@ export async function saveCanvasFile(
       }
     }
 
-    if (
-      !force &&
-      existingExists &&
-      typeof expectedRevision === 'string' &&
-      expectedRevision.length > 0 &&
-      diskRevision &&
-      diskRevision !== expectedRevision
-    ) {
+    // 无修订基线只允许新建。文件在编辑期间被移走时，不在旧路径偷偷重建。
+    if (!force && (existingExists ? diskRevision !== expectedRevision : !!expectedRevision)) {
       return {
         saved: false,
         conflict: true,
         diskContent,
         diskRevision,
-        error: '画布已被外部修改，请先重载或选择覆盖保存'
+        error: existingExists ? '磁盘画布已更改' : '画布已被移动或删除'
       }
     }
 
     markWorkspaceSelfWrite(workspaceRoot)
     const parentDir = path.dirname(safePath)
     await mkdir(parentDir, { recursive: true })
-    const bomPrefix = existingExists ? await readBomPrefix(safePath) : ''
+    if (byteSize + Buffer.byteLength(bomPrefix) > CANVAS_MAX_BYTES) {
+      throw new Error('含 BOM 的画布超过大小上限，请拆分或另存副本')
+    }
     const payload = bomPrefix + cleanContent
 
     const tempFile = path.join(parentDir, `.${path.basename(safePath)}.${randomUUID()}.tmp`)
@@ -184,12 +165,7 @@ export async function saveCanvasFile(
       await rename(tempFile, safePath)
     } catch (err) {
       await rm(tempFile, { force: true }).catch(() => undefined)
-      // Windows 短暂占用兜底
-      try {
-        await writeFile(safePath, payload, 'utf8')
-      } catch {
-        throw err
-      }
+      throw err
     }
 
     const updatedStat = await stat(safePath)

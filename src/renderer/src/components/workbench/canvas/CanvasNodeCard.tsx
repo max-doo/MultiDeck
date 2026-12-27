@@ -57,6 +57,7 @@ interface SubCanvasSummary {
 interface CanvasNodeCardProps {
   node: CanvasNode
   allNodes: readonly CanvasNode[]
+  byId: ReadonlyMap<string, CanvasNode>
   zIndex: number
   selected: boolean
   isWireTarget: boolean
@@ -71,7 +72,8 @@ interface CanvasNodeCardProps {
   workspacePath?: string
   onPointerDownNode: (ev: PointerEvent<HTMLDivElement>, node: CanvasNode, action: 'move' | 'resize' | CanvasSide) => void
   onDoubleClickNode: (node: CanvasNode) => void
-  onCommitInlineText: (nodeId: string, nextText: string) => void
+  onTextDraft: (text: string, original: string) => void
+  onCommitInlineText: (nodeId: string, nextText: string, original: string) => void
   onCancelInline: () => void
   onOpenFile: (relativePath: string) => void
   onOpenImageLightbox: (relativePath: string) => void
@@ -98,7 +100,7 @@ interface CanvasNodeCardProps {
   onRemoveNode: (nodeId: string) => void
   onLocateNode: (nodeId: string) => void
   onConvertTextToDoc: (node: CanvasNode) => void
-  onSaveFileInline?: (relativePath: string, nextContent: string) => Promise<void>
+  onSaveFileInline?: (relativePath: string, nextContent: string, original: string) => Promise<boolean>
 }
 
 function renderMiniMindmap(md: string): JSX.Element {
@@ -198,6 +200,7 @@ function renderSubCanvasMini(summary?: SubCanvasSummary): JSX.Element {
 export const CanvasNodeCard = memo(function CanvasNodeCard({
   node,
   allNodes,
+  byId,
   zIndex,
   selected,
   isWireTarget,
@@ -212,6 +215,7 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
   workspacePath,
   onPointerDownNode,
   onDoubleClickNode,
+  onTextDraft,
   onCommitInlineText,
   onCancelInline,
   onOpenFile,
@@ -242,10 +246,16 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
   const excerptMd = isExcerpt ? (node.multideck as CanvasExcerptMultideck) : null
   const tint = resolveTint(node.color)
 
+  const inlineOriginal = useRef<string | null>(null)
   useEffect(() => {
-    if (!editingInline) return
+    if (!editingInline) {
+      inlineOriginal.current = null
+      return
+    }
+    if (inlineOriginal.current !== null) return
     const startVal =
       node.type === 'text' ? node.text : node.type === 'file' ? (filePreviewText ?? '') : ''
+    inlineOriginal.current = startVal
     setInlineVal(startVal)
     requestAnimationFrame(() => {
       inlineRef.current?.focus()
@@ -255,7 +265,6 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
   }, [editingInline, node, filePreviewText])
 
   const isRunning = Boolean(activeRun && !['done', 'failed', 'cancelled'].includes(activeRun.phase))
-  const byId = new Map(allNodes.map((n) => [n.id, n]))
   const draftCfg =
     aiMd && aiMd.modality === 'text' && !isRunning && (aiMd.editing || !aiMd.current)
       ? (aiMd.editing && aiMd.draft ? aiMd.draft : (aiMd.current ?? aiMd.draft))
@@ -358,14 +367,14 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
                 {aiMd.modality === 'video' ? 'AI 视频节点' : 'AI 生图节点'}
               </span>
               <span className="text-tiny px-1.5 py-0.5 rounded-full bg-surface-active text-accent-purple shrink-0">
-                二期预留
+                只读预览
               </span>
             </div>
             <div className="flex-1 min-h-0 p-3 text-label text-fg-muted leading-relaxed overflow-auto" data-canvas-no-zoom>
               {node.type === 'text' && node.text ? (
                 <div className="whitespace-pre-wrap text-fg-primary">{node.text}</div>
               ) : (
-                <p>此画布包含二期 {aiMd.modality === 'video' ? '视频 API 异步轮询' : '生图'} 节点。一期保留全部扩展字段与槽位数据，不会丢失。</p>
+                <p>{node.type === 'file' ? node.file : '暂无预览'}</p>
               )}
             </div>
           </>
@@ -705,7 +714,7 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
       const isMd = cat === 'markdown'
       const isImage = cat === 'image'
       const isMindmap = cat === 'mindmap'
-      const isShortMd = isMd && (filePreviewText?.length ?? 0) <= 6000
+      const isShortMd = isMd && filePreviewText !== undefined && filePreviewText.length <= 6000
       return (
         <>
           <div className="h-8 shrink-0 px-2.5 flex items-center gap-1.5 border-b border-border-subtle">
@@ -762,14 +771,24 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
               onChange={(e) => setInlineVal(e.target.value)}
               onKeyDown={(e) => {
                 if (e.nativeEvent.isComposing) return
-                if (e.key === 'Escape') onCancelInline()
-                if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) e.currentTarget.blur()
+                if (e.key === 'Escape') {
+                  inlineOriginal.current = null
+                  onCancelInline()
+                }
+                if ((e.key === 'Enter' || e.key.toLowerCase() === 's') && (e.ctrlKey || e.metaKey)) {
+                  e.preventDefault()
+                  e.currentTarget.blur()
+                }
               }}
               onBlur={() => {
-                if (onSaveFileInline && inlineVal !== (filePreviewText ?? '')) {
-                  void onSaveFileInline(node.file, inlineVal)
+                const original = inlineOriginal.current
+                if (original !== null && onSaveFileInline && inlineVal !== original) {
+                  void onSaveFileInline(node.file, inlineVal, original).then((saved) => {
+                    if (saved) onCancelInline()
+                  })
+                } else {
+                  onCancelInline()
                 }
-                onCancelInline()
               }}
               className="flex-1 min-h-0 w-full resize-none p-2.5 text-label text-fg-primary bg-surface-subtle outline-none select-text leading-relaxed"
             />
@@ -870,13 +889,26 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
         ref={inlineRef}
         data-canvas-no-zoom
         value={inlineVal}
-        onChange={(e) => setInlineVal(e.target.value)}
+        onChange={(e) => {
+          setInlineVal(e.target.value)
+          onTextDraft(e.target.value, inlineOriginal.current ?? '')
+        }}
         onKeyDown={(e) => {
           if (e.nativeEvent.isComposing) return
-          if (e.key === 'Escape') onCancelInline()
-          if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) e.currentTarget.blur()
+          if (e.key === 'Escape') {
+            inlineOriginal.current = null
+            onCancelInline()
+          }
+          if ((e.key === 'Enter' || e.key.toLowerCase() === 's') && (e.ctrlKey || e.metaKey)) {
+            e.preventDefault()
+            e.currentTarget.blur()
+          }
         }}
-        onBlur={() => onCommitInlineText(node.id, inlineVal)}
+        onBlur={() => {
+          if (inlineOriginal.current === null) return
+          if (inlineVal === inlineOriginal.current && inlineVal) onCancelInline()
+          else onCommitInlineText(node.id, inlineVal, inlineOriginal.current)
+        }}
         placeholder="输入笔记内容（Ctrl+Enter 结束）…"
         className="flex-1 min-h-0 w-full resize-none p-3 text-label text-fg-primary bg-transparent outline-none select-text leading-relaxed"
       />
@@ -928,7 +960,7 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
       onPointerDown={(e) => onPointerDownNode(e, node, 'move')}
       onDoubleClick={(e) => {
         e.stopPropagation()
-        onDoubleClickNode(node)
+        if (!(e.target as Element).closest('button,input,textarea,select,a,[data-canvas-no-drag]')) onDoubleClickNode(node)
       }}
     >
       <div className="flex-1 min-h-0 flex flex-col overflow-hidden rounded-[11px]">

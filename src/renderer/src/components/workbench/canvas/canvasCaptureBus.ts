@@ -4,6 +4,7 @@
  * - 文件树「添加到当前画布」
  * - 网页 AI 回复 / 浏览器划词「摘入画布」
  */
+import { canvasPathKey } from '../../../../../shared/utils/canvasFile'
 import type { CanvasExcerptSource } from '../../../../../shared/types/canvas'
 import type { WorkbenchFileNode } from '../../../../../shared/types/workbench'
 
@@ -15,10 +16,11 @@ export interface CanvasInstanceHandle {
   lastActiveAt: number
 }
 
+let activationOrder = 0
 const handles = new Map<string, CanvasInstanceHandle>()
 
 function normalizeRoot(root: string): string {
-  return root.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+  return canvasPathKey(root, window.api.platform)
 }
 
 export function registerCanvasHandle(id: string, handle: CanvasInstanceHandle): () => void {
@@ -30,7 +32,7 @@ export function registerCanvasHandle(id: string, handle: CanvasInstanceHandle): 
 
 export function touchCanvasHandle(id: string): void {
   const h = handles.get(id)
-  if (h) h.lastActiveAt = Date.now()
+  if (h) h.lastActiveAt = ++activationOrder
 }
 
 export function getActiveCanvasHandle(workspacePath?: string | null): CanvasInstanceHandle | null {
@@ -59,7 +61,7 @@ export function requestAddExcerptToCanvas(
   source: CanvasExcerptSource,
   workspacePath?: string | null
 ): boolean {
-  const target = getActiveCanvasHandle(workspacePath) ?? getActiveCanvasHandle(null)
+  const target = getActiveCanvasHandle(workspacePath)
   if (!target) return false
   target.addExcerpt(text, source)
   return true

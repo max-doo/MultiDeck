@@ -13,6 +13,7 @@ import type {
   CanvasRunSnapshot
 } from '../../../../../shared/types/canvas'
 import {
+  canvasPathKey,
   createEmptyCanvasDocument,
   parseCanvasDocument,
   serializeCanvasDocument
@@ -47,8 +48,8 @@ const inFlightSaves = new Map<string, Promise<boolean>>()
 let progressSubscribed = false
 
 export function canvasDocKeyOf(workspaceRoot: string, relativePath: string): string {
-  const normRoot = workspaceRoot.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
-  const normRel = relativePath.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase()
+  const normRoot = canvasPathKey(workspaceRoot, window.api.platform)
+  const normRel = canvasPathKey(relativePath, window.api.platform).replace(/^\/+/, '')
   return `${normRoot}::${normRel}`
 }
 
@@ -82,7 +83,7 @@ interface CanvasDocStoreState {
     workspaceRoot: string,
     relativePath: string,
     mutator: (draft: CanvasDocument) => void,
-    options?: { recordUndo?: boolean; beforeSnapshot?: CanvasDocument; skipScheduleSave?: boolean }
+    options?: { recordUndo?: boolean }
   ) => void
   undo: (workspaceRoot: string, relativePath: string) => boolean
   redo: (workspaceRoot: string, relativePath: string) => boolean
@@ -118,10 +119,21 @@ export const useCanvasDocStore = create<CanvasDocStoreState>((set, get) => ({
     ensureProgressSubscription()
     const key = canvasDocKeyOf(workspaceRoot, relativePath)
     const current = get().entries[key]
-    if (current?.loaded && !forceReload) return
+    if (current?.loaded && !forceReload) {
+      // 文档条目可能比视口活得更久。再次挂载时补查关闭期间的外部写入。
+      await get().handleExternalChange(workspaceRoot, relativePath)
+      return
+    }
 
     const res = await window.api.workbench.canvasRead(workspaceRoot, relativePath)
+      .catch((err: unknown) => ({ success: false, data: undefined, error: String(err) }))
+    // 双宿主并发加载，或重载过程中又编辑了文档，旧响应不得替换新状态。
+    if (get().entries[key] !== current) return
     if (!res.success || !res.data) {
+      if (current?.dirty) {
+        set({ entries: { ...get().entries, [key]: { ...current, saveError: res.error || '重载失败' } } })
+        return
+      }
       set((state) => ({
         entries: {
           ...state.entries,
@@ -146,6 +158,7 @@ export const useCanvasDocStore = create<CanvasDocStoreState>((set, get) => ({
             revision: res.data!.revision,
             loadError: parsed.error,
             readOnlyRaw: parsed.raw,
+            past: [], future: [],
             dirty: false,
             conflict: null
           }
@@ -160,6 +173,7 @@ export const useCanvasDocStore = create<CanvasDocStoreState>((set, get) => ({
         [key]: {
           ...(state.entries[key] ?? emptyEntry(workspaceRoot, relativePath)),
           doc: parsed.doc,
+          past: [], future: [],
           revision: res.data!.revision,
           loaded: true,
           loadError: null,
@@ -179,15 +193,15 @@ export const useCanvasDocStore = create<CanvasDocStoreState>((set, get) => ({
   applyMutation: (workspaceRoot, relativePath, mutator, options) => {
     const key = canvasDocKeyOf(workspaceRoot, relativePath)
     const entry = get().entries[key]
-    if (!entry || entry.readOnlyRaw !== null) return
+    if (!entry?.loaded || entry.loadError || entry.readOnlyRaw !== null) return
 
-    const prevDoc = options?.beforeSnapshot ? cloneDoc(options.beforeSnapshot) : cloneDoc(entry.doc)
+    const prevDoc = entry.doc
     const nextDoc = cloneDoc(entry.doc)
     mutator(nextDoc)
 
     const shouldRecord = options?.recordUndo !== false
     const nextPast = shouldRecord ? [...entry.past, prevDoc].slice(-MAX_HISTORY) : entry.past
-    const nextFuture = shouldRecord ? [] : entry.future
+    const nextFuture: CanvasDocument[] = []
 
     set((state) => ({
       entries: {
@@ -204,15 +218,13 @@ export const useCanvasDocStore = create<CanvasDocStoreState>((set, get) => ({
       }
     }))
 
-    if (!options?.skipScheduleSave) {
-      get().scheduleSave(workspaceRoot, relativePath)
-    }
+    get().scheduleSave(workspaceRoot, relativePath)
   },
 
   undo: (workspaceRoot, relativePath) => {
     const key = canvasDocKeyOf(workspaceRoot, relativePath)
     const entry = get().entries[key]
-    if (!entry || entry.past.length === 0) return false
+    if (!entry || entry.loadError || entry.past.length === 0) return false
     const targetDoc = entry.past[entry.past.length - 1]
     set((state) => ({
       entries: {
@@ -234,7 +246,7 @@ export const useCanvasDocStore = create<CanvasDocStoreState>((set, get) => ({
   redo: (workspaceRoot, relativePath) => {
     const key = canvasDocKeyOf(workspaceRoot, relativePath)
     const entry = get().entries[key]
-    if (!entry || entry.future.length === 0) return false
+    if (!entry || entry.loadError || entry.future.length === 0) return false
     const targetDoc = entry.future[0]
     set((state) => ({
       entries: {
@@ -272,16 +284,15 @@ export const useCanvasDocStore = create<CanvasDocStoreState>((set, get) => ({
       saveTimers.delete(key)
     }
 
-    const prevSave = inFlightSaves.get(key)
-    if (prevSave) {
-      await prevSave.catch(() => false)
+    while (inFlightSaves.has(key)) {
+      await inFlightSaves.get(key)
     }
 
     const entry = get().entries[key]
-    if (!entry || entry.readOnlyRaw !== null) return false
-    if (!entry.dirty && !force) return true
+    if (!entry?.dirty) return true
+    if (entry.loadError || entry.readOnlyRaw !== null || (entry.conflict && !force)) return false
 
-    const snapshotAtSave = entry.updatedAt
+    const snapshotAtSave = entry.doc
     const content = serializeCanvasDocument(entry.doc)
 
     set((state) => ({
@@ -298,7 +309,7 @@ export const useCanvasDocStore = create<CanvasDocStoreState>((set, get) => ({
         content,
         entry.revision,
         force
-      )
+      ).catch((err: unknown) => ({ success: false, data: undefined, error: String(err) }))
       if (!res.success || !res.data) {
         set((state) => {
           const cur = state.entries[key]
@@ -343,7 +354,7 @@ export const useCanvasDocStore = create<CanvasDocStoreState>((set, get) => ({
         const cur = state.entries[key]
         if (!cur) return state
         // 仅当保存期间没有产生新的本地修订时才清除 dirty
-        const stillClean = cur.updatedAt === snapshotAtSave
+        const stillClean = cur.doc === snapshotAtSave
         return {
           entries: {
             ...state.entries,
@@ -362,13 +373,17 @@ export const useCanvasDocStore = create<CanvasDocStoreState>((set, get) => ({
     })()
 
     inFlightSaves.set(key, saveTask)
+    let saved: boolean
     try {
-      return await saveTask
+      saved = await saveTask
     } finally {
       if (inFlightSaves.get(key) === saveTask) {
         inFlightSaves.delete(key)
       }
     }
+    // 保存期间仍可编辑。离开前必须等最后一次修订也落盘；覆盖授权仅用于第一次写入。
+    if (saved && get().entries[key]?.dirty) return get().flushSave(workspaceRoot, relativePath)
+    return saved
   },
 
   resolveConflictReload: async (workspaceRoot, relativePath) => {
@@ -385,31 +400,23 @@ export const useCanvasDocStore = create<CanvasDocStoreState>((set, get) => ({
   handleExternalChange: async (workspaceRoot, relativePath) => {
     const key = canvasDocKeyOf(workspaceRoot, relativePath)
     const entry = get().entries[key]
-    if (!entry || !entry.loaded) return
-    const res = await window.api.workbench.canvasRead(workspaceRoot, relativePath)
-    if (!res.success || !res.data) return
-    if (entry.revision && res.data.revision === entry.revision) return
-
-    if (!entry.dirty) {
+    if (!entry?.loaded) return
+    const res = await window.api.workbench.canvasRead(workspaceRoot, relativePath).catch(() => null)
+    if (!res?.success || !res.data || res.data.revision === entry.revision && !entry.loadError) return
+    const latest = get().entries[key]
+    if (!latest || latest.revision !== entry.revision || latest.saving) return
+    if (!latest.dirty) {
       const parsed = parseCanvasDocument(res.data.content)
-      if (!parsed.ok) return
-      set((state) => {
-        const cur = state.entries[key]
-        if (!cur || cur.dirty) return state
-        return {
-          entries: {
-            ...state.entries,
-            [key]: {
-              ...cur,
-              doc: parsed.doc,
-              revision: res.data!.revision,
-              warnings: parsed.warnings,
-              conflict: null,
-              updatedAt: Date.now()
-            }
-          }
+      set({ entries: {
+        ...get().entries,
+        [key]: {
+          ...latest, revision: res.data.revision, past: [], future: [],
+          conflict: null, saveError: null, updatedAt: Date.now(),
+          ...(parsed.ok
+            ? { doc: parsed.doc, warnings: parsed.warnings, migratedFrom: parsed.migratedFrom, loadError: null, readOnlyRaw: null }
+            : { loadError: parsed.error, readOnlyRaw: parsed.raw })
         }
-      })
+      } })
       return
     }
 
@@ -435,13 +442,19 @@ export const useCanvasDocStore = create<CanvasDocStoreState>((set, get) => ({
     set((state) => {
       const cur = state.entries[key]
       if (!cur) return state
+      const live = cur.runs[snapshot.runId]
+      // 主进程可能先推送进度甚至终态，后返回 startRun 的早期快照。
+      const run = live && live.seq >= snapshot.seq
+        ? { ...live, prompt: snapshot.prompt, modelLabel: snapshot.modelLabel }
+        : snapshot
+      const finished = ['done', 'failed', 'cancelled'].includes(run.phase)
       return {
         entries: {
           ...state.entries,
           [key]: {
             ...cur,
-            runs: { ...cur.runs, [snapshot.runId]: snapshot },
-            activeRunByNode: { ...cur.activeRunByNode, [snapshot.nodeId]: snapshot.runId }
+            runs: { ...cur.runs, [snapshot.runId]: run },
+            activeRunByNode: finished ? cur.activeRunByNode : { ...cur.activeRunByNode, [snapshot.nodeId]: snapshot.runId }
           }
         }
       }
@@ -589,12 +602,15 @@ export const useCanvasDocStore = create<CanvasDocStoreState>((set, get) => ({
     const res = await window.api.workbench.canvasRuns(workspaceRoot, relativePath)
     if (!res.success || !res.data) return
     const key = canvasDocKeyOf(workspaceRoot, relativePath)
+    const pendingResults = new Set<string>()
     set((state) => {
       const cur = state.entries[key]
       if (!cur) return state
       const runs = { ...cur.runs }
       const activeRunByNode = { ...cur.activeRunByNode }
       for (const snap of res.data!) {
+        if (runs[snap.runId] && runs[snap.runId].seq >= snap.seq) continue
+        if (snap.phase === 'done') pendingResults.add(snap.runId)
         runs[snap.runId] = snap
         if (!['done', 'failed', 'cancelled'].includes(snap.phase)) {
           activeRunByNode[snap.nodeId] = snap.runId
@@ -608,7 +624,7 @@ export const useCanvasDocStore = create<CanvasDocStoreState>((set, get) => ({
       }
     })
     for (const snap of res.data) {
-      if (snap.phase === 'done' && snap.result) {
+      if (pendingResults.has(snap.runId) && snap.result) {
         const cur = get().entries[key]
         const existing = cur?.runs[snap.runId]
         const replaySeq = (existing?.seq ?? snap.seq) + 1

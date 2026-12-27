@@ -30,9 +30,18 @@ interface CanvasViewportProps {
 
 const NAVIGATION_BOUNDARY = "[data-canvas-no-zoom],[role='dialog'],[role='alertdialog'],[role='menu'],[role='listbox']"
 
+export function zoomAt(viewport: CanvasViewportState, k: number, x: number, y: number): CanvasViewportState {
+  const scale = Math.min(4, Math.max(0.08, k))
+  return {
+    x: x - (x - viewport.x) * scale / viewport.k,
+    y: y - (y - viewport.y) * scale / viewport.k,
+    k: scale
+  }
+}
+
 function shouldBlockCanvasWheel(target: Element): boolean {
   const modalOrMenu = target.closest("[role='dialog'],[role='alertdialog'],[role='menu'],[role='listbox']")
-  if (modalOrMenu) return true
+  if (modalOrMenu || target.closest('input,textarea,select,[contenteditable]')) return true
   let cur: Element | null = target
   while (cur) {
     if (cur.hasAttribute('data-canvas-no-zoom')) {
@@ -60,6 +69,7 @@ export function CanvasViewport({
 }: CanvasViewportProps): JSX.Element {
   const panState = useRef({
     isPanning: false,
+    pointerId: -1,
     button: 0,
     startX: 0,
     startY: 0,
@@ -94,7 +104,13 @@ export function CanvasViewport({
     }
     let spaceHeld = false
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.code !== 'Space') return
+      if (event.key === 'Escape' && panState.current.isPanning) {
+        event.preventDefault()
+        onBlur()
+        return
+      }
+      if (event.code !== 'Space' || event.isComposing || event.defaultPrevented) return
+      if (!containerRef.current?.closest('[data-canvas-editor]')?.contains(event.target as Node)) return
       const target = event.target instanceof Element ? event.target : null
       if (
         event.repeat ||
@@ -118,6 +134,12 @@ export function CanvasViewport({
     const onBlur = (): void => {
       spaceHeld = false
       setIsSpacePressed(false)
+      const pan = panState.current
+      if (!pan.isPanning) return
+      if (frameRef.current !== null) cancelAnimationFrame(frameRef.current)
+      frameRef.current = null
+      if (containerRef.current?.hasPointerCapture(pan.pointerId)) containerRef.current.releasePointerCapture(pan.pointerId)
+      onViewportChange({ x: pan.initialX, y: pan.initialY, k: scaleRef.current })
       panState.current.isPanning = false
       setIsPanning(false)
       document.body.style.cursor = ''
@@ -125,12 +147,20 @@ export function CanvasViewport({
     window.addEventListener('keydown', onKeyDown)
     window.addEventListener('keyup', onKeyUp)
     window.addEventListener('blur', onBlur)
+    window.addEventListener('pointercancel', onBlur)
     return () => {
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('keyup', onKeyUp)
       window.removeEventListener('blur', onBlur)
+      window.removeEventListener('pointercancel', onBlur)
+      if (panState.current.isPanning) {
+        if (frameRef.current !== null) cancelAnimationFrame(frameRef.current)
+        frameRef.current = null
+        panState.current.isPanning = false
+        document.body.style.cursor = ''
+      }
     }
-  }, [isActive])
+  }, [isActive, containerRef, onViewportChange])
 
   const handleWheel = (event: React.WheelEvent<HTMLDivElement>): void => {
     const target = event.target instanceof Element ? event.target : null
@@ -142,16 +172,9 @@ export function CanvasViewport({
     if (!rect) return
     const delta = -event.deltaY
     const factor = Math.pow(1.14, delta / 100)
-    const newScale = Math.min(Math.max(viewport.k * factor, 0.08), 4)
-    const mouseX = event.clientX - rect.left
-    const mouseY = event.clientY - rect.top
-    const worldX = (mouseX - viewport.x) / viewport.k
-    const worldY = (mouseY - viewport.y) / viewport.k
-    onViewportChange({
-      x: mouseX - worldX * newScale,
-      y: mouseY - worldY * newScale,
-      k: newScale
-    })
+    if (!panState.current.isPanning) {
+      onViewportChange(zoomAt(viewport, viewport.k * factor, event.clientX - rect.left, event.clientY - rect.top))
+    }
   }
 
   useEffect(() => {
@@ -168,7 +191,7 @@ export function CanvasViewport({
 
   useEffect(() => {
     const onPointerMove = (event: globalThis.PointerEvent): void => {
-      if (!panState.current.isPanning) return
+      if (!panState.current.isPanning || event.pointerId !== panState.current.pointerId) return
       const dx = event.clientX - panState.current.startX
       const dy = event.clientY - panState.current.startY
       if (Math.hypot(dx, dy) > 3) {
@@ -188,8 +211,8 @@ export function CanvasViewport({
         if (nextViewportRef.current) onViewportChange(nextViewportRef.current)
       })
     }
-    const onPointerUp = (): void => {
-      if (!panState.current.isPanning) return
+    const onPointerUp = (event: globalThis.PointerEvent): void => {
+      if (!panState.current.isPanning || event.pointerId !== panState.current.pointerId) return
       if (!panState.current.hasMoved && panState.current.startedOnBackground && panState.current.button === 0) {
         onCanvasDeselect?.()
       }
@@ -204,12 +227,9 @@ export function CanvasViewport({
     }
     window.addEventListener('pointermove', onPointerMove)
     window.addEventListener('pointerup', onPointerUp)
-    window.addEventListener('pointercancel', onPointerUp)
     return () => {
       window.removeEventListener('pointermove', onPointerMove)
       window.removeEventListener('pointerup', onPointerUp)
-      window.removeEventListener('pointercancel', onPointerUp)
-      document.body.style.cursor = ''
     }
   }, [onCanvasDeselect, onViewportChange])
 
@@ -237,6 +257,7 @@ export function CanvasViewport({
       }
       panState.current = {
         isPanning: true,
+        pointerId: event.pointerId,
         button: event.button,
         startX: event.clientX,
         startY: event.clientY,
@@ -268,7 +289,7 @@ export function CanvasViewport({
     const target = event.target instanceof Element ? event.target : null
     if (!target || !event.currentTarget.contains(target) || target.closest(NAVIGATION_BOUNDARY)) return
     if (target.closest('[data-canvas-node-id],[data-canvas-edge-id]')) return
-    onCanvasDoubleClick?.(event)
+    if (!isSpacePressed) onCanvasDoubleClick?.(event)
   }
 
   const gridSize = (viewport.k < 0.5 ? 44 : 22) * viewport.k
@@ -280,6 +301,9 @@ export function CanvasViewport({
       ref={containerRef}
       className="absolute inset-0 overflow-hidden bg-surface-subtle select-none"
       style={{ cursor, touchAction: 'none' }}
+      onPointerDownCapture={(event) => {
+        if (event.button === 1 || event.button === 2 || isSpacePressed) handlePointerDown(event)
+      }}
       onPointerDown={handlePointerDown}
       onDoubleClick={handleDoubleClick}
       onWheel={handleWheel}

@@ -1203,7 +1203,9 @@ async function reconcileActiveFileWithTree(
           clearTimeout(autoSaveTimer)
           autoSaveTimer = null
         }
-        await get().saveActiveFile()
+        const wasCanvas = get().activeFileCategory === 'canvas'
+        const result = await get().saveActiveFile()
+        if (wasCanvas && !result.saved) return 'failed'
       }
       persistWorkspaceTabs(prevWorkspace, get().openTabs, get().activeTabPath)
     }
@@ -2781,7 +2783,11 @@ async function reconcileActiveFileWithTree(
     // 扫描前先把当前编辑中的改动落盘，避免刚粘贴的图片被误判为未引用
     get().flushActiveEditorSync()
     if (get().isDirty) {
-      await get().saveActiveFile()
+      const result = await get().saveActiveFile()
+      if (!result.saved) {
+        set({ error: '请先保存当前文件再扫描未引用图片' })
+        return null
+      }
     }
     try {
       const res = await window.api.workbench.findWorkspaceUnreferencedImages(workspacePath)
@@ -4087,7 +4093,9 @@ async function reconcileActiveFileWithTree(
         unsubscribeLease = null
         leasedDocKey = null
       }
-      if (!state.activeFilePath || !state.workspacePath) {
+      // .canvas 的多个视口共用 canvasDocStore 中的同一文档和写队列，
+      // 不再为每个视口分配独立文本编辑器的写租约。
+      if (!state.activeFilePath || !state.workspacePath || state.activeFileCategory === 'canvas') {
         if (state.activeFileReadOnly || state.activeFileLeaseOwner) {
           store.setState({ activeFileReadOnly: false, activeFileLeaseOwner: null })
         }

@@ -21,6 +21,7 @@ import {
 } from '../../shared/types/canvas'
 import { AGENT_TASK_QUERY_MAX, isAgentTaskTerminal } from '../../shared/types/agentTask'
 import { MINDMAP_INPUT_LIMIT, MINDMAP_TAGS, inspectMindmapOutline } from '../../shared/utils/mindmap'
+import { canvasPathKey } from '../../shared/utils/canvasFile'
 import { parseMindmapFile } from '../../shared/utils/mindmapFile'
 import { allocateMindmapFileName, writeMindmapFile } from './mindmapFileService'
 import { assertSafePath, toPosixRelativePath } from './workbench/workspacePaths'
@@ -68,8 +69,8 @@ interface InternalRun {
 }
 
 function makeCanvasKey(workspaceRoot: string, canvasPath: string): string {
-  const normRoot = path.resolve(workspaceRoot).replace(/\\/g, '/').toLowerCase()
-  const normRel = canvasPath.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase()
+  const normRoot = canvasPathKey(path.resolve(workspaceRoot), process.platform)
+  const normRel = canvasPathKey(canvasPath, process.platform).replace(/^\/+/, '')
   return `${normRoot}::${normRel}`
 }
 
@@ -201,13 +202,18 @@ export class CanvasGenerationService {
 
     const key = makeCanvasKey(request.workspaceRoot, request.canvasPath)
     const idemKey = `${key}::${request.clientRequestId}`
+    // 路径检查会让出执行权，去重检查与登记之间不能再 await。
+    await assertSafePath(request.workspaceRoot, request.canvasPath)
     const existingId = this.idempotencyMap.get(idemKey)
     if (existingId && this.runs.has(existingId)) {
       return { ...this.runs.get(existingId)!.snapshot }
     }
-
-    // 校验画布自身路径在工作区内
-    await assertSafePath(request.workspaceRoot, request.canvasPath)
+    for (const run of this.runs.values()) {
+      if (run.key === key && run.snapshot.nodeId === request.nodeId &&
+          !['done', 'failed', 'cancelled'].includes(run.snapshot.phase)) {
+        throw new Error('此卡片正在生成，请等待完成或先停止')
+      }
+    }
 
     const runId = `cnv_run_${randomUUID().replace(/-/g, '').slice(0, 12)}`
     const now = Date.now()
@@ -295,6 +301,7 @@ export class CanvasGenerationService {
     while (this.runs.size > MAX_TERMINAL_RUNS && removable.length > 0) {
       const target = removable.shift()!
       this.runs.delete(target.snapshot.runId)
+      this.idempotencyMap.delete(`${target.key}::${target.snapshot.clientRequestId}`)
     }
   }
 

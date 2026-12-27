@@ -74,6 +74,12 @@ const EDGE_KNOWN_KEYS = new Set([
 
 const DOC_KNOWN_KEYS = new Set(['nodes', 'edges', 'multideck'])
 
+// 大小写折叠只用于 Windows，避免不同文件共享历史、保存队列或生成结果。
+export function canvasPathKey(value: string, platform: string): string {
+  const normalized = value.replace(/\\/g, '/').replace(/\/+$/, '')
+  return platform === 'win32' ? normalized.toLowerCase() : normalized
+}
+
 export function createEmptyCanvasDocument(): CanvasDocument {
   return {
     nodes: [],

@@ -281,6 +281,27 @@ describe('canvasFileService 原子保存 / 并发冲突 / BOM / 资源落盘', (
     await rm(tmpDir, { recursive: true, force: true })
   })
 
+  it('无基线不覆盖已有文件，旧基线不重建被移动的文件', async () => {
+    const rel = '移动.canvas'
+    const file = path.join(tmpDir, rel)
+    await writeFile(file, 'original')
+    expect(await saveCanvasFile(tmpDir, rel, 'new', null)).toMatchObject({ saved: false })
+    expect(await readFile(file, 'utf8')).toBe('original')
+    await rm(file)
+    expect(await saveCanvasFile(tmpDir, rel, 'new', computeCanvasRevision('original'))).toMatchObject({ saved: false })
+    await expect(readFile(file)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('外部超限文件和 BOM 边界均保留原件', async () => {
+    const file = path.join(tmpDir, '边界.canvas')
+    await writeFile(file, 'x'.repeat(CANVAS_MAX_BYTES + 1))
+    await expect(saveCanvasFile(tmpDir, '边界.canvas', '{}', 'old')).rejects.toThrow('上限')
+    expect((await readFile(file)).length).toBe(CANVAS_MAX_BYTES + 1)
+    await writeFile(file, '\uFEFF{}')
+    await expect(saveCanvasFile(tmpDir, '边界.canvas', 'x'.repeat(CANVAS_MAX_BYTES), computeCanvasRevision('{}'))).rejects.toThrow('上限')
+    expect(await readFile(file, 'utf8')).toBe('\uFEFF{}')
+  })
+
   it('原子保存支持 revision 冲突检测与 force 覆盖', async () => {
     const initial = serializeCanvasDocument(createEmptyCanvasDocument())
     const first = await saveCanvasFile(tmpDir, '研究.canvas', initial, null, false)
