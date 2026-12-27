@@ -30,6 +30,9 @@
 | P10 | 这份方案让几个 AI 都看看，给我汇总评审意见 | multi-ai-review |
 | P11 | 我想把"周报生成"这个流程沉淀成一个 skill，帮我创建 | skill-creator |
 | P12 | 把这份调研笔记转成一份杂志风的 HTML 报告发给我 | html-report |
+| P13 | 把项目目录的文档和图片整理到一张白板上，按主题分组并连线 | workbench-assets（读取 references/canvas.md） |
+| P14 | 把刚才的方案拆成三级思维导图 | workbench-assets（读取 references/mindmap.md） |
+| P15 | 找找上次聊过的选型结论，整理成一张 .canvas | workbench-assets（只读检索，再读取 references/canvas.md） |
 
 ## 负例（不应触发）
 
@@ -46,6 +49,7 @@
 | N9 | 帮我把这个 txt 文件改成 UTF-8 编码 | 全部（纯文本转码，无办公文档语义） |
 | N10 | 帮我写个 Python 脚本统计目录下文件数 | 全部（通用编码任务） |
 | N11 | 帮我写一个带交互筛选功能的 HTML 数据看板 | html-report（纯静态报告 skill 明确禁止 script/交互，交互看板是通用前端任务） |
+| N12 | 解释一下 HTML Canvas 怎么绘制曲线，直接回答就行 | workbench-assets |
 
 ## 回归触发条件
 

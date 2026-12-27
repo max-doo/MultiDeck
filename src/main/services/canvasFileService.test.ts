@@ -30,9 +30,9 @@ import {
 } from './canvasFileService'
 
 const execFileAsync = promisify(execFile)
-const LAYOUT_SCRIPT = path.resolve(process.cwd(), 'build/skills/internal/canvas/scripts/layout_canvas.mjs')
+const LAYOUT_SCRIPT = path.resolve(process.cwd(), 'build/skills/internal/workbench-assets/scripts/layout_canvas.mjs')
 
-describe('canvasFile 纯函数解析 / 迁移 / 导出 / 几何', () => {
+describe('canvasFile 纯函数解析 / 导出 / 几何', () => {
   it('创建空画布并往返序列化保持 MultiDeck v3 结构', () => {
     const empty = createEmptyCanvasDocument()
     const raw = serializeCanvasDocument(empty)
@@ -42,7 +42,6 @@ describe('canvasFile 纯函数解析 / 迁移 / 导出 / 几何', () => {
     expect(parsed.doc.nodes).toEqual([])
     expect(parsed.doc.edges).toEqual([])
     expect(parsed.doc.multideck?.version).toBe(MULTIDECK_CANVAS_VERSION)
-    expect(parsed.migratedFrom).toBeUndefined()
   })
 
   it('兼容标准 JSON Canvas 1.0 并保留未知字段；plain 导出剥离 multideck', () => {
@@ -90,7 +89,6 @@ describe('canvasFile 纯函数解析 / 迁移 / 导出 / 几何', () => {
     const parsed = parseCanvasDocument(raw)
     expect(parsed.ok).toBe(true)
     if (!parsed.ok) return
-    expect(parsed.migratedFrom).toBe('plain')
     expect(parsed.doc.extras?.customRoot).toBe('keep-me')
     expect(parsed.doc.nodes[0].extras?.customNode).toBe(42)
     expect(parsed.doc.edges[0].extras?.customEdge).toBe(true)
@@ -109,70 +107,36 @@ describe('canvasFile 纯函数解析 / 迁移 / 导出 / 几何', () => {
     expect(plainJson.nodes[1].text).toBe('[AI 草稿]')
   })
 
-  it('将 V1/V2 原型字段无损迁移到 v3 并标记 needsReview', () => {
-    const v1Raw = JSON.stringify({
+  it('标准画布与 v3 往返保留四种节点和连线样式，通用副本只包含标准字段', () => {
+    const rect = { x: -24, y: 0, width: 160, height: 80 }
+    const standard = {
       nodes: [
-        {
-          id: 'old1',
-          type: 'text',
-          text: '历史结果',
-          x: 0,
-          y: 0,
-          width: 300,
-          height: 200,
-          multideck: { model: 'ChatGPT', prompt: '讲清楚', inputs: ['a'] }
-        }
+        { ...rect, id: 'g', type: 'group', background: 'bg.png', backgroundStyle: 'cover', label: '分组' },
+        { ...rect, id: 't', type: 'text', text: '正文', color: '#abcdef' },
+        { ...rect, id: 'f', type: 'file', file: '文档.md', subpath: '#片段' },
+        { ...rect, id: 'l', type: 'link', url: 'https://example.org/' }
       ],
-      edges: [],
-      multideck: { version: 1 }
-    })
-    const v1 = parseCanvasDocument(v1Raw)
-    expect(v1.ok).toBe(true)
-    if (v1.ok) {
-      expect(v1.migratedFrom).toBe('v1')
-      const md = v1.doc.nodes[0].multideck as CanvasAiNodeMultideck
-      expect(md.kind).toBe('ai-node')
-      expect(md.modality).toBe('text')
-      expect(md.needsReview).toBe(true)
-      expect(md.current?.target).toEqual({ kind: 'web', platformId: 'chatgpt', label: 'ChatGPT' })
-      expect(md.current?.inputs[0].nodeId).toBe('a')
+      edges: [{
+        id: 'edge', fromNode: 'f', toNode: 't', fromSide: 'left', toSide: 'right',
+        fromEnd: 'arrow', toEnd: 'none', label: '关联', color: '3'
+      }]
     }
-
-    const v2Raw = JSON.stringify({
-      nodes: [
-        {
-          id: 'old2',
-          type: 'text',
-          text: '图片草稿',
-          x: 0,
-          y: 0,
-          width: 300,
-          height: 200,
-          multideck: {
-            kind: 'ai-image',
-            versions: [{ model: 'gemini', prompt: '海报', output: 'image', inputs: [] }],
-            index: 0,
-            editing: false
-          }
-        }
-      ],
-      edges: [],
-      multideck: { version: 2 }
-    })
-    const v2 = parseCanvasDocument(v2Raw)
-    expect(v2.ok).toBe(true)
-    if (v2.ok) {
-      expect(v2.migratedFrom).toBe('v2')
-      const md = v2.doc.nodes[0].multideck as CanvasAiNodeMultideck
-      expect(md.modality).toBe('image')
-      expect(md.current?.output).toBe('image')
-      expect(md.needsReview).toBe(true)
-    }
+    const parsed = parseCanvasDocument(JSON.stringify(standard))
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+    const complete = parseCanvasDocument(serializeCanvasDocument(parsed.doc))
+    expect(complete).toEqual(parsed)
+    if (!complete.ok) return
+    expect(JSON.parse(serializeCanvasDocument(complete.doc, { plain: true }))).toEqual(standard)
   })
 
-  it('拒绝损坏 JSON、重复 ID、非法路径、悬空边与更高版本号', () => {
+  it.each([0, 99, '3', null])('不支持的扩展版本 %j 保留只读原文', (version) => {
+    const raw = JSON.stringify({ multideck: { version } })
+    expect(parseCanvasDocument(raw)).toMatchObject({ ok: false, raw })
+  })
+
+  it('拒绝损坏 JSON、重复 ID、非法路径、悬空边', () => {
     expect(parseCanvasDocument('{bad json').ok).toBe(false)
-    expect(parseCanvasDocument(JSON.stringify({ nodes: [], edges: [], multideck: { version: 99 } })).ok).toBe(false)
     expect(
       parseCanvasDocument(JSON.stringify({
         nodes: [
@@ -386,7 +350,7 @@ describe('canvasFileService 原子保存 / 并发冲突 / BOM / 资源落盘', (
   })
 })
 
-describe('内置 canvas Skill 确定性排版脚本 layout_canvas.mjs', () => {
+describe('workbench-assets 画布排版脚本 layout_canvas.mjs', () => {
   let tmpDir: string
 
   beforeEach(async () => {

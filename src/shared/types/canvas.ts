@@ -73,7 +73,6 @@ export interface CanvasAiNodeMultideck {
   editing?: boolean
   tweakOpen?: boolean
   error?: string
-  needsReview?: boolean
 }
 
 export interface CanvasExcerptMultideck {
@@ -163,7 +162,6 @@ export type CanvasParseResult =
       ok: true
       doc: CanvasDocument
       warnings: string[]
-      migratedFrom?: 'plain' | 'v1' | 'v2'
     }
   | {
       ok: false

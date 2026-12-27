@@ -6,7 +6,7 @@
  * - setPointerCapture 容错包裹，兼容合成事件与边缘指针释放
  * - 滚轮缩放与内部长文滚动通过 [data-canvas-no-zoom] 分流（Ctrl/Cmd+滚轮仍缩放画布）
  */
-import { useEffect, useRef, useState, type DragEvent, type MouseEvent, type PointerEvent, type ReactNode, type RefObject } from 'react'
+import { useEffect, useRef, useState, type DragEvent, type MouseEvent, type PointerEvent, type ReactNode, type RefObject, type SetStateAction } from 'react'
 
 export interface CanvasViewportState {
   x: number
@@ -18,7 +18,7 @@ interface CanvasViewportProps {
   containerRef: RefObject<HTMLDivElement>
   viewport: CanvasViewportState
   isActive: boolean
-  onViewportChange: (next: CanvasViewportState) => void
+  onViewportChange: (next: SetStateAction<CanvasViewportState>) => void
   onCanvasPointerDown?: (event: PointerEvent<HTMLDivElement>) => void
   onCanvasDeselect?: () => void
   onCanvasDoubleClick?: (event: MouseEvent<HTMLDivElement>) => void
@@ -84,6 +84,8 @@ export function CanvasViewport({
   const nextViewportRef = useRef<CanvasViewportState | null>(null)
   const [isSpacePressed, setIsSpacePressed] = useState(false)
   const [isPanning, setIsPanning] = useState(false)
+  const [isZooming, setIsZooming] = useState(false)
+  const zoomEndRef = useRef<number | null>(null)
 
   useEffect(() => {
     scaleRef.current = viewport.k
@@ -92,6 +94,7 @@ export function CanvasViewport({
   useEffect(() => {
     return () => {
       if (frameRef.current !== null) cancelAnimationFrame(frameRef.current)
+      if (zoomEndRef.current !== null) window.clearTimeout(zoomEndRef.current)
     }
   }, [])
 
@@ -173,7 +176,17 @@ export function CanvasViewport({
     const delta = -event.deltaY
     const factor = Math.pow(1.14, delta / 100)
     if (!panState.current.isPanning) {
-      onViewportChange(zoomAt(viewport, viewport.k * factor, event.clientX - rect.left, event.clientY - rect.top))
+      // 连续缩放期间复用合成层，结束后按最终比例重绘文字，避免长期占用显存。
+      if (zoomEndRef.current !== null) window.clearTimeout(zoomEndRef.current)
+      else setIsZooming(true)
+      zoomEndRef.current = window.setTimeout(() => {
+        zoomEndRef.current = null
+        setIsZooming(false)
+      }, 150)
+      const x = event.clientX - rect.left
+      const y = event.clientY - rect.top
+      // 同一帧可能收到多次滚轮事件，每次都在上一事件计算的视口上累积。
+      onViewportChange((prev) => zoomAt(prev, prev.k * factor, x, y))
     }
   }
 
@@ -326,6 +339,7 @@ export function CanvasViewport({
         className="absolute top-0 left-0 w-px h-px"
         style={{
           transformOrigin: '0 0',
+          willChange: isActive && (isZooming || isPanning) ? 'transform' : undefined,
           transform: `translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.k})`
         }}
       >

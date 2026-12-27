@@ -3,11 +3,11 @@
 
 # MultiDeck 无限画布开发实施计划
 
-**实施基线**　[第三版交互原型](../prototypes/infinite-canvas-v3.html) · MultiDeck 工作区 · `D:\Project\infinite-canvas` 的 `63f6c59`。本文定义待开发的产品行为、接口和验收标准。[第一版](../prototypes/infinite-canvas.html)与[第二版](../prototypes/infinite-canvas-v2.html)保留为历史演进与旧版 `.canvas` 导入回归样本。文中标注“现有”的能力已对照代码，标注“拟新增”的路径和接口供实施时使用。
+**实施基线**　[第三版交互原型](../prototypes/infinite-canvas-v3.html) · MultiDeck 工作区 · `D:\Project\infinite-canvas` 的 `63f6c59`。本文定义待开发的产品行为、接口和验收标准。文中标注“现有”的能力已对照代码，标注“拟新增”的路径和接口供实施时使用。
 
 ## 1. 交付目标、两期策略与范围
 
-画布是一种工作区文件，也是连接 MultiDeck 现有面板的空间工作面。用户可以把文件树里的资料与文件夹、截图、网页版 AI 回复摘录、Markdown 段落和思维导图摆在一起，按 Heptabase 式的方式建立分区框架和嵌套子画布；在需要时直接针对选中节点原位向 AI 提问（一期以 API 为主、网页 AI 可选），或者让右侧 Agent 通过内置 `canvas` Skill 自动排版建图。离开后，文件、关系和上次生成的成果依然可读；没有模型配置、没有网络时，整理、编辑、伴读、查看和导出仍然可用。
+画布是一种工作区文件，也是连接 MultiDeck 现有面板的空间工作面。用户可以把文件树里的资料与文件夹、截图、网页版 AI 回复摘录、Markdown 段落和思维导图摆在一起，按 Heptabase 式的方式建立分区框架和嵌套子画布；在需要时直接针对选中节点原位向 AI 提问（一期以 API 为主、网页 AI 可选），或者让右侧 Agent 通过 `workbench-assets` 技能自动排版建图。离开后，文件、关系和上次生成的成果依然可读；没有模型配置、没有网络时，整理、编辑、伴读、查看和导出仍然可用。
 
 以“江畔书屋改造”为贯穿各阶段的验收项目：用户从文件树拖入「项目资料」文件夹和临水书屋参考图，粘贴一张现场截图，在右侧网页 AI 摘入一段建议，通过画布侧滑抽屉伴读任务书并拖出摘录，再针对选中材料原位发起 AI 文字提问、生成导图并把一个分组打包为嵌套子画布；二期在此底座上扩展类型化输入槽、Multi-AI 并排对比、API/网页双通道生图及 API 异步轮询生视频。整条流程在文档工作台和自由组合的文件面板中都要成立。
 
@@ -21,13 +21,13 @@
 | 文件打开深度 | 打破“点开文件就覆盖画布”的孤岛模式：短 `.md` 支持卡片内轻编辑；点击打开默认在画布右侧弹出**侧滑伴读抽屉**（自由工作台内优先投送到相邻 `file` 面板），不覆盖画布；仅在用户显式点击“新标签全屏打开”时切走。 |
 | 底层选型与门禁 | 一期优先提取 `D:\Project\infinite-canvas` 的 React DOM、CSS 变换与 SVG 交互代码（轻量自研），暂不引入 `@xyflow/react`——避免 Subflow 相对坐标与 JSON Canvas 1.0 绝对坐标冲突，以及 `.nodrag`/`.nopan` 与 BlockNote、长文滚动、双窗格事件打架。P0 增测跨面板拖放、短 MD 轻编辑、多端口命中与 500 节点压测，若阻塞再评估引入 React Flow。 |
 | AI 通道分工 | **AI 文字（一期）**：API 为主，网页 AI 可选。**AI 生图（二期）**：API（OpenAI Images + Gemini 多模态）为主，复用现有 7 平台网页生图作为备选。**AI 生视频（二期）**：**仅接 API 异步轮询**（明确不做网页 DOM 自动生视频；网页端仅支持在内置浏览器手动生成后拖入画布）。 |
-| 内置 `canvas` Skill | 纳入一期（`build/skills/internal/canvas/`）。由 Agent 读完资料后输出**逻辑结构 JSON**，交给随技能提供的确定性 Node 排版脚本算坐标、防重叠与校验路径，禁止靠模型手写二维像素坐标；生成的 AI 节点一律保持草稿态。 |
+| `workbench-assets` 技能 | 纳入一期（`build/skills/internal/workbench-assets/`）。由 Agent 读完资料后输出**逻辑结构 JSON**，交给随技能提供的确定性 Node 排版脚本算坐标、防重叠与校验路径，禁止靠模型手写二维像素坐标；生成的 AI 节点一律保持草稿态。 |
 | 本地存储与前向兼容 | UTF-8 JSON，扩展名 `.canvas`。基础格式遵循 [JSON Canvas 1.0](https://jsoncanvas.org/spec/1.0/)，嵌套子画布直接复用标准 `type: "file"`。一期即在 `multideck.version: 3` 中采用统一的 `ai-node` + `modality` + `inputs[].role` 预留位，避免二期升级破坏一期文件。可另存去除 MultiDeck 扩展的通用副本。 |
 | 明确不做 / 范围外 | 任意规模自动排版引擎、无人值守自动级联重跑、多人实时协作、自由手绘、**网页 DOM 自动生视频**、完整 Office 嵌入编辑。普通音视频文件仍可引用播放并在二期支持抽帧。 |
 
 ### 1.2 原型能证明什么
 
-V3 原型中的视口变换（沿用 V2 提取自 `infinite-canvas` 的 React 18 `InfiniteCanvas`）、文件/文件夹拖入分组、截图插入、侧滑伴读抽屉与块摘入、短 `.md` 原地编辑、嵌套子画布下钻与面包屑、右侧多面板（网页 AI / Agent / 浏览器）摘入与发回、内置 `canvas` Skill 自动排版演示、顶栏生成记录 Popover，以及二期类型化输入槽与视频异步轮询示意，均用于验证交互手感与产品边界。所有 AI 输出、剪贴板回退示例图、网页/浏览器内容和视频状态均为本地离线模拟，`assets` 是内存文件表，正式版必须替换为真实文件读写、受控剪贴板落盘、主进程任务服务与 `layout_canvas.mjs` 脚本。
+V3 原型中的视口变换（提取自 `infinite-canvas` 的 React 18 `InfiniteCanvas`）、文件/文件夹拖入分组、截图插入、侧滑伴读抽屉与块摘入、短 `.md` 原地编辑、嵌套子画布下钻与面包屑、右侧多面板（网页 AI / Agent / 浏览器）摘入与发回、`workbench-assets` 技能自动排版演示、顶栏生成记录 Popover，以及二期类型化输入槽与视频异步轮询示意，均用于验证交互手感与产品边界。所有 AI 输出、剪贴板回退示例图、网页/浏览器内容和视频状态均为本地离线模拟，`assets` 是内存文件表，正式版必须替换为真实文件读写、受控剪贴板落盘、主进程任务服务与 `layout_canvas.mjs` 脚本。
 
 正式版需要替换原型的工程实现细节：将全局状态改为按文件和窗格隔离的状态，将 `innerHTML` 和全局事件改为受控组件与激活窗格事件，将示例数据改为实际文件读写和任务回执。正式版不包含“模拟失败”菜单；原型中的“返回结果”保留上次成功结果，失败重试不得销毁已有内容。
 
@@ -38,15 +38,15 @@ V3 原型中的视口变换（沿用 V2 提取自 `infinite-canvas` 的 React 18
 | 期别 | 阶段 | 可独立检查的交付物 | 人日 |
 |---|---|---|---:|
 | **一期** | P0 | Electron 双窗格引擎验证 + 跨面板拖放 + 短 MD 轻编辑 + 多端口命中 + 500 节点压测（含 React Flow 回退门禁） | 2–3 |
-| **一期** | P1 | `.canvas` v3 格式读写（含 `modality`/`role` 预留位与 V1/V2 迁移）、基础编辑/分组/连线/撤销/冲突安全保存 | 5–8 |
+| **一期** | P1 | `.canvas` v3 格式读写（含 `modality`/`role` 预留位）、基础编辑/分组/连线/撤销/冲突安全保存 | 5–8 |
 | **一期** | P2 | **离线知识画布与跨面板采集闭环**：文件树拖文件/目录、截图粘贴、短 MD 原地编辑、侧滑伴读抽屉/相邻面板、嵌套 `.canvas` 子画布、Section 导航/打包、MD 块拖摘、网页 AI 与浏览器摘入 | 7–11 |
 | **一期** | P3 | **画布内 AI 文字提问（API 优先）+ 发往右侧 AI/Agent**：统一 `ai-node`（`modality: 'text'`）、材料清单、`@` 引用、API 流式输出、版本切换、顶栏生成记录 Popover、选中卡片发送到右侧网页 AI 或 Agent | 6–10 |
-| **一期** | P4 | **网页文字双通道 + 导图/文档输出 + 内置 `canvas` Skill**：接入 `AgentTaskService` 网页文字切换、统一 Markdown/导图校验落盘、`build/skills/internal/canvas/`（`SKILL.md` + `scripts/layout_canvas.mjs`）及外部写入热刷新 | 6–10 |
+| **一期** | P4 | **网页文字双通道 + 导图/文档输出 + `workbench-assets` 技能**：接入 `AgentTaskService` 网页文字切换、统一 Markdown/导图校验落盘、`build/skills/internal/workbench-assets/`（`references/canvas.md` + `scripts/layout_canvas.mjs`）及外部写入热刷新 | 6–10 |
 | **二期** | P5 | **AI 生图双通道 + 类型化槽位 + 创作流交互**：命名输入槽（`role`）、调参不遮结果布局、多图选优、Multi-AI 并排发散、手动“运行下游过期链路”、OpenAI Images & Gemini 多模态 API + 7 平台网页生图备选、供应商生图能力标记 | 8–13 |
 | **二期** | P6 | **视频资产截帧 + 视频 API 异步轮询 + 全量回归发布**：视频文件卡抽帧、主进程统一异步轮询引擎接入主流视频 API 聚合/厂商适配（不做网页 DOM 生视频）、跨库迁移/附件清理/双宿主全量验收与文档收尾 | 7–12 |
 | **合计** | | **离线+跨面板知识画布 14–22 人日 · 一期完整闭环 26–42 人日 · 含二期多模态流水线 41–67 人日** | **41–67** |
 
-高端估算覆盖跨面板拖拽事件边界、网页平台差异与两类图片/视频 API 协议差异。新增私有视频厂商 SDK、大范围修复第三方网页、完整跨库打包另估。P0 复核底层选型门禁，P4 以实测网页首字和 `canvas` Skill 排版质量复核一期体验，P5/P6 按通过真实账号验收的供应商数量复核开放范围。
+高端估算覆盖跨面板拖拽事件边界、网页平台差异与两类图片/视频 API 协议差异。新增私有视频厂商 SDK、大范围修复第三方网页、完整跨库打包另估。P0 复核底层选型门禁，P4 以实测网页首字和画布排版质量复核一期体验，P5/P6 按通过真实账号验收的供应商数量复核开放范围。
 
 ## 2. 画布交互与多面板协同
 
@@ -55,7 +55,7 @@ V3 原型中的视口变换（沿用 V2 提取自 `infinite-canvas` 的 React 18
 工作台标签栏下方直接进入点阵画布，右侧保留 MultiDeck 原有主/副双侧栏（可收起）。画布内浮层职责如下：
 
 - **左上浮条**：撤销、重做、适应全部、**分区大纲（Section Outline）**（列出当前画布分组，一键平滑定位，支持整组打包为子画布）；处于子画布内时显示**面包屑**（`父画布 › 子画布`）用于一键返回。
-- **右上浮条**：**生成记录 Popover**（运行中计数点 + 最近任务列表与跳转定位）、JSON 预览/导出、专注模式、更多操作。
+- **右上浮条**：**生成记录 Popover**（运行中计数点 + 最近任务列表与跳转定位）、导出通用画布副本、专注模式。
 - **底部中央工具条**：一期保持简洁——选择、手形、文本、文件、**截图（`Ctrl+V`/触发导入）**、分组、连线、**问 AI**（主动作）、导图；二期启用时在同一位置按开关扩展“生图 / 视频”或收入“AI 节点”子菜单。
 - **右下**：缩放比例与重置。
 
@@ -123,7 +123,7 @@ V3 原型中的视口变换（沿用 V2 提取自 `infinite-canvas` 的 React 18
 
 移除材料标签与移除引用线执行同一条操作。删除有下游引用的节点时提示受影响的数量，保留结果并显示“引用缺失”，可撤销、重选或显式移除。仅删除普通边不改 AI 输入。组移动、拖文件夹成组、整组打包为子画布、复制整个子图、接线创建节点、把文本转为文件各算一次撤销。撤销只反向修改画布，不再次发送请求，不删除已经写入的独立文件，也不撤销平台上的计费。
 
-## 3. AI 节点、内置 `canvas` Skill 与二期工作流
+## 3. AI 节点、`workbench-assets` 技能与二期工作流
 
 ### 3.1 创建与配置（一期 AI 文字核心）
 
@@ -135,7 +135,7 @@ V3 原型中的视口变换（沿用 V2 提取自 `infinite-canvas` 的 React 18
 4. 选择器按最近使用、**API 模型（优先）**、**网页 AI（可选）**分组，显示来源标识与能力限制（网页通道明确提示“排队执行 / 提示词软约束”）。API 使用供应商与模型的稳定 ID，网页选择平台。模型不支持当前输入时禁用并给出简短原因。已保存目标失效时保留名称，等待显式改选。
 5. 点击运行时固定本次配置和材料版本。如有未保存的来源编辑，提供“保存后运行”或“使用已保存版本”，不得默默读取旧内容。失败、停止后保留配置，可重新执行或返回原结果。
 
-**结果与调参不互斥**（改进自 V2）：生成成功后，节点主体展示可阅读结果，底部保留紧凑的操作条（模型来源、版本、重跑、继续、**可展开的指令/调参微调区**）——用户盯着当前文字或图片结果即可微调 Prompt 再次重跑，无需覆盖掉现有结果视图。
+**结果与调参不互斥**：生成成功后，节点主体展示可阅读结果，底部保留紧凑的操作条（模型来源、版本、重跑、继续、**可展开的指令/调参微调区**）——用户盯着当前文字或图片结果即可微调 Prompt 再次重跑，无需覆盖掉现有结果视图。
 
 顶栏 **生成记录 Popover** 按画布列出运行中、最近完成、失败和停止的节点，点选定位，允许查看来源和版本。它与现有 Agent 会话分开。
 
@@ -156,14 +156,14 @@ V3 原型中的视口变换（沿用 V2 提取自 `infinite-canvas` 的 React 18
 - **输入指纹与过期传播**：指纹包含有序材料 ID、范围、槽位 `role` 及实际内容摘要；移动、颜色、尺寸、折叠和普通连线不使结果过期。禁止 AI 自引用及形成引用环（普通边仍允许环）。上游 A 修改时，直接引用 A 的 B 标为“输入已更新”；若 C 只引用 B 的旧结果，B 未产生新内容前 C 仍有效。
 - **取消与并发安全**：重跑保留旧版本；停止后立刻使旧任务写入权失效，晚到事件不得覆盖当前节点。同一节点一次只运行一个请求。删除运行中节点先提示停止。手动修改已生成的 Markdown 文档后画布跟随原件并提示“文件已修改”，重跑写入新文件不覆盖旧版。网络异常、额度不足、退出登录不自动切换渠道。
 
-### 3.3 内置 `canvas` Skill 规格（一期 P4）
+### 3.3 `workbench-assets` 的画布生成规则（一期 P4）
 
-依托现有 `build/skills/internal/` 随包分发体系，新增 `build/skills/internal/canvas/`（与 `docx/`、`xlsx/` 同层，挂载给侧边 Agent）。目标是让用户对右侧 Agent 说“把项目资料目录梳理成一张带分组和连线的画布”时，能够一次性产出**无重叠、可编辑、路径合法**的标准 `.canvas`。
+`workbench-assets` 技能统一处理笔记、导图、画布和历史会话检索。侧边 Agent 处理画布任务时，按需读取 `references/canvas.md`。目标是让用户对右侧 Agent 说“把项目资料目录梳理成一张带分组和连线的画布”时，能够一次性产出**无重叠、可编辑、路径合法**的标准 `.canvas`。
 
 - **核心约束：绝不让 LLM 手写二维像素坐标。** LLM 对空间几何计算脆弱，超过 8 张卡几乎必现重叠和分组越界。
 - **执行分工**：
-  1. `SKILL.md`：说明 `.canvas` v3 格式、分组/关系建模原则、何时直接引用文件 vs 生成摘录/AI 草稿节点、以及路径相对工作区根规范。
-  2. `scripts/layout_canvas.mjs`（纯 Node 脚本，复用宿主内置 Node，零 Python/npm 依赖）：接收 Agent 输出的**逻辑图 JSON**（`nodes`、`groups`、`edges`、`layoutTemplate`: `'left-to-right' | 'section-grid' | 'hub-and-spoke'`），按正文长度和节点类型自动估算宽高、分层防重叠排布、紧包计算分组矩形、校验工作区相对路径安全性与唯一 ID，输出标准 `.canvas` v3 文件。
+  1. `references/canvas.md`：说明 `.canvas` v3 格式、分组/关系建模原则、何时直接引用文件 vs 生成摘录/AI 草稿节点、以及路径相对工作区根规范。
+  2. `scripts/layout_canvas.mjs`（纯 Node 脚本，复用宿主内置 Node，零 Python/npm 依赖）：接收 Agent 输出的**逻辑图 JSON**（`nodes`、`groups`、`edges`、`layout`: `'left-to-right' | 'section-grid' | 'hub-and-spoke'`），按正文长度和节点类型自动估算宽高、分层防重叠排布、紧包计算分组矩形、校验工作区相对路径安全性与唯一 ID，输出标准 `.canvas` v3 文件。
 - **热刷新与安全边界**：
   - 输出目标若为当前打开且无未保存修改的画布，文件监听自动重载并保留视口；若有未保存改动则走冲突提示，禁止覆盖用户草稿。
   - Agent 生成的 AI 节点一律保持 `draft` 态，不得替用户静默发起外部模型计费请求。
@@ -201,7 +201,7 @@ V3 原型中的视口变换（沿用 V2 提取自 `infinite-canvas` 的 React 18
 
 文件节点只存相对路径和可选的 `subpath`（嵌套子画布同样使用标准 `type: "file"` 指向另一个 `.canvas`）。正文快照和短 AI 结果使用文本节点，Markdown、导图、图片和视频结果使用文件节点。普通网址使用 `link`，组使用 `group`。节点数组顺序决定层叠，组位于成员之前；坐标和尺寸写整数，允许负坐标，宽高须为正。
 
-正式首版统一使用 **`multideck.version: 3`**。相较早期 V2 原型草案，核心升级是将 `ai-text`/`ai-image` 收敛为统一的 `kind: "ai-node"` + `modality: "text" | "image" | "video"`，并在 `inputs[]` 中预留可选的 `role` 槽位字段（一期默认为 `"context"`）。当前成功版本的正文只出现在标准 `text` 或 `file` 字段。
+正式首版统一使用 **`multideck.version: 3`**。AI 节点统一使用 `kind: "ai-node"` + `modality: "text" | "image" | "video"`，并在 `inputs[]` 中预留可选的 `role` 槽位字段（一期默认为 `"context"`）。当前成功版本的正文只出现在标准 `text` 或 `file` 字段。
 
 ```json
 {
@@ -253,7 +253,7 @@ V3 原型中的视口变换（沿用 V2 提取自 `infinite-canvas` 的 React 18
 
 | 字段 | 约定 |
 |---|---|
-| `multideck.kind` | `ai-node` 或 `excerpt`（兼容读取 V1/V2 的 `ai-text`/`ai-image` 并映射）。生成前用空 `text` 节点和 `draft` 保存配置；未运行的生图/视频节点不写假媒体路径。 |
+| `multideck.kind` | `ai-node` 或 `excerpt`。生成前用空 `text` 节点和 `draft` 保存配置；未运行的生图/视频节点不写假媒体路径。 |
 | `modality` | `'text' | 'image' | 'video'`。一期开放 `'text'`；读取含 `'image'`/`'video'` 的画布时，二期未开启或无可用渠道期间保留节点可读内容与占位态。 |
 | `current / draft` | 当前成功版本保存输入快照摘要和参数，草稿独立保存。目标为 `{kind:"api",providerId,modelId}` 或 `{kind:"web",platformId}`。导入的目标必须在本机重新解析。 |
 | `inputs[]` | 有序的引用清单，含稳定引用 ID、来源节点 ID、**可选槽位 `role`**（`'context' | 'prompt' | 'ref_image' | 'style_ref' | 'first_frame' | 'last_frame' | 'video' | 'audio'`，一期缺省视作 `'context'`）、范围和内容摘要。选区优先转为独立快照。 |
@@ -264,17 +264,17 @@ V3 原型中的视口变换（沿用 V2 提取自 `infinite-canvas` 的 React 18
 
 ### 4.2 读写、兼容和通用导出
 
-1. **新建与读取。** 新文件写入空 `nodes` 和 `edges`，附 `multideck: { version: 3 }`。读取兼容省略可选数组的标准文件。校验 ID、边端点、数值、路径和扩展字段。保留未知的顶层、节点及边字段；无法安全编辑的未知类型、重复 ID、悬空边或未来扩展版本进入只读诊断，允许导出原文，不自动修复后覆盖。损坏 JSON 不得回退为空画布自动保存。
-2. **处理原型文件。** 无扩展按普通画布读。V1 只有模型名、提示词和输入 ID 的结果保留可读内容。V2 的 `ai-text`/`ai-image`、`versions/index/editing`、字符串输入 ID 和 `edge.multideck.input` 映射到 v3 的 `ai-node` + `modality` + `role: 'context'`；无法确定模型归属或版本匹配时标为“需确认”。打开时不写回，首次升级另存副本。收录 V1/V2/V3 真实样例作回归。
+1. **新建与读取。** 新文件写入空 `nodes` 和 `edges`，附 `multideck: { version: 3 }`。读取兼容省略可选数组的标准文件。校验 ID、边端点、数值、路径和扩展字段。保留未知的顶层、节点及边字段；无法安全编辑的未知类型、重复 ID、悬空边或不受支持的扩展版本进入只读诊断，允许导出原文，不自动修复后覆盖。损坏 JSON 不得回退为空画布自动保存。
+2. **格式边界。** 标准 JSON Canvas 1.0 文件可直接读写。MultiDeck 扩展以 v3 为首个正式版本，显式声明其他版本的文件仅允许查看诊断和导出原文。打开文件不触发写回。
 3. **保存。** 以 UTF-8、两空格缩进及稳定字段顺序输出，保留原 BOM 和层叠顺序。拖动只更新内存，松手、编辑提交或生成完成才产生内容修订。编辑草稿短防抖保存（建议初值 600 ms）。Ctrl/Cmd+S、切换文件、关标签、重命名、切换工作区和退出前刷新待写项。保存失败保留脏状态和重试、另存入口。
 4. **大小边界。** 现有普通文本读取默认上限 5 MiB。首版画布读写使用同一上限，按 UTF-8 字节计。长结果可改存独立 Markdown。超限前提示拆分（推荐打包为子画布）或另存，禁止写出下次无法打开的文件。历史过多允许手动清理和导出，禁止静默丢弃。
-5. **通用副本。** 复制后移除本产品扩展，保留当前展示的文本、文件（含嵌套 `.canvas`）、链接、分组和标准连线，AI 引用线退化为普通箭头。仅有草稿的节点用无敏感信息的占位标题。导出到新文件，不改源文件。通用文件不自动携带引用资源。
+5. **通用副本。** 复制后移除本产品扩展，保留当前展示的文本、文件（含嵌套 `.canvas`）、链接、分组和标准连线，AI 引用线退化为普通箭头。仅有草稿的节点用无敏感信息的占位标题。在源文件同目录创建 `<画布名>.通用.canvas`，重名时追加序号，保留源文件。通用文件不自动携带引用资源。
 6. **往返测试。** MultiDeck 完整格式比较节点顺序、内容、版本、输入范围、`role` 及未知字段。通用副本在 Obsidian 测试库中打开、移动节点、保存并重新导入。
 
 ### 4.3 并发保存与文件生命周期
 
 - **同一文件，多份视口。** 同一渲染进程按规范化工作区根和画布相对路径共享文档内容、撤销历史和串行保存队列，各窗格独立保留视口、焦点与伴读抽屉状态。不同窗口由主进程按真实路径串行执行画布写入。读取时返回内容修订摘要，保存时携带 `expectedRevision`。不匹配则停止覆盖，提供重载或另存。队列回执只能清除对应修订的脏标记。
-- **外部修改（含 `canvas` Skill 写入）。** 干净画布按文件监听自动重载并保留视口；有本地编辑时保留内存内容并展示冲突。应用内写入沿用自写标记。主进程复用同目录临时文件和替换写盘逻辑。
+- **外部修改（含 `workbench-assets` 技能写入）。** 干净画布按文件监听自动重载并保留视口；有本地编辑时保留内存内容并展示冲突。应用内写入沿用自写标记。主进程复用同目录临时文件和替换写盘逻辑。
 - **引用更新。** 工作区内移动或重命名成功后消费实际旧新路径对，按路径分段替换文件、嵌套子画布、摘录来源、背景、草稿和历史中的路径。打开的画布走同一保存队列；关闭的画布在用户确认批量更新后按需扫描，逐文件检查修订并汇报失败。外部移动、同名候选或跨库丢失只提示重新关联。
 - **资产所有权。** 工作区内文件直接引用；外部导入图片、剪贴板截图、视频截帧和生成媒体写入 `画布资源/<创建时画布名>/`，文件名加唯一后缀。画布改名时不联动移动共享资源目录。移除卡片、清除历史或删除画布不级联删除这些文件。清理文档附件前先识别跨文件画布引用，无法确认时跳过自动回收并说明原因。
 - **复制和迁移。** 同库复制节点分配新 ID，复制子图时重映射内部引用及边。整个画布另存为新文件可保留内部 ID，运行身份必须独立。跨库复制先列出外部资源（含嵌套子画布），禁止将原工作区绝对路径写入新文件。
@@ -288,7 +288,7 @@ V3 原型中的视口变换（沿用 V2 提取自 `infinite-canvas` 的 React 18
 
 | 源文件与定位 | 可以保留的逻辑 | 移植时要改的地方 |
 |---|---|---|
-| `WB/components/canvas/infinite-canvas.tsx`，93–264 行 | 指针中心缩放、捕获、平移、动画帧合并、点阵变换。V2/V3 已使用适配版。 | 将窗口级监听限制在活动窗格，处理失焦、弹出层、抽屉、内部滚动和中文输入；`setPointerCapture` 加异常兜底；主题改用本项目 token。 |
+| `WB/components/canvas/infinite-canvas.tsx`，93–264 行 | 指针中心缩放、捕获、平移、动画帧合并、点阵变换。V3 已使用适配版。 | 将窗口级监听限制在活动窗格，处理失焦、弹出层、抽屉、内部滚动和中文输入；`setPointerCapture` 加异常兜底；主题改用本项目 token。 |
 | `WB/pages/canvas/project.tsx`，351–357、418–489、648–898 行 | 坐标换算、连接吸附、节点与曲线可见区域判断、框选及拖动收尾 | 提取计算和手势处理；去除路由、插件、项目会话依赖。裁剪连线时检查曲线包围盒。 |
 | `WB/components/canvas/canvas-connections.tsx`、`WB/lib/canvas/canvas-node-geometry.ts` | SVG 曲线、透明命中区域、临时线和节点聚焦 | 扩展为四侧端点 + 二期命名端口坐标计算；区分普通边、引用线与槽位标签。 |
 | `packages/shared/src/canvas/ops/groups.ts`、`WB/lib/canvas/graph-index.ts` | 包围盒、组成员判断、按 ID 查询、入边与出边索引 | 统一用标准节点 `x/y`；成员 ID 存扩展，索引只在内存中派生。 |
@@ -316,14 +316,14 @@ V3 原型中的视口变换（沿用 V2 提取自 `infinite-canvas` 的 React 18
 | [fileEmbedBlock.tsx](../../src/renderer/src/components/workbench/markdown/nodes/fileEmbedBlock.tsx)、[WorkbenchMediaPreview.tsx](../../src/renderer/src/components/workbench/WorkbenchMediaPreview.tsx) | 复用轻量只读展示逻辑、按需读取和受控文件 URL；二期扩展视频当前帧抽取入口。 |
 | [mindmap.ts](../../src/shared/utils/mindmap.ts)、[mindmapFileService.ts](../../src/main/services/mindmapFileService.ts)、[MindmapService.ts](../../src/main/services/MindmapService.ts) | 复用导图提示词约束、`inspectMindmapOutline`、命名与写盘；画布不强塞进单任务 `MindmapService.start`。 |
 | [AgentSessionService.ts](../../src/main/services/AgentSessionService.ts)、[AgentProviderService.ts](../../src/main/services/agent/AgentProviderService.ts)、[customGatewayProvider.ts](../../src/main/services/customGatewayProvider.ts)、[modelConnectivityService.ts](../../src/main/services/modelConnectivityService.ts) | 复用供应商配置、模型目录、鉴权和流式消费，补窄接口做无工具的单次文字生成与二期多模态网关适配。 |
-| [build/skills/internal/](../../build/skills/internal) | 遵循既有内嵌 Skill 打包与递归扫描隔离约束，新增 `canvas/` 子目录。 |
+| [build/skills/internal/](../../build/skills/internal) | 画布说明和脚本随 `workbench-assets/` 分发。 |
 
 ### 5.3 拟新增的最小模块
 
-- **共享契约与纯函数**：`src/shared/types/canvas.ts`、`src/shared/utils/canvasFile.ts`（解析、校验、v1/v2→v3 兼容、通用副本导出、无 DOM 拓扑/引用摘要计算）。
+- **共享契约与纯函数**：`src/shared/types/canvas.ts`、`src/shared/utils/canvasFile.ts`（解析、校验、通用副本导出、无 DOM 拓扑/引用摘要计算）。
 - **渲染层画布组件**：`src/renderer/src/components/workbench/canvas/`（`WorkbenchCanvasEditor.tsx`、`CanvasViewport.tsx`、`CanvasEdges.tsx`、`CanvasCompanionDrawer.tsx`、`CanvasSectionMenu.tsx`、`CanvasRunHistoryPopover.tsx`、节点组件及按工作区+路径共享的文档 Store）。
 - **主进程服务**：`src/main/services/canvasFileService.ts`（串行写、`expectedRevision`、截图/截帧/子画布打包写盘、引用更新）；`src/main/services/canvasGenerationService.ts`（任务归属、取消、三大执行器调度）；二期新增 `src/main/services/canvasMediaProviders.ts`（图片与视频 API 适配及异步轮询）。
-- **内置 Skill（一期 P4）**：`build/skills/internal/canvas/SKILL.md` 与 `build/skills/internal/canvas/scripts/layout_canvas.mjs`。
+- **内置 Skill（一期 P4）**：`build/skills/internal/workbench-assets/references/canvas.md` 与 `build/skills/internal/workbench-assets/scripts/layout_canvas.mjs`。
 - **IPC 接线**：归入 `src/main/ipc/workbench.ts`，经 [ipcHandlers.ts](../../src/main/ipcHandlers.ts) 与 [ipc/context.ts](../../src/main/ipc/context.ts) 注入，同步 [preload/index.ts](../../src/preload/index.ts)、[preload/index.d.ts](../../src/preload/index.d.ts) 与 [env.d.ts](../../src/renderer/src/env.d.ts)。
 
 ## 6. AI 调用架构（三类执行器）
@@ -405,7 +405,7 @@ V3 原型中的视口变换（沿用 V2 提取自 `infinite-canvas` 的 React 18
 
 #### P1　`.canvas` v3 格式与基础编辑器（5–8 人日）
 
-1. 实现 `src/shared/types/canvas.ts`、`src/shared/utils/canvasFile.ts`（v3 `ai-node`/`modality`/`role`、未知字段保留、V1/V2 导入转换、通用副本导出）。接入分类、图标、新建、标签与双宿主分发。
+1. 实现 `src/shared/types/canvas.ts`、`src/shared/utils/canvasFile.ts`（v3 `ai-node`/`modality`/`role`、未知字段保留、通用副本导出）。接入分类、图标、新建、标签与双宿主分发。
 2. 完成平移缩放、文本原位编辑、选择/拖动/缩放、普通连线、分组、复制粘贴、撤销重做与专注模式。
 3. 接入 `canvasFileService` 专属串行保存、`expectedRevision` 冲突检测、脏标记、退出刷写和只读错误页。
 
@@ -428,13 +428,13 @@ V3 原型中的视口变换（沿用 V2 提取自 `infinite-canvas` 的 React 18
 
 **出口**　真实 API 目标流式输出并可取消；双任务并发不串写；重跑失败保留旧版；改指令不遮挡上次结果；发往右侧 AI/Agent 正确注入上下文且零自动发送。
 
-#### P4　网页文字双通道 + 导图 + 内置 `canvas` Skill（6–10 人日）
+#### P4　网页文字双通道 + 导图 + `workbench-assets` 技能（6–10 人日）
 
 1. 落地 `WebTaskExecutor` 接通 `AgentTaskService` 网页文字（含快照预览与排队提示），打通 API/网页双通道自由切换与记忆。
 2. 统一两种文字路径的思维导图输出校验与 `mindmaps/` 落盘，验证侧栏导图编辑器互操作。
-3. 交付 `build/skills/internal/canvas/SKILL.md` 与 `scripts/layout_canvas.mjs`（逻辑图 JSON → 无重叠 v3 `.canvas` + 路径校验 + 自动热刷新/冲突保护 + 草稿态约束）。
+3. 交付 `build/skills/internal/workbench-assets/references/canvas.md` 与 `scripts/layout_canvas.mjs`（逻辑图 JSON → 无重叠 v3 `.canvas` + 路径校验 + 自动热刷新/冲突保护 + 草稿态约束）。
 
-**出口**　无 API Key 仅靠网页完成「多来源→分析→导图」；验证至少一个稳定停止信号和一个降级采集平台；Agent 调用 `canvas` Skill 读取工作区目录生成 10+ 节点 3 分组画布，零重叠、零越界、零自动计费。
+**出口**　无 API Key 仅靠网页完成「多来源→分析→导图」；验证至少一个稳定停止信号和一个降级采集平台；Agent 调用 `workbench-assets` 技能读取工作区目录生成 10+ 节点 3 分组画布，零重叠、零越界、零自动计费。
 
 ### 二期：多模态 AI 创作工作流
 
@@ -458,17 +458,17 @@ V3 原型中的视口变换（沿用 V2 提取自 `infinite-canvas` 的 React 18
 
 ### 9.1 关键验证矩阵
 
-使用独立开发实例（`pnpm run dev:instance canvas`）和临时工作区验收；确定性规则（坐标换算、v1/v2/v3 往返、通用导出、`layout_canvas.mjs` 防重叠与路径校验、材料摘要、异步序号与取消竞态）沉淀单测。真实登录态与付费模型单独在授权测试账号验收。
+使用独立开发实例（`pnpm run dev:instance canvas`）和临时工作区验收；确定性规则（坐标换算、标准格式与 v3 往返、通用导出、`layout_canvas.mjs` 防重叠与路径校验、材料摘要、异步序号与取消竞态）沉淀单测。真实登录态与付费模型单独在授权测试账号验收。
 
 | 场景 | 操作 | 通过条件 |
 |---|---|---|
 | 跨面板闭环 | 拖文件夹成组、粘贴剪贴板截图、从伴读抽屉/MD 编辑器拖块、从网页 AI/浏览器摘入 | 落点与坐标准确，截图落盘 `画布资源/`，摘录带来源徽章且不抢焦点 |
 | 打开三档深度 | 短 MD 轻编辑、默认双击打开伴读、显式新标签打开 | 轻编辑实时同步多引用；伴读不遮蔽主画布；Esc 优先关抽屉 |
 | 嵌套子画布与分组 | 拖入 `.canvas` 钻入返回；将分组打包为子画布并撤销 | 独立视口与撤销栈完整；打包可一次撤销复原 |
-| `canvas` Skill | 让 Agent 基于 10+ 份文档生成画布（含打开态干净/脏两种情况） | 零节点重叠、路径全相对且安全、干净态热刷新、脏态弹冲突、AI 节点保持草稿 |
+| `workbench-assets` 技能 | 让 Agent 基于 10+ 份文档生成画布（含打开态干净/脏两种情况） | 零节点重叠、路径全相对且安全、干净态热刷新、脏态弹冲突、AI 节点保持草稿 |
 | AI 提问与双通道 | API 流式、网页排队快照、并发交错、取消重跑、发往右侧 AI/Agent | 归属准确、旧任务不覆盖新结果、结果不因调参遮挡、发往右侧零自动发送 |
 | 二期槽位与异步 | 多端口连线、Multi-AI 并排、手动运行下游、视频 API 轮询与截帧、重启 | `role` 严格匹配请求体；重启无自动计费重投；截帧可用于下游节点 |
-| 兼容、冲突与清理 | 往返 V1/V2/V3/未知字段/损坏 JSON、通用副本导入 Obsidian、双窗格冲突、附件清理 | 无静默覆盖或误删跨画布引用资产；损坏文件原样保留 |
+| 兼容、冲突与清理 | 标准格式与 v3 往返、未知字段保留、损坏 JSON 保护、通用副本导入 Obsidian、双窗格冲突、附件清理 | 无静默覆盖或误删跨画布引用资产；损坏文件原样保留 |
 
 实施代码时运行：`pnpm run lint`、`pnpm exec tsc --noEmit -p tsconfig.node.json --composite false --incremental false`、`pnpm exec tsc --noEmit -p tsconfig.web.json --composite false --incremental false`、`pnpm run build`，以及涉及范围对应的 vitest 配置。过程截图与报告仅放 `scratch/`。
 
@@ -478,4 +478,4 @@ P0 和 P6 使用同一机器与样本（100 / 500 节点），记录首开耗时
 
 ### 9.3 发布与回退
 
-按“离线知识画布（P1–P2）→ 文字 AI 与 `canvas` Skill（P3–P4）→ 多模态生图与视频（P5–P6）”分批灰度。渠道异常仅停用对应新请求，保留全部历史查看与导出；格式写入风险立即切为只读打开与另存恢复副本，禁止批量降级、清空扩展或级联清理资源。
+按“离线知识画布（P1–P2）→ 文字 AI 与 `workbench-assets` 技能（P3–P4）→ 多模态生图与视频（P5–P6）”分批灰度。渠道异常仅停用对应新请求，保留全部历史查看与导出；格式写入风险立即切为只读打开与另存恢复副本，禁止批量降级、清空扩展或级联清理资源。

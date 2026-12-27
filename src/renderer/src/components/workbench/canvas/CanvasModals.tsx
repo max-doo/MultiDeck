@@ -121,7 +121,7 @@ export function CanvasRunsPopover({
                       ? 'bg-surface-active text-primary'
                       : run.phase === 'done'
                         ? 'bg-surface-active text-accent-green'
-                        : 'bg-warning-tint text-warning'
+                        : 'bg-warning-tint/10 text-warning'
                   }`}
                 >
                   {running ? '运行中' : run.phase === 'done' ? '完成' : run.phase === 'cancelled' ? '已停止' : '失败'}

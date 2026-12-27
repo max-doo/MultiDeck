@@ -567,7 +567,7 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
               {cur.target.kind === 'web' ? '网页' : 'API'}
             </span>
             {staleState !== 'fresh' && (
-              <span className="text-tiny px-1.5 py-0.5 rounded-full bg-warning-tint text-warning shrink-0">
+              <span className="text-tiny px-1.5 py-0.5 rounded-full bg-warning-tint/10 text-warning shrink-0">
                 {staleState === 'missing' ? '引用缺失' : '输入已更新'}
               </span>
             )}

@@ -29,7 +29,6 @@ export interface CanvasDocEntry {
   loadError: string | null
   readOnlyRaw: string | null
   warnings: string[]
-  migratedFrom?: 'plain' | 'v1' | 'v2'
   dirty: boolean
   saving: boolean
   saveError: string | null
@@ -179,7 +178,6 @@ export const useCanvasDocStore = create<CanvasDocStoreState>((set, get) => ({
           loadError: null,
           readOnlyRaw: null,
           warnings: parsed.warnings,
-          migratedFrom: parsed.migratedFrom,
           dirty: false,
           saveError: null,
           conflict: null,
@@ -413,7 +411,7 @@ export const useCanvasDocStore = create<CanvasDocStoreState>((set, get) => ({
           ...latest, revision: res.data.revision, past: [], future: [],
           conflict: null, saveError: null, updatedAt: Date.now(),
           ...(parsed.ok
-            ? { doc: parsed.doc, warnings: parsed.warnings, migratedFrom: parsed.migratedFrom, loadError: null, readOnlyRaw: null }
+            ? { doc: parsed.doc, warnings: parsed.warnings, loadError: null, readOnlyRaw: null }
             : { loadError: parsed.error, readOnlyRaw: parsed.raw })
         }
       } })

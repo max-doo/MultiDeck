@@ -1,5 +1,5 @@
 /**
- * 纯函数工具：.canvas (JSON Canvas 1.0 + MultiDeck v3) 解析、校验、V1/V2 迁移、
+ * 纯函数工具：.canvas (JSON Canvas 1.0 + MultiDeck v3) 解析、校验、
  * 通用副本导出、几何与依赖摘要计算。零 DOM 依赖。
  */
 import {
@@ -126,19 +126,7 @@ function collectExtras(
   return count > 0 ? extras : undefined
 }
 
-function normalizeLegacyModelToTarget(modelName: string): CanvasAiTarget {
-  const lower = modelName.toLowerCase()
-  if (['chatgpt', 'gemini', '豆包', 'doubao', 'kimi', 'qwen', 'yuanbao', 'grok'].includes(lower)) {
-    const platformId = lower === '豆包' ? 'doubao' : lower
-    return { kind: 'web', platformId, label: modelName }
-  }
-  return { kind: 'api', providerId: 'custom', modelId: modelName, label: modelName }
-}
-
 function normalizeTarget(raw: unknown): CanvasAiTarget | null {
-  if (typeof raw === 'string' && raw.trim()) {
-    return normalizeLegacyModelToTarget(raw.trim())
-  }
   if (!isRecord(raw)) return null
   if (raw.kind === 'web' && typeof raw.platformId === 'string' && raw.platformId.trim()) {
     return {
@@ -168,15 +156,6 @@ function normalizeInputs(raw: unknown, warnings: string[], nodeId: string): Canv
   if (!Array.isArray(raw)) return []
   const out: CanvasAiInputRef[] = []
   raw.forEach((item, index) => {
-    if (typeof item === 'string' && item.trim()) {
-      out.push({
-        id: `in_${nodeId}_${index}`,
-        nodeId: item.trim(),
-        role: 'context',
-        scope: 'full'
-      })
-      return
-    }
     if (isRecord(item) && typeof item.nodeId === 'string' && item.nodeId.trim()) {
       const role = typeof item.role === 'string' && VALID_ROLES.has(item.role as CanvasInputRole)
         ? (item.role as CanvasInputRole)
@@ -196,7 +175,7 @@ function normalizeInputs(raw: unknown, warnings: string[], nodeId: string): Canv
 }
 
 function normalizeConfig(raw: Record<string, unknown>, warnings: string[], nodeId: string): CanvasAiConfig {
-  const target = normalizeTarget(raw.target ?? raw.model) ?? {
+  const target = normalizeTarget(raw.target) ?? {
     kind: 'api',
     providerId: 'unknown',
     modelId: 'unassigned',
@@ -228,13 +207,11 @@ function normalizeVersion(raw: unknown, warnings: string[], nodeId: string, fall
 }
 
 function normalizeNodeMultideck(
-  rawNode: Record<string, unknown>,
   rawMd: unknown,
   nodeId: string,
-  warnings: string[],
-  versionHint: 'plain' | 'v1' | 'v2' | 'v3'
-): { multideck?: CanvasNodeMultideck; migrated?: 'v1' | 'v2' } {
-  if (!isRecord(rawMd)) return {}
+  warnings: string[]
+): CanvasNodeMultideck | undefined {
+  if (!isRecord(rawMd)) return undefined
   const groupId = typeof rawMd.groupId === 'string' && rawMd.groupId.trim() ? rawMd.groupId.trim() : undefined
 
   if (rawMd.kind === 'excerpt' && isRecord(rawMd.source)) {
@@ -243,18 +220,16 @@ function normalizeNodeMultideck(
       ? src.type
       : 'file'
     return {
-      multideck: {
-        kind: 'excerpt',
-        source: {
-          type: srcType,
-          ...(typeof src.path === 'string' ? { path: src.path } : {}),
-          ...(typeof src.platform === 'string' ? { platform: src.platform } : {}),
-          ...(typeof src.url === 'string' ? { url: src.url } : {}),
-          ...(typeof src.capturedAt === 'string' ? { capturedAt: src.capturedAt } : {}),
-          ...(typeof src.title === 'string' ? { title: src.title } : {})
-        },
-        ...(groupId ? { groupId } : {})
-      }
+      kind: 'excerpt',
+      source: {
+        type: srcType,
+        ...(typeof src.path === 'string' ? { path: src.path } : {}),
+        ...(typeof src.platform === 'string' ? { platform: src.platform } : {}),
+        ...(typeof src.url === 'string' ? { url: src.url } : {}),
+        ...(typeof src.capturedAt === 'string' ? { capturedAt: src.capturedAt } : {}),
+        ...(typeof src.title === 'string' ? { title: src.title } : {})
+      },
+      ...(groupId ? { groupId } : {})
     }
   }
 
@@ -272,81 +247,19 @@ function normalizeNodeMultideck(
           .filter((h): h is CanvasAiVersion => h !== null)
       : []
     return {
-      multideck: {
-        kind: 'ai-node',
-        modality,
-        current,
-        draft,
-        history,
-        ...(rawMd.editing === true ? { editing: true } : {}),
-        ...(rawMd.tweakOpen === true ? { tweakOpen: true } : {}),
-        ...(typeof rawMd.error === 'string' && rawMd.error ? { error: rawMd.error } : {}),
-        ...(rawMd.needsReview === true ? { needsReview: true } : {}),
-        ...(groupId ? { groupId } : {})
-      }
+      kind: 'ai-node',
+      modality,
+      current,
+      draft,
+      history,
+      ...(rawMd.editing === true ? { editing: true } : {}),
+      ...(rawMd.tweakOpen === true ? { tweakOpen: true } : {}),
+      ...(typeof rawMd.error === 'string' && rawMd.error ? { error: rawMd.error } : {}),
+      ...(groupId ? { groupId } : {})
     }
   }
 
-  // V2 prototype migration: kind: 'ai-text' | 'ai-image', versions[], index, editing
-  if (rawMd.kind === 'ai-text' || rawMd.kind === 'ai-image' || Array.isArray(rawMd.versions)) {
-    const modality: CanvasAiModality = rawMd.kind === 'ai-image' || rawMd.output === 'image' ? 'image' : 'text'
-    const versions = Array.isArray(rawMd.versions)
-      ? rawMd.versions
-          .map((v, i) => normalizeVersion(v, warnings, nodeId, `v${i + 1}`))
-          .filter((v): v is CanvasAiVersion => v !== null)
-      : []
-    const idx = typeof rawMd.index === 'number' && Number.isInteger(rawMd.index) ? rawMd.index : versions.length - 1
-    const current = idx >= 0 && idx < versions.length ? versions[idx] : null
-    const history = versions.filter((_, i) => i !== idx)
-    const draft = rawMd.editing === true || !current ? normalizeConfig(rawMd, warnings, nodeId) : null
-    return {
-      migrated: 'v2',
-      multideck: {
-        kind: 'ai-node',
-        modality,
-        current,
-        draft,
-        history,
-        editing: rawMd.editing === true || !current,
-        needsReview: true,
-        ...(groupId ? { groupId } : {})
-      }
-    }
-  }
-
-  // V1 prototype migration: only model/prompt/inputs
-  if (typeof rawMd.model === 'string' || typeof rawMd.prompt === 'string' || versionHint === 'v1') {
-    const cfg = normalizeConfig(rawMd, warnings, nodeId)
-    const hasContent =
-      (typeof rawNode.text === 'string' && rawNode.text.length > 0) ||
-      (typeof rawNode.file === 'string' && rawNode.file.length > 0)
-    const current: CanvasAiVersion | null = hasContent
-      ? {
-          versionId: 'v1',
-          ...cfg,
-          ...(typeof rawNode.text === 'string' ? { text: rawNode.text } : {}),
-          ...(typeof rawNode.file === 'string' ? { file: rawNode.file } : {})
-        }
-      : null
-    return {
-      migrated: 'v1',
-      multideck: {
-        kind: 'ai-node',
-        modality: 'text',
-        current,
-        draft: current ? null : cfg,
-        history: [],
-        editing: !current,
-        needsReview: true,
-        ...(groupId ? { groupId } : {})
-      }
-    }
-  }
-
-  if (groupId) {
-    return { multideck: { groupId } }
-  }
-  return {}
+  return groupId ? { groupId } : undefined
 }
 
 export function parseCanvasDocument(raw: string): CanvasParseResult {
@@ -374,19 +287,13 @@ export function parseCanvasDocument(raw: string): CanvasParseResult {
 
   const warnings: string[] = []
   const rawMd = isRecord(parsed.multideck) ? parsed.multideck : undefined
-  const versionNum = typeof rawMd?.version === 'number' ? rawMd.version : undefined
-
-  if (versionNum !== undefined && versionNum > MULTIDECK_CANVAS_VERSION) {
+  if (rawMd?.version !== undefined && rawMd.version !== MULTIDECK_CANVAS_VERSION) {
     return {
       ok: false,
-      error: `画布扩展版本 (${versionNum}) 高于当前应用支持版本 (${MULTIDECK_CANVAS_VERSION})，已进入只读保护`,
+      error: `不支持此画布扩展版本，仅支持版本 ${MULTIDECK_CANVAS_VERSION}，已进入只读保护`,
       raw
     }
   }
-
-  let migratedFrom: 'plain' | 'v1' | 'v2' | undefined =
-    versionNum === undefined ? 'plain' : versionNum === 1 ? 'v1' : versionNum === 2 ? 'v2' : undefined
-  const versionHint = versionNum === 1 ? 'v1' : versionNum === 2 ? 'v2' : versionNum === 3 ? 'v3' : 'plain'
 
   const nodes: CanvasNode[] = []
   const seenIds = new Set<string>()
@@ -421,10 +328,7 @@ export function parseCanvasDocument(raw: string): CanvasParseResult {
       height: Math.max(1, Math.round(height)),
       ...(typeof item.color === 'string' ? { color: item.color as CanvasColor } : {})
     }
-    const { multideck, migrated } = normalizeNodeMultideck(item, item.multideck, id, warnings, versionHint)
-    if (migrated && (!migratedFrom || migratedFrom === 'plain')) {
-      migratedFrom = migrated
-    }
+    const multideck = normalizeNodeMultideck(item.multideck, id, warnings)
     const extras = collectExtras(item, NODE_KNOWN_KEYS)
 
     if (item.type === 'text') {
@@ -520,12 +424,7 @@ export function parseCanvasDocument(raw: string): CanvasParseResult {
 
     let edgeMd: CanvasEdge['multideck']
     if (isRecord(item.multideck)) {
-      const inputId =
-        typeof item.multideck.inputId === 'string'
-          ? item.multideck.inputId
-          : item.multideck.input === true
-            ? `legacy_${id}`
-            : undefined
+      const inputId = typeof item.multideck.inputId === 'string' ? item.multideck.inputId : undefined
       const role =
         typeof item.multideck.role === 'string' && VALID_ROLES.has(item.multideck.role as CanvasInputRole)
           ? (item.multideck.role as CanvasInputRole)
@@ -568,8 +467,7 @@ export function parseCanvasDocument(raw: string): CanvasParseResult {
       },
       ...(docExtras ? { extras: docExtras } : {})
     },
-    warnings,
-    ...(migratedFrom ? { migratedFrom } : {})
+    warnings
   }
 }
 

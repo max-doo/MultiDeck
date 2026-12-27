@@ -17,7 +17,8 @@ import {
   useState,
   type DragEvent,
   type MouseEvent,
-  type PointerEvent
+  type PointerEvent,
+  type SetStateAction
 } from 'react'
 import {
   CANVAS_OUTPUT_DIR,
@@ -109,6 +110,8 @@ function findNodeInTree(tree: readonly WorkbenchFileNode[], relPath: string): Wo
   return null
 }
 
+const DEFAULT_VIEWPORT: CanvasViewportState = { x: 80, y: 80, k: 1 }
+
 export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: boolean }): JSX.Element {
   const surfaceActive = useSurfaceActive()
   const paneId = useFilePaneId()
@@ -149,13 +152,16 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
 
   // 每窗格独立的视口与交互态
   const [viewportByPath, setViewportByPath] = useState<Record<string, CanvasViewportState>>({})
-  const viewport: CanvasViewportState = viewportByPath[activeCanvasPath] ?? { x: 80, y: 80, k: 1 }
+  const viewport = viewportByPath[activeCanvasPath] ?? DEFAULT_VIEWPORT
   const currentViewport = useRef(viewport)
   currentViewport.current = viewport
   const setViewport = useCallback(
-    (next: CanvasViewportState) => {
+    (next: SetStateAction<CanvasViewportState>) => {
       if (!activeCanvasPath) return
-      setViewportByPath((prev) => ({ ...prev, [activeCanvasPath]: next }))
+      setViewportByPath((prev) => ({
+        ...prev,
+        [activeCanvasPath]: typeof next === 'function' ? next(prev[activeCanvasPath] ?? DEFAULT_VIEWPORT) : next
+      }))
     },
     [activeCanvasPath]
   )
@@ -1453,23 +1459,40 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
     [doc, selectedIds, askAi, showToast]
   )
 
-  const handleExportCanvas = useCallback(
-    async (_plain: boolean, content: string) => {
-      if (!workspacePath || !activeCanvasPath) return
-      const base = baseName(activeCanvasPath).replace(/\.canvas$/i, '')
-      const defaultFileName = _plain ? `${base}.通用.canvas` : `${base}.副本.canvas`
-      const res = await window.api.workbench.saveTextAs(workspacePath, {
-        defaultFileName,
-        content,
-        title: _plain ? '导出通用 JSON Canvas 1.0 副本' : '另存画布副本',
-        extensions: ['canvas', 'json']
-      })
-      if (res.success && res.data) {
-        showToast('已导出副本')
-      } else if (!res.success) showToast(res.error || '导出失败')
-    },
-    [workspacePath, activeCanvasPath, showToast]
-  )
+  const [exporting, setExporting] = useState(false)
+  const exportPlainCopy = async (): Promise<void> => {
+    if (exporting || !workspacePath || !activeCanvasPath || !doc) return
+    setExporting(true)
+    try {
+      const stem = activeCanvasPath.replace(/\.canvas$/i, '') + '.通用'
+      let path = `${stem}.canvas`
+      for (let n = 2; findNodeInTree(fileTree, path); n++) path = `${stem} (${n}).canvas`
+      // 无修订基线只允许新建，目录快照过期时也不能覆盖同名文件。
+      const res = await window.api.workbench.canvasSave(
+        workspacePath, path, serializeCanvasDocument(doc, { plain: true }), null, false
+      )
+      if (!res.success || !res.data) return showToast(res.error || '导出失败')
+      showToast(res.data.saved ? `已导出 ${baseName(path)}` : '文件已存在，请重试')
+      void loadFileTree()
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '导出失败')
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  const saveCopyAs = async (content: string): Promise<void> => {
+    if (!workspacePath || !activeCanvasPath) return
+    const base = baseName(activeCanvasPath).replace(/\.canvas$/i, '')
+    const res = await window.api.workbench.saveTextAs(workspacePath, {
+      defaultFileName: `${base}.副本.canvas`,
+      content,
+      title: '另存画布副本',
+      extensions: ['canvas', 'json']
+    })
+    if (res.success && res.data) showToast('已导出副本')
+    else if (!res.success) showToast(res.error || '导出失败')
+  }
 
   const runList = useMemo(() => {
     if (!docEntry) return []
@@ -1694,7 +1717,7 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
   if (docEntry.loadError) {
     return (
       <div className="flex-1 h-full flex flex-col items-center justify-center p-8 text-center bg-surface-solid gap-4">
-        <AppIcon name="warning" size={28} className="text-warning" />
+        <AppIcon name="warning" size={28} className="text-accent-amber" />
         <h3 className="text-body-lg font-semibold text-fg-primary">{docEntry.readOnlyRaw === null ? '无法读取画布' : '画布只读'}</h3>
         <p className="text-body text-fg-muted max-w-md">{docEntry.loadError}</p>
         <div className="flex items-center gap-2">
@@ -1712,7 +1735,7 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
           )}
           {docEntry.readOnlyRaw !== null && <button
             type="button"
-            onClick={() => void handleExportCanvas(false, docEntry.readOnlyRaw!)}
+            onClick={() => void saveCopyAs(docEntry.readOnlyRaw!)}
             className="h-9 px-4 rounded-lg bg-primary-fill text-on-fill text-label font-medium"
           >
             导出原文
@@ -1739,29 +1762,33 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
         <div role="alert" className="flex shrink-0 items-center gap-2 px-3 py-2 text-label text-danger bg-surface-solid">
           <span className="flex-1 truncate" title={docEntry.saveError}>{docEntry.saveError}</span>
           <button type="button" className="text-primary" onClick={() => void flushSave(workspacePath, activeCanvasPath)}>重试</button>
-          <button type="button" className="text-primary" onClick={() => void handleExportCanvas(false, serializeCanvasDocument(docEntry.doc))}>另存副本</button>
+          <button type="button" className="text-primary" onClick={() => void saveCopyAs(serializeCanvasDocument(docEntry.doc))}>另存副本</button>
         </div>
       )}
       {/* 冲突提示条 */}
       {docEntry?.conflict && (
-        <div className="shrink-0 px-3 py-1.5 bg-warning-tint border-b border-warning/30 flex items-center gap-2 text-caption text-warning z-popover">
-          <AppIcon name="warning" size={14} />
-          <span className="flex-1 truncate" title={docEntry.saveError ?? undefined}>{docEntry.saveError || '画布已在外部修改'}</span>
-          <button type="button" className="text-primary" onClick={() => void handleExportCanvas(false, serializeCanvasDocument(docEntry.doc))}>另存副本</button>
-          <button
-            type="button"
-            onClick={() => void resolveConflictReload(workspacePath, activeCanvasPath)}
-            className="h-6 px-2 rounded border border-warning/40 bg-surface-solid text-fg-primary"
-          >
-            重载磁盘版本
-          </button>
-          <button
-            type="button"
-            onClick={() => void resolveConflictOverwrite(workspacePath, activeCanvasPath)}
-            className="h-6 px-2 rounded bg-warning text-on-fill"
-          >
-            覆盖保存
-          </button>
+        <div role="alert" className="shrink-0 px-3 py-1.5 bg-warning-tint/10 border-b border-warning/30 flex flex-wrap items-center gap-2 text-caption text-warning z-popover">
+          <span className="flex grow basis-56 min-w-0 items-center gap-2">
+            <AppIcon name="warning" size={14} className="shrink-0 text-accent-amber" />
+            <span className="break-words min-w-0">{docEntry.saveError || '画布已在外部修改'}</span>
+          </span>
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+            <button type="button" className="h-6 px-2 rounded bg-primary-fill text-on-fill hover:opacity-90" onClick={() => void saveCopyAs(serializeCanvasDocument(docEntry.doc))}>另存副本</button>
+            <button
+              type="button"
+              onClick={() => void resolveConflictReload(workspacePath, activeCanvasPath)}
+              className="h-6 px-2 rounded border border-warning/40 bg-surface-solid text-fg-primary"
+            >
+              重载磁盘版本
+            </button>
+            <button
+              type="button"
+              onClick={() => void resolveConflictOverwrite(workspacePath, activeCanvasPath)}
+              className="h-6 px-2 rounded border border-danger/30 bg-surface-solid text-danger hover:bg-danger/10"
+            >
+              覆盖保存
+            </button>
+          </div>
         </div>
       )}
 
@@ -1923,7 +1950,7 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
           )}
         </div>
 
-        {/* 右上浮条：记录 / 专注 */}
+        {/* 右上浮条：记录 / 导出 / 专注 */}
         <div
           data-canvas-no-zoom
           className="absolute top-2.5 right-2.5 z-dropdown bg-surface-solid border border-border-subtle rounded-xl p-1 flex items-center gap-0.5 shadow-sm"
@@ -1941,6 +1968,16 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
                 {activeRunCount}
               </span>
             )}
+          </button>
+          <button
+            type="button"
+            disabled={exporting}
+            onClick={() => void exportPlainCopy()}
+            className="w-7 h-7 flex items-center justify-center rounded-md text-fg-primary hover:bg-surface-hover disabled:opacity-35"
+            title="在同目录导出通用画布副本（JSON Canvas 1.0）"
+            aria-label="导出通用画布副本"
+          >
+            <AppIcon name={exporting ? 'progress_activity' : 'download'} size={14} />
           </button>
           <button
             type="button"
