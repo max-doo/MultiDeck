@@ -1,4 +1,5 @@
 # 开发计划
 
-- [ ] 开发插件系统首期（飞书）：先按 2026-12-16 官方核验修正 `docs/agent/agent-plugin-system-design.md`——个人 MCP Token 链路不作为正式方案，飞书商店应用正式发布要求企业 ISV 资质（成立 1 年以上、B 端商业化 6 个月以上且客户超 50 家、至少 3 人对接、企业租户认证、营业执照/法人/公章材料等），公开付费应用还需 2 万元/应用保证金；当前为个人开发者、无企业主体，因此正式商店发布不可承诺，首期改为“飞书租户自建应用 OAuth 验证 + 官方 CLI `@larksuite/cli`（一键创建应用/浏览器授权/系统密钥链）过渡方案评估”，同时完成插件注册表、`plugin:*` IPC、设置页“Skill和插件”、子能力管理与 MCP resume/worker/退出场景验收。前置事项：注册飞书租户用于自建应用验证；企业主体/ISV 资质作为正式发布的需决策阻塞项。
+- [ ] 修复 Gemini 平台 AI 面板（WorkbenchAiSidebar）回复操作栏按钮重复注入的问题：同一条回复下方出现两组重复的注入图标（见 2026-12-27 截图，两组“插入/保存”样式按钮并排）。排查 `src/shared/utils/webviewScripts.ts`（约 3334 行起的按钮注入脚本，幂等标记 / MutationObserver 重复执行 / SPA 重渲染后重新附着）与 `src/shared/config/selectors.ts` 中 Gemini 的注入配置（约 970 行起），确保单按钮组幂等。
+- [ ] 插件系统首期剩余验收与阻塞项（代码部分已落地，详见 2026-12-24 SESSION_LOG）：① 桌面端飞书 `lark-cli` 全流程实测（下载校验 → 初始化应用 → 浏览器 OAuth 登录 → Agent 命中薄路由 Skill 执行真实任务 → 取消/`will-quit` 子进程清理与卸载无残留）及其他真实 OAuth 插件验收；② MCP 一期三项遗留验收（resume 挂载、worker 专项、退出破坏式实测，见 `docs/agent/agent-plugin-system-design.md` Step 0）；③ 阻塞决策项：飞书商店应用公开发布受企业 ISV 资质与 2 万元保证金门槛限制（需成立 1 年以上企业主体等），个人开发者当前走官方 CLI 路线，是否注册企业主体待用户决策。
 - [ ] 下一版发版（v1.3.11 / v1.4.0）仓库更名收口（阶段 A/B 与落地页 `max-doo/MultiChat-LP` 链接已同步，红线见 `.memory/KNOWLEDGE.md`）：① 先推代码再打 Windows + macOS（同 commit、无 `MULTIDECK_OTA_BUILD`）；② 沿用原 Ed25519 私钥与冻结 `REPOSITORY` 签名，5 资产齐备后发正式版 Latest，正文顶部加一句更名提示；③ 用已装 v1.3.10 实测完整 OTA 升级到新版。

@@ -2,6 +2,49 @@
 
 ## 2026-12-27
 
+### 14:41 | claude-code
+
+- done: 加固无限画布共享文档并发保存、外部变更与交互预览边界，并加固插件 CLI 操作互斥、取消与重装回滚
+- context: 提交前复核当前工作区改动并补齐验证：vitest 45 通过、eslint、node/web 类型检查与 pnpm build 均通过
+- decision: 画布拖拽/缩放仅保留视口本地预览，手势结束才合入共享文档；CLI 旧版本清理延后到技能、安装记录与宿主路径全部切换成功后
+- added:
+  - `src/renderer/src/store/canvasDocStore.test.ts`
+- modified:
+  - `SESSION_LOG.md`
+  - `TODO.md`
+  - `src/main/services/PluginService.test.ts`
+  - `src/main/services/PluginService.ts`
+  - `src/main/services/canvasFileService.test.ts`
+  - `src/main/services/canvasFileService.ts`
+  - `src/main/services/canvasGenerationService.ts`
+  - `src/main/services/plugins/pluginCliRuntime.test.ts`
+  - `src/main/services/plugins/pluginCliRuntime.ts`
+  - `src/renderer/src/components/workbench/WorkbenchTocRail.tsx`
+  - `src/renderer/src/components/workbench/agent/plugins/PluginSetupModal.tsx`
+  - `src/renderer/src/components/workbench/canvas/CanvasNodeCard.tsx`
+  - `src/renderer/src/components/workbench/canvas/CanvasViewport.tsx`
+  - `src/renderer/src/components/workbench/canvas/WorkbenchCanvasEditor.tsx`
+  - `src/renderer/src/components/workbench/canvas/canvasCaptureBus.ts`
+  - `src/renderer/src/components/workbench/canvas/canvasDocStore.ts`
+  - `src/renderer/src/store/workbenchStore.ts`
+  - `src/shared/utils/canvasFile.ts`
+
+### 13:11 | claude-code
+
+- done: 同步 html-report 上游 efa6c5f：A4 打印安全、editorial-white 预设、安全压缩内联、三态视觉审计等
+- context: 上游仓库 D:/Project/html-report；按 KNOWLEDGE 流程整文件复制 scripts/references 后再重打 SKILL.md 本地化补丁
+- decision: 保留 SKILL.md 中文触发锚点描述与第 0 步运行时接线；ORIGIN.md 快照更新为 efa6c5f
+- modified:
+  - `build/skills/internal/html-report/ORIGIN.md`
+  - `build/skills/internal/html-report/SKILL.md`
+  - `build/skills/internal/html-report/references/checklist.md`
+  - `build/skills/internal/html-report/references/diagram-routing.md`
+  - `build/skills/internal/html-report/references/tone-routing.md`
+  - `build/skills/internal/html-report/scripts/build_report.py`
+  - `build/skills/internal/html-report/scripts/inline_assets.py`
+  - `build/skills/internal/html-report/scripts/scaffold.py`
+  - `build/skills/internal/html-report/scripts/validate_report.py`
+
 ### 12:13 | claude-code
 
 - done: 修复 OpenAI ChatGPT 订阅登录失败（ProviderAuthController 调用 runtime.login 时未透传 LoginOptions.getDeviceId，导致 pi-ai openai-chatgpt 登录必抛 requires a device ID）；同时修复 GitHub Copilot 订阅登录的 text 提示空输入被前端禁用的问题，并补单测
@@ -14,6 +57,54 @@
   - `src/renderer/src/components/workbench/agent/AgentAuthDialog.tsx`
   - `src/main/services/agent/AgentProviderService.test.ts`
 - lesson(promoted): pi-ai 1.6 的 OpenAI Sign in with ChatGPT 登录要求 runtime.login 第 4 参 LoginOptions.getDeviceId() 返回稳定 UUID（SettingsManager.getOrCreateDeviceId 落盘 agentDir/settings.json），不传会立即报 requires a device ID (UUID)；新增/升级内核后要核对 provider oauth login 对 LoginOptions 的消费。原生 AuthPrompt type=text 允许空串（GitHub Copilot 企业域留空=github.com），前端不得一律用非空校验禁用提交
+
+### 12:06 | claude-code
+
+- done: 核对 TODO 三条待办完成度：插件首期代码部分已完成，TODO 收敛为剩余验收与 ISV 阻塞项；发版收口与 Gemini 重复注入仍未做
+- modified:
+  - `TODO.md`
+
+### 12:05 | Antigravity
+
+- done: 文件树吸顶行补充悬停轻量「收起」按钮，并完整移除树内过滤与「仅目录」功能（AppIcon/FreeFilePaneContent 还原至零 diff）
+- decision: 吸顶行点击目录名负责回到顶部，不重复画回顶按钮；仅在 hover 时右侧浮现单个「收起」文字按钮替代 Git 徽标位置，左侧箭头仍兼容点击收起
+- modified:
+  - `src/renderer/src/components/workbench/files/fileTreeNavigation.ts`
+  - `src/renderer/src/components/workbench/files/WorkbenchFileTree.tsx`
+  - `src/renderer/src/components/icons/AppIcon.tsx`
+  - `src/renderer/src/components/free-workbench/content/FreeFilePaneContent.tsx`
+
+### 11:52 | Antigravity
+
+- done: 文件树实现精简版 Tree Sticky Scroll（无数字/无悬停药丸/无横线，仅末行轻投影）与树内即时过滤（含「仅目录」开关）
+- decision: 吸顶行去掉逐行与底边横线，仅保留末行极轻投影；不展示目录统计数字与悬停药丸按钮，保持与原生目录行一致；工具栏按钮收敛为 w-7 h-7 以在 260px 最小左栏宽下完整容纳 8 个图标
+- added:
+  - `src/renderer/src/components/workbench/files/fileTreeNavigation.ts`
+- modified:
+  - `src/renderer/src/components/icons/AppIcon.tsx`
+  - `src/renderer/src/assets/index.css`
+  - `src/renderer/src/components/workbench/files/WorkbenchFileTree.tsx`
+  - `src/renderer/src/components/free-workbench/content/FreeFilePaneContent.tsx`
+
+### 11:40 | claude-code
+
+- done: 记录 TODO：Gemini AI 面板回复操作栏按钮重复注入问题
+- modified:
+  - `TODO.md`
+
+### 11:28 | Antigravity
+
+- done: 大纲导航悬停胶囊中的 Hx 徽标去掉背景与 padding，字号从 text-tiny 放大至 text-label
+- modified:
+  - `src/renderer/src/components/workbench/WorkbenchTocRail.tsx`
+
+### 11:28 | Antigravity
+
+- done: 文件树实现方案 A 缩进参考线（常驻极淡竖线 + 活跃/悬停分支主色微蓝高亮，悬停零重渲染）
+- decision: 复用 border-subtle / primary 语义变量实现双主题自适应；通过 data-guide-state 命令式切换高亮态，避免 React 悬停重渲染与单行更新覆盖
+- modified:
+  - `src/renderer/src/assets/index.css`
+  - `src/renderer/src/components/workbench/files/WorkbenchFileTree.tsx`
 
 ## 2026-12-26
 
