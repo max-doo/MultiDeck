@@ -10,6 +10,8 @@ interface WorkspaceDropdownMenuProps {
   menuWidth?: number
   /** 菜单语义标签；缺省沿用「切换工作区」（该基座原本只服务 vault 下拉） */
   ariaLabel?: string
+  /** 存在确认弹窗等上层模态时暂停外部点击、Esc 与失焦关闭，避免底层弹层先一步卸载 */
+  disableDismiss?: boolean
 }
 
 /** 顶部 vault 下拉的浮层基座：固定定位到触发器下方，随面板移动和窗口缩放跟随。 */
@@ -19,7 +21,8 @@ export default function WorkspaceDropdownMenu({
   onClose,
   children,
   menuWidth = 280,
-  ariaLabel = '切换工作区'
+  ariaLabel = '切换工作区',
+  disableDismiss = false
 }: WorkspaceDropdownMenuProps): JSX.Element | null {
   const menuRef = useRef<HTMLDivElement | null>(null)
   const [position, setPosition] = useState<{ left: number; top: number; maxHeight: number } | null>(null)
@@ -62,6 +65,7 @@ export default function WorkspaceDropdownMenu({
   }, [updatePosition])
 
   useEffect(() => {
+    if (disableDismiss) return
     const handlePointerDown = (event: MouseEvent): void => {
       const target = event.target
       if (!(target instanceof Node)) return
@@ -81,7 +85,7 @@ export default function WorkspaceDropdownMenu({
       document.removeEventListener('keydown', handleKeyDown)
       window.removeEventListener('blur', handleWindowBlur)
     }
-  }, [anchorRef, anchorPoint, onClose])
+  }, [anchorRef, anchorPoint, disableDismiss, onClose])
 
   if (!position) return null
 
@@ -93,10 +97,10 @@ export default function WorkspaceDropdownMenu({
         data-workspace-dropdown="true"
           className="fixed inset-0 z-40 bg-transparent no-drag"
         onMouseDown={(event) => event.preventDefault()}
-        onClick={onClose}
+        onClick={disableDismiss ? undefined : onClose}
         onContextMenu={(event) => {
           event.preventDefault()
-          onClose()
+          if (!disableDismiss) onClose()
         }}
       />
       <div

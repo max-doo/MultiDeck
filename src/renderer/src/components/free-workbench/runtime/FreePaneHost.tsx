@@ -597,9 +597,16 @@ function FilePaneChromeHeader({
   const hasVault = Boolean(workspacePath)
   const vaultButtonRef = useRef<HTMLButtonElement | null>(null)
   const [vaultMenuOpen, setVaultMenuOpen] = useState(false)
-  const closeVaultMenu = useCallback(() => setVaultMenuOpen(false), [])
+  const [vaultConfirmOpen, setVaultConfirmOpen] = useState(false)
+  const closeVaultMenu = useCallback(() => {
+    setVaultConfirmOpen(false)
+    setVaultMenuOpen(false)
+  }, [])
   useEffect(() => {
-    if (!workspacePath) setVaultMenuOpen(false)
+    if (!workspacePath) {
+      setVaultConfirmOpen(false)
+      setVaultMenuOpen(false)
+    }
   }, [workspacePath])
   const switchWorkspace = useCallback((path: string, name: string) => {
     void storeApi.getState().setWorkspaceFolder(path, name)
@@ -674,13 +681,23 @@ function FilePaneChromeHeader({
         {canClose && <PaneCloseButton paneId={paneId} />}
       </div>
       {vaultMenuOpen && (
-        <WorkspaceDropdownMenu anchorRef={vaultButtonRef} onClose={closeVaultMenu} menuWidth={280}>
+        <WorkspaceDropdownMenu
+          anchorRef={vaultButtonRef}
+          onClose={closeVaultMenu}
+          menuWidth={280}
+          disableDismiss={vaultConfirmOpen}
+        >
           <div className="flex shrink-0 items-center border-b border-border-subtle px-2.5 py-1.5 text-label font-semibold text-fg-primary">
             切换工作区
           </div>
           <div className="min-h-0" data-workspace-dropdown="true">
             <WorkbenchFilePaneProvider storeApi={storeApi} paneId={paneId}>
-              <WorkspaceMenuContent compact onClose={closeVaultMenu} onSwitch={switchWorkspace} />
+              <WorkspaceMenuContent
+                compact
+                onClose={closeVaultMenu}
+                onSwitch={switchWorkspace}
+                onConfirmModalOpenChange={setVaultConfirmOpen}
+              />
             </WorkbenchFilePaneProvider>
           </div>
         </WorkspaceDropdownMenu>

@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import WorkbenchFooterPopover, { WorkbenchFooterPopoverHeader } from './WorkbenchFooterPopover'
 import WorkspaceMenuContent from './WorkspaceMenuContent'
 
@@ -17,14 +18,20 @@ export default function WorkbenchVaultPopover({
   onClose,
   onSwitch
 }: WorkbenchVaultPopoverProps): JSX.Element {
+  const [confirmOpen, setConfirmOpen] = useState(false)
   return (
     <WorkbenchFooterPopover
       anchorRef={anchorRef}
       ariaLabel="切换工作区"
+      disableDismiss={confirmOpen}
       onRequestClose={onClose}
     >
       <WorkbenchFooterPopoverHeader title="切换工作区" onClose={onClose} />
-      <WorkspaceMenuContent onClose={onClose} onSwitch={onSwitch} />
+      <WorkspaceMenuContent
+        onClose={onClose}
+        onSwitch={onSwitch}
+        onConfirmModalOpenChange={setConfirmOpen}
+      />
     </WorkbenchFooterPopover>
   )
 }

@@ -12,8 +12,11 @@ import {
   normalizeWorkspaceTabKey,
   orderPinnedTabs,
   relinkKey,
+  removeRecentWorkspaceList,
+  sameWorkspacePath,
   sanitizePersistedTabs,
   sanitizeShowHiddenFilesMap,
+  upsertRecentWorkspaceList,
   webTabIdOf,
   webTabPathOf
 } from './workbenchPureHelpers'
@@ -137,5 +140,40 @@ describe('workbenchPureHelpers', () => {
 
     const bySizeAsc = flattenSortedFiles(tree, { key: 'size', order: 'asc' })
     expect(bySizeAsc.map((n) => n.name)).toEqual(['inside.md', 'a2.md', 'a10.md', 'z.md'])
+  })
+
+  it('compares, upserts, and removes recent workspace paths with Windows normalization', () => {
+    expect(sameWorkspacePath('D:\\Notes\\', 'd:/notes')).toBe(true)
+    expect(sameWorkspacePath('D:\\Notes', 'D:\\Other')).toBe(false)
+    expect(sameWorkspacePath(null, 'D:\\Notes')).toBe(false)
+
+    // Default workspace cannot be removed even when slash/casing differ
+    expect(
+      removeRecentWorkspaceList(['D:\\Default', 'D:\\Work'], 'd:/default/', 'D:\\Default')
+    ).toBeNull()
+
+    // Non-default entry is removed regardless of slash/casing
+    expect(
+      removeRecentWorkspaceList(
+        ['D:\\Default', 'D:\\Work\\', 'D:\\Notes'],
+        'd:/work',
+        'D:\\Default'
+      )
+    ).toEqual(['D:\\Default', 'D:\\Notes'])
+
+    // Upsert deduplicates by normalized key and puts activePath first
+    expect(
+      upsertRecentWorkspaceList(['D:\\Work\\', 'D:\\Default'], 'd:/work', 'D:\\Default', 10)
+    ).toEqual(['d:/work', 'D:\\Default'])
+
+    // Default workspace is preserved within limit even when overflowing
+    expect(
+      upsertRecentWorkspaceList(['D:\\A', 'D:\\B', 'D:\\Default'], 'D:\\C', 'D:\\Default', 3)
+    ).toEqual(['D:\\C', 'D:\\A', 'D:\\Default'])
+    expect(upsertRecentWorkspaceList(['D:\\A', 'D:\\B'], 'D:\\C', 'D:\\Default', 3)).toEqual([
+      'D:\\C',
+      'D:\\A',
+      'D:\\Default'
+    ])
   })
 })

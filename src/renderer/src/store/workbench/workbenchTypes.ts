@@ -218,8 +218,11 @@ export interface WorkbenchStoreActions {
   selectWorkspaceFolder: () => Promise<void>
   /** 切换工作区；返回切换结果供调用方区分「取消」与「失败」。 */
   setWorkspaceFolder: (dirPath: string, dirName?: string) => Promise<'switched' | 'cancelled' | 'failed'>
-  closeWorkspace: () => Promise<void>
+  /** 关闭当前工作区并切回默认工作区；返回 true 表示已关闭并切换，false 表示取消、受阻或失败。 */
+  closeWorkspace: () => Promise<boolean>
   removeRecentWorkspace: (dirPath: string) => void
+  /** 移除工作区：若为当前打开的工作区，先关闭/切换成功后再移出最近列表；非当前直接移出。返回 false 表示受保护（默认工作区）或关闭取消/失败。 */
+  removeWorkspace: (dirPath: string) => Promise<boolean>
   loadFileTree: (options?: { skipGitStatus?: boolean }) => Promise<void>
   toggleShowHiddenFiles: () => Promise<void>
   loadDirectoryChildren: (relativePath: string) => Promise<void>

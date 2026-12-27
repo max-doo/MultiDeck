@@ -188,7 +188,9 @@ function FreeFilePaneEmptyVault(): JSX.Element {
     )
   }
 
-  const customWorkspaces = recentWorkspaces.filter((p) => p !== defaultWorkspacePath)
+  const customWorkspaces = recentWorkspaces.filter(
+    (p) => normalizeRootCompare(p) !== normalizeRootCompare(defaultWorkspacePath)
+  )
   void workspacePath
 
   return (

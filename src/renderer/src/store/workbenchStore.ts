@@ -47,6 +47,9 @@ import {
   normalizeMarkdownFrontmatter,
   orderPinnedTabs,
   relinkKey,
+  removeRecentWorkspaceList,
+  sameWorkspacePath,
+  upsertRecentWorkspaceList,
   webTabIdOf,
   webTabPathOf,
   type EditorMode,
@@ -231,6 +234,12 @@ function clampRightPaneWidth(
 const recentRelinks = new Map<string, string>()
 // 读盘仍并行。改名时让原写入者先接管新路径，避免只读面板因 IPC 先返回而抢占租约。
 const ownerRefreshes = new Map<string, Promise<void>>()
+
+function syncRecentWorkspacesAcrossPanes(nextRecent: string[]): void {
+  for (const { api } of listWorkbenchPaneStores()) {
+    api.setState({ recentWorkspaces: nextRecent })
+  }
+}
 
 /**
  * 创建单个文件面板（pane）的 workbench store 实例。
@@ -1084,6 +1093,10 @@ async function reconcileActiveFileWithTree(
       return false
     }
     if (get().isDirty) {
+      if (autoSaveTimer) {
+        clearTimeout(autoSaveTimer)
+        autoSaveTimer = null
+      }
       const saved = await get().saveActiveFile()
       if (!saved.saved) return false
     }
@@ -1240,12 +1253,8 @@ async function reconcileActiveFileWithTree(
       }
     }
     const defaultPath = get().defaultWorkspacePath
-    const recents = [activePath, ...get().recentWorkspaces.filter((p) => p !== activePath)]
     // 默认工作区必须始终保留在最近列表中（若已初始化），用于「管理仓库」展示与回落
-    const nextRecent = (defaultPath && !recents.includes(defaultPath)
-      ? [...recents, defaultPath]
-      : recents
-    ).slice(0, 10)
+    const nextRecent = upsertRecentWorkspaceList(get().recentWorkspaces, activePath, defaultPath)
     set({
       workspacePath: activePath,
       workspaceGeneration: generation,
@@ -1277,6 +1286,7 @@ async function reconcileActiveFileWithTree(
       searchQuery: '',
       searchResults: []
     })
+    syncRecentWorkspacesAcrossPanes(nextRecent)
     void storeSetPref('workbench_recentWorkspaces', nextRecent)
     if (gitNoticeTimer) {
       clearTimeout(gitNoticeTimer)
@@ -1368,25 +1378,29 @@ async function reconcileActiveFileWithTree(
   closeWorkspace: async () => {
     // 旧三栏语义（legacy owner + 回落默认工作区）只对 legacy pane 生效；
     // 自由工作台文件面板「关闭 vault」走 closePaneWorkspace。
-    if (!isLegacy) return
+    if (!isLegacy) return false
     if (get().htmlVisualEditing || get().htmlEditLeaveGuard) {
       const leaveGuard = get().htmlEditLeaveGuard
       if (!leaveGuard) {
         set({ error: '可视化编辑尚未就绪，无法关闭工作区' })
-        return
+        return false
       }
       const decision = await leaveGuard()
-      if (decision === 'cancelled') return
+      if (decision === 'cancelled') return false
     }
     get().flushActiveEditorSync()
     const annotationFlush = await get().flushDocumentAnnotations()
     if (!annotationFlush.saved) {
       set({ error: annotationFlush.error || '标注同步未完成，无法关闭工作区' })
-      return
+      return false
     }
     if (get().isDirty) {
+      if (autoSaveTimer) {
+        clearTimeout(autoSaveTimer)
+        autoSaveTimer = null
+      }
       const saved = await get().saveActiveFile()
-      if (!saved.saved) return
+      if (!saved.saved) return false
     }
     const closingPath = get().workspacePath
     if (closingPath) {
@@ -1394,10 +1408,10 @@ async function reconcileActiveFileWithTree(
     }
     const defaultPath = get().defaultWorkspacePath
     // 默认工作区不可关闭：若当前就在默认工作区，直接返回
-    if (closingPath && defaultPath && closingPath === defaultPath) {
-      return
+    if (sameWorkspacePath(closingPath, defaultPath)) {
+      return false
     }
-    if (!closingPath) return
+    if (!closingPath) return false
     for (const tab of get().openTabs) {
       if (!isVirtualTabPath(tab.path)) clearDocSnapshot(normalizeDocKey(closingPath, tab.path))
     }
@@ -1406,11 +1420,11 @@ async function reconcileActiveFileWithTree(
       session = await window.api.workbench.closeWorkspace(closingPath, get().workspaceGeneration)
     } catch (err) {
       set({ error: `关闭工作区失败: ${err instanceof Error ? err.message : String(err)}` })
-      return
+      return false
     }
     if (!session.success || !session.data) {
       set({ error: session.error || '关闭工作区失败' })
-      return
+      return false
     }
     const activePath = session.data.activeWorkspaceRoot
     const activeName = activePath.split(/[/\\]/).filter(Boolean).pop() || 'Workspace'
@@ -1427,6 +1441,7 @@ async function reconcileActiveFileWithTree(
       showHiddenFiles: getSavedShowHiddenFiles(activePath),
       loadingDirectoryPaths: new Set<string>(),
       activeFilePath: null,
+      openingFilePath: null,
       activeTabPath: null,
       isQuickOpenOpen: false,
       openTabs: [],
@@ -1442,10 +1457,16 @@ async function reconcileActiveFileWithTree(
       activeFileMime: null,
       activeFileSize: null,
       activeFileOversized: false,
+      activeFileReadOnly: false,
+      activeFileLeaseOwner: null,
       isDirty: false,
       saveStatus: 'saved',
+      lastSavedAt: null,
+      conflictDiskContent: null,
       searchQuery: '',
       searchResults: [],
+      workspaceTags: [],
+      workspaceLinks: [],
       gitStatus: null,
       gitNotice: null,
       gitBaselinePath: null,
@@ -1466,14 +1487,30 @@ async function reconcileActiveFileWithTree(
     externalFsPendingWorkspace = null
     void storeDeletePref('workbench_lastActiveFilePath')
     await get().loadFileTree()
+    return true
   },
 
   removeRecentWorkspace: (dirPath: string) => {
-    // 默认工作区始终保留在最近列表中，不可移除
-    if (dirPath === get().defaultWorkspacePath) return
-    const nextRecent = get().recentWorkspaces.filter((p) => p !== dirPath)
+    const nextRecent = removeRecentWorkspaceList(
+      get().recentWorkspaces,
+      dirPath,
+      get().defaultWorkspacePath
+    )
+    if (nextRecent === null) return
     set({ recentWorkspaces: nextRecent })
+    syncRecentWorkspacesAcrossPanes(nextRecent)
     void storeSetPref('workbench_recentWorkspaces', nextRecent)
+  },
+
+  removeWorkspace: async (dirPath: string) => {
+    // 默认工作区始终保留，不可移除
+    if (sameWorkspacePath(dirPath, get().defaultWorkspacePath)) return false
+    if (sameWorkspacePath(dirPath, get().workspacePath)) {
+      const closed = isLegacy ? await get().closeWorkspace() : await get().closePaneWorkspace()
+      if (!closed) return false
+    }
+    get().removeRecentWorkspace(dirPath)
+    return true
   },
 
   loadFileTree: async (options) => {

@@ -136,6 +136,63 @@ export function normalizeWorkspaceTabKey(root: string): string {
   return root.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
 }
 
+export function sameWorkspacePath(
+  a: string | null | undefined,
+  b: string | null | undefined
+): boolean {
+  return Boolean(a && b && normalizeWorkspaceTabKey(a) === normalizeWorkspaceTabKey(b))
+}
+
+/**
+ * 将 activePath 置顶并按归一化路径去重；若指定了 defaultWorkspacePath，
+ * 保证其始终保留在返回列表的 limit 条上限内。
+ */
+export function upsertRecentWorkspaceList(
+  recentWorkspaces: string[],
+  activePath: string,
+  defaultWorkspacePath: string | null,
+  limit = 10
+): string[] {
+  const seen = new Set<string>()
+  const merged: string[] = []
+  const pushUnique = (candidate: string): void => {
+    const key = normalizeWorkspaceTabKey(candidate)
+    if (!key || seen.has(key)) return
+    seen.add(key)
+    merged.push(candidate)
+  }
+  pushUnique(activePath)
+  for (const item of recentWorkspaces) {
+    pushUnique(item)
+  }
+  if (defaultWorkspacePath && !seen.has(normalizeWorkspaceTabKey(defaultWorkspacePath))) {
+    merged.push(defaultWorkspacePath)
+  }
+  if (merged.length <= limit) return merged
+  const capped = merged.slice(0, limit)
+  if (
+    defaultWorkspacePath &&
+    !capped.some((item) => sameWorkspacePath(item, defaultWorkspacePath))
+  ) {
+    return [...capped.slice(0, Math.max(0, limit - 1)), defaultWorkspacePath]
+  }
+  return capped
+}
+
+/**
+ * 从最近列表中按归一化路径移除目标工作区；默认工作区不可移除（返回 null）。
+ */
+export function removeRecentWorkspaceList(
+  recentWorkspaces: string[],
+  targetPath: string,
+  defaultWorkspacePath: string | null
+): string[] | null {
+  if (defaultWorkspacePath && sameWorkspacePath(targetPath, defaultWorkspacePath)) {
+    return null
+  }
+  return recentWorkspaces.filter((p) => !sameWorkspacePath(p, targetPath))
+}
+
 export function sanitizeShowHiddenFilesMap(raw: unknown): Record<string, boolean> {
   if (!raw || typeof raw !== 'object') return {}
   const out: Record<string, boolean> = {}

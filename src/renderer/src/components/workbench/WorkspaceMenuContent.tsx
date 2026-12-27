@@ -1,11 +1,15 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { AppIcon } from '../icons/AppIcon'
+import ConfirmModal from '../ConfirmModal'
 import { useWorkbenchStore } from '../../store/workbenchStore'
+import { useFilePaneId, useWorkbenchPaneStoreApi } from '../../store/workbenchPaneContext'
+import { sameWorkspacePath } from '../../store/workbench/workbenchPureHelpers'
 
 interface WorkspaceMenuContentProps {
   onClose: () => void
   onSwitch?: (path: string, name: string) => void | Promise<void>
   compact?: boolean
+  onConfirmModalOpenChange?: (open: boolean) => void
 }
 
 /**
@@ -15,7 +19,8 @@ interface WorkspaceMenuContentProps {
 export default function WorkspaceMenuContent({
   onClose,
   onSwitch,
-  compact = false
+  compact = false,
+  onConfirmModalOpenChange
 }: WorkspaceMenuContentProps): JSX.Element {
   const workspacePath = useWorkbenchStore((s) => s.workspacePath)
   const defaultWorkspacePath = useWorkbenchStore((s) => s.defaultWorkspacePath)
@@ -23,13 +28,23 @@ export default function WorkspaceMenuContent({
   const setWorkspaceFolder = useWorkbenchStore((s) => s.setWorkspaceFolder)
   const removeRecentWorkspace = useWorkbenchStore((s) => s.removeRecentWorkspace)
   const selectWorkspaceFolder = useWorkbenchStore((s) => s.selectWorkspaceFolder)
+  const isFreePane = useFilePaneId() !== null
+  const storeApi = useWorkbenchPaneStoreApi()
   const [copiedPath, setCopiedPath] = useState<string | null>(null)
+  const [pendingRemove, setPendingRemove] = useState<{ path: string; name: string } | null>(null)
+
+  useEffect(() => {
+    onConfirmModalOpenChange?.(pendingRemove !== null)
+    return () => {
+      onConfirmModalOpenChange?.(false)
+    }
+  }, [pendingRemove, onConfirmModalOpenChange])
 
   const switchWorkspace = (path: string, name: string): void => {
     onClose()
     if (onSwitch) {
-      if (path !== workspacePath) void onSwitch(path, name)
-    } else if (path !== workspacePath) {
+      if (!sameWorkspacePath(path, workspacePath)) void onSwitch(path, name)
+    } else if (!sameWorkspacePath(path, workspacePath)) {
       void setWorkspaceFolder(path, name)
     }
   }
@@ -50,16 +65,28 @@ export default function WorkspaceMenuContent({
     void window.api.workbench.openInSystem(path, '')
   }
 
-  const handleRemove = (event: React.MouseEvent, path: string): void => {
+  const handleRemove = (event: React.MouseEvent, path: string, name: string): void => {
     event.stopPropagation()
+    if (sameWorkspacePath(path, workspacePath)) {
+      setPendingRemove({ path, name })
+      return
+    }
     removeRecentWorkspace(path)
   }
 
-  const customWorkspaces = recentWorkspaces.filter((p) => p !== defaultWorkspacePath)
+  const handleConfirmRemove = (): void => {
+    if (!pendingRemove) return
+    const targetPath = pendingRemove.path
+    setPendingRemove(null)
+    onClose()
+    void storeApi.getState().removeWorkspace(targetPath)
+  }
+
+  const customWorkspaces = recentWorkspaces.filter((p) => !sameWorkspacePath(p, defaultWorkspacePath))
 
   const renderWorkspaceRow = (path: string, isPreset: boolean): JSX.Element => {
     const name = path.split(/[/\\]/).filter(Boolean).pop() || path
-    const isCurrent = path === workspacePath
+    const isCurrent = sameWorkspacePath(path, workspacePath)
     return (
       <div
         key={path}
@@ -126,9 +153,9 @@ export default function WorkspaceMenuContent({
             {!isPreset && (
               <button
                 type="button"
-                onClick={(event) => handleRemove(event, path)}
+                onClick={(event) => handleRemove(event, path, name)}
                 className="flex h-7 w-7 items-center justify-center rounded-md text-fg-muted hover:bg-surface-active hover:text-danger"
-                title="从列表移除"
+                title={isCurrent ? '关闭并从列表移除' : '从列表移除'}
               >
                 <AppIcon name="delete" size={15} />
               </button>
@@ -162,6 +189,22 @@ export default function WorkspaceMenuContent({
           <span>打开本地文件夹…</span>
         </button>
       </div>
+      {pendingRemove && (
+        <ConfirmModal
+          isOpen={true}
+          type="danger"
+          title="移除当前工作区"
+          message={
+            isFreePane
+              ? `确定要将「${pendingRemove.name}」从工作区列表中移除吗？这不会删除本地磁盘上的任何文件；当前面板将关闭该工作区。`
+              : `确定要将「${pendingRemove.name}」从工作区列表中移除吗？这不会删除本地磁盘上的任何文件；当前工作区将关闭并切换回默认工作区。`
+          }
+          confirmText={isFreePane ? '确认移除' : '移除并切换'}
+          cancelText="取消"
+          onCancel={() => setPendingRemove(null)}
+          onConfirm={handleConfirmRemove}
+        />
+      )}
     </>
   )
 }
