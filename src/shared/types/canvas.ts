@@ -45,6 +45,8 @@ export interface CanvasAiConfig {
   prompt: string
   output: CanvasAiOutputMode
   inputs: CanvasAiInputRef[]
+  /** 文件 / 导图输出目标目录（工作区相对路径，'' 表示根目录；缺省用默认目录） */
+  outputDir?: string
   options?: Record<string, unknown>
 }
 
@@ -236,6 +238,8 @@ export interface CanvasRunRequest {
   clientRequestId: string
   modality: CanvasAiModality
   output: CanvasAiOutputMode
+  /** 文件 / 导图输出目标目录；缺省时按输出类型使用默认目录 */
+  outputDir?: string
   target: CanvasAiTarget
   prompt: string
   materials: CanvasRunMaterial[]

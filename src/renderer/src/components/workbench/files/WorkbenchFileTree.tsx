@@ -9,6 +9,7 @@ import {
   MARKDOWN_EXTENSIONS,
   CREATE_FILE_KIND_DEFAULTS,
   CREATE_FILE_KINDS,
+  type FileReferenceKind,
   type WorkbenchCreateFileKind,
   type WorkbenchFileNode
 } from '../../../../../shared/types/workbench'
@@ -37,6 +38,7 @@ import { hasActiveCanvasForWorkspace, requestAddFilesToCanvas } from '../canvas/
 import { isRunnableScriptFile, runScriptFile } from '../../../services/scriptRunner'
 import { useWorkbenchPaneStoreApi } from '../../../store/workbenchPaneContext'
 import { useDiffReviewBadges } from '../../../hooks/useDiffReviewBadges'
+import { getWikiLinkIndexForTree, resolveWikiLinkFromIndex } from '../workbenchWikiLinks'
 import {
   isDefaultWorkbenchFolderPath,
   isMultideckPath,
@@ -394,6 +396,66 @@ interface ActionModalState {
   unreferencedImages?: string[]
   // 删除确认用：即将一起删除的文档标注条数
   annotationCount?: number
+  // 删除确认用：正在引用待删文件的其他文件（画布节点 / 双向链接 / 导图来源）
+  references?: Array<{ sourcePath: string; kind: FileReferenceKind }>
+}
+
+const REFERENCE_PREVIEW_LIMIT = 5
+const REFERENCE_KIND_LABELS: Record<FileReferenceKind, string> = {
+  wiki: '双向链接',
+  canvas: '画布',
+  mindmap: '导图',
+  markdown: 'Markdown 链接/图片'
+}
+
+/** 同一文件可能同时有多种引用；按文件折叠，避免重复行把可见名额占满。 */
+function DeleteReferenceList({ references }: { references: NonNullable<ActionModalState['references']> }) {
+  const [expanded, setExpanded] = useState(false)
+  const grouped = useMemo(() => {
+    const bySource = new Map<string, Set<FileReferenceKind>>()
+    for (const { sourcePath, kind } of references) {
+      const kinds = bySource.get(sourcePath) ?? new Set<FileReferenceKind>()
+      kinds.add(kind)
+      bySource.set(sourcePath, kinds)
+    }
+    return [...bySource].map(([sourcePath, kinds]) => ({
+      sourcePath,
+      labels: [...kinds].map((kind) => REFERENCE_KIND_LABELS[kind])
+    }))
+  }, [references])
+  const visible = expanded ? grouped : grouped.slice(0, REFERENCE_PREVIEW_LIMIT)
+
+  return (
+    <>
+      <div
+        className={`rounded-md border border-warning/20 bg-surface-solid/70 p-1.5 font-mono text-label space-y-0.5 ${expanded ? 'max-h-48 overflow-y-auto' : ''}`}
+        aria-label="引用文件列表"
+      >
+        {visible.map(({ sourcePath, labels }) => (
+          <div key={sourcePath} className="flex min-w-0 items-center gap-1.5" title={sourcePath}>
+            <span
+              className="shrink-0 rounded bg-surface-active px-1 py-px font-sans text-tiny text-fg-secondary"
+              title={labels.join('、')}
+            >
+              {labels[0]}{labels.length > 1 ? ` +${labels.length - 1}` : ''}
+            </span>
+            <span className="truncate">{sourcePath}</span>
+          </div>
+        ))}
+      </div>
+      {grouped.length > REFERENCE_PREVIEW_LIMIT && (
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((value) => !value)}
+          className="inline-flex items-center gap-1 rounded-sm px-1 py-0.5 text-label font-medium text-warning hover:bg-warning-tint/10 focus-visible:outline focus-visible:outline-1 focus-visible:outline-warning"
+        >
+          <AppIcon name={expanded ? 'expand_less' : 'expand_more'} size={16} />
+          {expanded ? '收起引用' : `查看全部 ${grouped.length} 个引用`}
+        </button>
+      )}
+    </>
+  )
 }
 
 /**
@@ -1070,6 +1132,7 @@ function WorkbenchFileTree(props: WorkbenchFileTreeControlledProps): JSX.Element
   const workspacePath = useWorkbenchStore((s) => s.workspacePath)
   const workspaceName = useWorkbenchStore((s) => s.workspaceName)
   const fileTree = useWorkbenchStore((s) => s.fileTree)
+  const workspaceLinks = useWorkbenchStore((s) => s.workspaceLinks)
   const expandedFolderIds = useWorkbenchStore((s) => s.expandedFolderIds)
   const isLoadingTree = useWorkbenchStore((s) => s.isLoadingTree)
   const activeFilePath = useWorkbenchStore((s) => s.activeFilePath)
@@ -1996,13 +2059,49 @@ function WorkbenchFileTree(props: WorkbenchFileTreeControlledProps): JSX.Element
           if (result.success && result.data) annotationCount = result.data.length
         }
       }
+      // 引用提醒：画布 / 导图 / Markdown 普通链接与图片（主进程扫描）+ 双向链接（渲染层解析）
+      let references: Array<{ sourcePath: string; kind: FileReferenceKind }> = []
+      if (workspacePath) {
+        const isPathUnderDeleted = (p: string): boolean => {
+          const normalized = p.replace(/\\/g, '/')
+          return deletable.some((target) => normalized === target || normalized.startsWith(`${target}/`))
+        }
+        const refs: Array<{ sourcePath: string; kind: FileReferenceKind }> = []
+        const seen = new Set<string>()
+        const addRef = (sourcePath: string, kind: FileReferenceKind): void => {
+          if (isPathUnderDeleted(sourcePath)) return
+          const key = `${kind}:${sourcePath}`
+          if (seen.has(key)) return
+          seen.add(key)
+          refs.push({ sourcePath, kind })
+        }
+        const linkIndex = getWikiLinkIndexForTree(fileTree)
+        for (const entry of workspaceLinks) {
+          if (isPathUnderDeleted(entry.path)) continue
+          const hits = entry.targets.some((target) => {
+            const resolved = resolveWikiLinkFromIndex(target, linkIndex).path
+            return resolved !== null && isPathUnderDeleted(resolved)
+          })
+          if (hits) addRef(entry.path, 'wiki')
+        }
+        try {
+          const refRes = await window.api.workbench.findFileReferences(workspacePath, deletable)
+          if (refRes.success && refRes.data) {
+            for (const ref of refRes.data) addRef(ref.sourcePath, ref.kind)
+          }
+        } catch {
+          // 引用扫描失败不阻塞删除确认，仅跳过额外提醒
+        }
+        refs.sort((a, b) => a.sourcePath.localeCompare(b.sourcePath) || a.kind.localeCompare(b.kind))
+        references = refs
+      }
       setActionModal(
         multi
-          ? { type: 'deleteMulti', targetNode: anchorNode }
-          : { type: 'delete', targetNode: singleNode, annotationCount }
+          ? { type: 'deleteMulti', targetNode: anchorNode, references }
+          : { type: 'delete', targetNode: singleNode, annotationCount, references }
       )
     },
-    [flatVisibleNodes, workspacePath]
+    [flatVisibleNodes, workspacePath, fileTree, workspaceLinks]
   )
 
   const cancelInlineRename = useCallback(() => {
@@ -3576,6 +3675,25 @@ function WorkbenchFileTree(props: WorkbenchFileTreeControlledProps): JSX.Element
                     <p>
                       文档里的 <strong>{actionModal.annotationCount}</strong> 条标注会一起删除；
                       原文标注不受影响。
+                    </p>
+                  </div>
+                )}
+                {!!actionModal.references?.length && (
+                  <div className="rounded-lg bg-warning-tint/10 px-3 py-2 text-warning space-y-1.5">
+                    <p>
+                      {actionModal.type === 'deleteMulti'
+                        ? '所选内容正在被 '
+                        : actionModal.targetNode?.isDirectory
+                          ? '该文件夹正在被 '
+                          : '该文件正在被 '}
+                      <strong>
+                        {new Set(actionModal.references.map((ref) => ref.sourcePath)).size}
+                      </strong>{' '}
+                      个文件引用：
+                    </p>
+                    <DeleteReferenceList references={actionModal.references} />
+                    <p className="text-caption leading-relaxed">
+                      删除后这些引用会失效，但引用方文件本身不会被修改。
                     </p>
                   </div>
                 )}

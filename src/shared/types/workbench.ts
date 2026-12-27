@@ -60,6 +60,16 @@ export interface WorkspaceLinkEntry {
   targets: string[]       // 文中 [[target]] 原始目标串，按出现顺序去重
 }
 
+/** 删除前引用检查：引用来源类型（双向链接由渲染层基于 workspaceLinks 解析） */
+export type FileReferenceKind = 'canvas' | 'mindmap' | 'wiki' | 'markdown'
+
+/** 单个文件引用条目：sourcePath 引用了 targetPath */
+export interface FileReferenceEntry {
+  sourcePath: string      // 引用方文件相对工作区根的 POSIX 路径
+  targetPath: string      // 被引用的文件相对路径（画布节点 / 导图来源等）
+  kind: FileReferenceKind
+}
+
 /** 单个文档的未引用图片汇总 */
 export interface UnreferencedImageGroup {
   documentPath: string      // 文档相对工作区根的 POSIX 路径

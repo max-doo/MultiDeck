@@ -37,6 +37,7 @@ import {
   type CanvasTargetOption,
   type CanvasTextNode
 } from '../../../../../shared/types/canvas'
+import { MINDMAPS_DIR } from '../../../../../shared/utils/mindmapFile'
 import { getFileCategory, type WorkbenchFileNode } from '../../../../../shared/types/workbench'
 import {
   canvasPathKey,
@@ -61,6 +62,7 @@ import { useIsMarkdownDarkCanvas } from '../markdown/darkCanvasContext'
 import WorkbenchImageLightbox, { type LightboxImageItem } from '../WorkbenchImageLightbox'
 import { CanvasEdges, anchorOf, nearestSide, nodeMid } from './CanvasEdges'
 import { CanvasEdgeModal, CanvasRunsPopover } from './CanvasModals'
+import CanvasFolderPickerModal from './CanvasFolderPickerModal'
 import { CanvasNodeCard } from './CanvasNodeCard'
 import { CanvasViewport, zoomAt, type CanvasViewportState } from './CanvasViewport'
 import { registerCanvasHandle, touchCanvasHandle } from './canvasCaptureBus'
@@ -93,6 +95,37 @@ function baseName(p: string): string {
   return p.split('/').pop() || p
 }
 
+type CanvasFolderPickerState =
+  | { kind: 'convert'; nodeId: string; dir: string; fileName: string }
+  | { kind: 'ai-output'; nodeId: string; dir: string }
+
+const LAST_OUTPUT_DIR_PREFIX = 'multideck.canvas.lastOutputDir:'
+
+function readRememberedOutputDir(workspacePath: string): string | null {
+  try {
+    return localStorage.getItem(`${LAST_OUTPUT_DIR_PREFIX}${workspacePath}`)
+  } catch {
+    return null
+  }
+}
+
+function rememberOutputDir(workspacePath: string, dir: string): void {
+  try {
+    localStorage.setItem(`${LAST_OUTPUT_DIR_PREFIX}${workspacePath}`, dir)
+  } catch {
+    // 本地存储不可用时仅放弃记忆，不影响本次保存
+  }
+}
+
+function sanitizeDocFileName(raw: string): string {
+  const cleaned = raw.trim().replace(/[<>:"/\\|?*]/g, '-').replace(/\.md$/i, '').trim()
+  return cleaned || '卡片笔记'
+}
+
+function defaultOutputDirFor(output: CanvasAiOutputMode): string {
+  return output === 'map' ? MINDMAPS_DIR : CANVAS_OUTPUT_DIR
+}
+
 function formatTimeStamp(): string {
   const d = new Date()
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
@@ -123,6 +156,7 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
   const fileTree = useWorkbenchStore((s) => s.fileTree)
   const openFile = useWorkbenchStore((s) => s.openFile)
   const loadFileTree = useWorkbenchStore((s) => s.loadFileTree)
+  const createFolder = useWorkbenchStore((s) => s.createFolder)
   const askAi = useWorkbenchStore((s) => s.askAi)
   const isDark = useIsMarkdownDarkCanvas()
 
@@ -193,6 +227,10 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
   const [subCanvasCache, setSubCanvasCache] = useState<
     Record<string, { nodes: Array<{ x: number; y: number; width: number; height: number; type: string }>; contentCount: number; groupCount: number }>
   >({})
+  // 被引用文件在磁盘上已不存在（删除/移动）：保留节点与连线，仅在卡片上提示并允许手动移除引用
+  const [missingFiles, setMissingFiles] = useState<Record<string, true>>({})
+  const [fsTick, setFsTick] = useState(0)
+  const [folderPicker, setFolderPicker] = useState<CanvasFolderPickerState | null>(null)
 
   const containerRef = useRef<HTMLDivElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -202,6 +240,8 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
   const fittedPathsRef = useRef<Set<string>>(new Set())
   const recentTargetRef = useRef<CanvasAiTarget | null>(null)
   const attemptedFilesRef = useRef<Set<string>>(new Set())
+  // 本次会话中确认过存在的引用文件：用于区分「打开前已缺失」与「使用中被删除」的提示
+  const knownPresentRef = useRef<Set<string>>(new Set())
   const [dragPreview, setDragPreview] = useState<Map<string, Partial<Pick<CanvasNode, 'x' | 'y' | 'width' | 'height'>>> | null>(null)
   const editable = Boolean(docEntry?.loaded && !docEntry.loadError && docEntry.readOnlyRaw === null)
   const cancelDrag = useCallback(() => {
@@ -245,11 +285,42 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
     toastTimerRef.current = setTimeout(() => setToast(null), 2400)
   }, [])
 
+  // 标记引用文件缺失：清空旧预览缓存并保留节点/连线；仅在「本次会话中曾存在」时提示一次
+  const markFileMissing = useCallback((rel: string, missing: boolean) => {
+    setMissingFiles((prev) => {
+      const has = Boolean(prev[rel])
+      if (has === missing) return prev
+      if (missing) return { ...prev, [rel]: true }
+      const next = { ...prev }
+      delete next[rel]
+      return next
+    })
+    if (!missing) return
+    setFileCache((prev) => {
+      if (!(rel in prev)) return prev
+      const next = { ...prev }
+      delete next[rel]
+      return next
+    })
+    setSubCanvasCache((prev) => {
+      if (!(rel in prev)) return prev
+      const next = { ...prev }
+      delete next[rel]
+      return next
+    })
+    if (knownPresentRef.current.has(rel)) {
+      knownPresentRef.current.delete(rel)
+      showToast(`文件已删除或移动：${baseName(rel)}（节点与连线已保留）`)
+    }
+  }, [showToast])
+
   // 初始加载画布
   useEffect(() => {
     attemptedFilesRef.current.clear()
+    knownPresentRef.current.clear()
     setFileCache({})
     setSubCanvasCache({})
+    setMissingFiles({})
   }, [workspacePath])
 
   useEffect(() => {
@@ -329,6 +400,8 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
       attemptedFilesRef.current.clear()
       setFileCache({})
       setSubCanvasCache({})
+      // 触发引用文件存在性复核（文件可能已被删除/移动）
+      setFsTick((t) => t + 1)
     })
     return unsub
   }, [workspacePath, activeCanvasPath, handleExternalChange])
@@ -378,7 +451,12 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
         if (subCanvasCache[rel] || attemptedFilesRef.current.has(`sub:${rel}`)) continue
         attemptedFilesRef.current.add(`sub:${rel}`)
         void window.api.workbench.canvasRead(workspacePath, rel).then((res) => {
-          if (!res.success || !res.data) return
+          if (!res.success || !res.data) {
+            markFileMissing(rel, true)
+            return
+          }
+          knownPresentRef.current.add(rel)
+          markFileMissing(rel, false)
           const parsed = parseCanvasDocument(res.data.content)
           if (!parsed.ok) return
           setSubCanvasCache((prev) => ({
@@ -395,18 +473,62 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
       if (fileCache[rel] || attemptedFilesRef.current.has(`file:${rel}`)) continue
       attemptedFilesRef.current.add(`file:${rel}`)
       void window.api.workbench.readFile(workspacePath, rel).then((res) => {
-        if (res.success && res.data) {
-          setFileCache((prev) => ({
-            ...prev,
-            [rel]: {
-              text: res.data!.isBinary ? undefined : res.data!.content,
-              imageUrl: res.data!.fileUrl || res.data!.dataUrl
-            }
-          }))
+        if (!res.success || !res.data) {
+          markFileMissing(rel, true)
+          return
         }
+        knownPresentRef.current.add(rel)
+        markFileMissing(rel, false)
+        setFileCache((prev) => ({
+          ...prev,
+          [rel]: {
+            text: res.data!.isBinary ? undefined : res.data!.content,
+            imageUrl: res.data!.fileUrl || res.data!.dataUrl
+          }
+        }))
       }).catch(() => undefined)
     }
-  }, [workspacePath, doc, fileCache, subCanvasCache])
+  }, [workspacePath, doc, fileCache, subCanvasCache, missingFiles, markFileMissing])
+
+  const referencedFilesKey = useMemo(() => {
+    const set = new Set<string>()
+    for (const n of doc?.nodes ?? []) {
+      if (n.type === 'file' && n.file) set.add(n.file)
+    }
+    return [...set].sort().join('\n')
+  }, [doc?.nodes])
+
+  // 文件树 / 外部文件系统变更后复核引用文件是否仍存在：
+  // 不自动删除节点与连线，仅标记缺失（卡片提示 + 允许手动移除引用），文件恢复后自动重新加载。
+  useEffect(() => {
+    if (!workspacePath || !referencedFilesKey) return
+    const paths = referencedFilesKey.split('\n')
+    let alive = true
+    const verify = async (): Promise<void> => {
+      for (const rel of paths) {
+        if (!alive) return
+        const res = await window.api.workbench.statFile(workspacePath, rel).catch(() => null)
+        if (!alive) return
+        const exists = Boolean(res?.success && res.data)
+        if (exists) {
+          knownPresentRef.current.add(rel)
+          setMissingFiles((prev) => {
+            if (!(rel in prev)) return prev
+            const next = { ...prev }
+            delete next[rel]
+            return next
+          })
+          // 文件恢复存在：清掉「已尝试」标记，让预览读取 effect 重新加载最新内容
+          attemptedFilesRef.current.delete(`file:${rel}`)
+          attemptedFilesRef.current.delete(`sub:${rel}`)
+        } else {
+          markFileMissing(rel, true)
+        }
+      }
+    }
+    void verify()
+    return () => { alive = false }
+  }, [workspacePath, referencedFilesKey, fileTree, fsTick, markFileMissing])
 
   const fitNodes = useCallback(
     (targets?: readonly CanvasNode[]) => {
@@ -926,6 +1048,7 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
         clientRequestId: makeId('req'),
         modality: 'text',
         output: cfg.output,
+        ...(cfg.outputDir !== undefined ? { outputDir: cfg.outputDir } : {}),
         target: cfg.target,
         prompt: cfg.prompt,
         materials
@@ -945,18 +1068,45 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
 
   // ---------------- 文本转独立 Markdown 文档 ----------------
   const handleConvertTextToDoc = useCallback(
-    async (node: CanvasNode) => {
+    (node: CanvasNode) => {
       if (!workspacePath || !activeCanvasPath || node.type !== 'text') return
       const stem = (node.text.split('\n')[0].replace(/^#+\s*/, '').replace(/[<>:"/\\|?*]/g, '-').slice(0, 24) || '卡片笔记').trim()
-      const relPath = `${CANVAS_OUTPUT_DIR}/${stem}-${makeId('d').slice(-4)}.md`
-      const writeRes = await window.api.workbench.writeFile(workspacePath, relPath, node.text || `# ${stem}\n`)
+      const remembered = readRememberedOutputDir(workspacePath)
+      setFolderPicker({ kind: 'convert', nodeId: node.id, dir: remembered ?? '', fileName: stem || '卡片笔记' })
+    },
+    [workspacePath, activeCanvasPath]
+  )
+
+  const confirmConvertTextToDoc = useCallback(
+    async (nodeId: string, dir: string, rawName: string) => {
+      if (!workspacePath || !activeCanvasPath) return
+      const latest = useCanvasDocStore.getState().entries[docKey]?.doc.nodes.find((n) => n.id === nodeId)
+      if (!latest || latest.type !== 'text') {
+        setFolderPicker(null)
+        showToast('原卡片已更改，无法转为文档')
+        return
+      }
+      const fileName = sanitizeDocFileName(rawName)
+      const relPath = dir ? `${dir}/${fileName}.md` : `${fileName}.md`
+      const existing = await window.api.workbench.statFile(workspacePath, relPath).catch(() => null)
+      if (existing?.success && existing.data) {
+        showToast(`目标位置已存在同名文件：${relPath}`)
+        return
+      }
+      const content = latest.text || `# ${fileName}\n`
+      const writeRes = await window.api.workbench.writeFile(workspacePath, relPath, content)
       if (!writeRes.success) {
         showToast(writeRes.error || '转为文档失败')
         return
       }
+      rememberOutputDir(workspacePath, dir)
+      knownPresentRef.current.add(relPath)
+      setFileCache((prev) => ({ ...prev, [relPath]: { text: content } }))
       applyMutation(workspacePath, activeCanvasPath, (draft) => {
-        const idx = draft.nodes.findIndex((n) => n.id === node.id)
+        const idx = draft.nodes.findIndex((n) => n.id === nodeId)
         if (idx === -1) return
+        const node = draft.nodes[idx]
+        if (node.type !== 'text') return
         draft.nodes[idx] = {
           id: node.id,
           type: 'file',
@@ -967,10 +1117,55 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
           height: Math.max(node.height, 180)
         }
       })
+      setFolderPicker(null)
       void loadFileTree()
-      showToast(`已转为文档：${baseName(relPath)}`)
+      showToast(`已转为文档：${relPath}`)
     },
-    [workspacePath, activeCanvasPath, applyMutation, loadFileTree, showToast]
+    [workspacePath, activeCanvasPath, docKey, applyMutation, loadFileTree, showToast]
+  )
+
+  const handlePickAiOutputDir = useCallback(
+    (nodeId: string, currentDir?: string) => {
+      if (!workspacePath) return
+      const node = doc?.nodes.find((n) => n.id === nodeId)
+      let output: CanvasAiOutputMode = 'file'
+      if (node?.multideck && 'kind' in node.multideck && node.multideck.kind === 'ai-node') {
+        const md = node.multideck as CanvasAiNodeMultideck
+        const cfg = md.draft ?? md.current
+        if (cfg?.output) output = cfg.output
+      }
+      const initial = currentDir !== undefined
+        ? currentDir
+        : (readRememberedOutputDir(workspacePath) ?? defaultOutputDirFor(output))
+      setFolderPicker({ kind: 'ai-output', nodeId, dir: initial })
+    },
+    [workspacePath, doc]
+  )
+
+  const confirmAiOutputDir = useCallback(
+    (nodeId: string, dir: string) => {
+      if (!workspacePath || !activeCanvasPath) return
+      rememberOutputDir(workspacePath, dir)
+      applyMutation(
+        workspacePath,
+        activeCanvasPath,
+        (draft) => {
+          const target = draft.nodes.find((n) => n.id === nodeId)
+          if (!target?.multideck || !('kind' in target.multideck) || target.multideck.kind !== 'ai-node') return
+          const md = target.multideck as CanvasAiNodeMultideck
+          const baseCfg = md.draft ?? md.current ?? {
+            target: recentTargetRef.current ?? { kind: 'api', providerId: 'openai', modelId: 'gpt-4.1' },
+            prompt: '',
+            output: 'text' as const,
+            inputs: []
+          }
+          md.draft = { ...(JSON.parse(JSON.stringify(baseCfg)) as CanvasAiConfig), outputDir: dir }
+        },
+        { recordUndo: false }
+      )
+      setFolderPicker(null)
+    },
+    [workspacePath, activeCanvasPath, applyMutation]
   )
 
   // ---------------- 剪贴板粘贴（截图优先）与外部拖放 ----------------
@@ -1551,6 +1746,7 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
         isWireTarget={wireTargetId === node.id}
         filePreviewText={node.type === 'file' ? fileCache[node.file]?.text : undefined}
         fileImageUrl={node.type === 'file' ? fileCache[node.file]?.imageUrl : undefined}
+        fileMissing={node.type === 'file' ? Boolean(missingFiles[node.file]) : false}
         subCanvasSummary={
           node.type === 'file' && node.file.toLowerCase().endsWith('.canvas')
             ? subCanvasCache[node.file]
@@ -1568,6 +1764,10 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
         workspacePath={workspacePath}
         onPointerDownNode={startNodeInteraction}
         onDoubleClickNode={(n) => {
+          if (n.type === 'file' && missingFiles[n.file]) {
+            showToast('文件不存在，可能已被删除或移动')
+            return
+          }
           if (n.type === 'file' && n.file.toLowerCase().endsWith('.canvas')) {
             void navigateCanvas(n.file)
           } else if (n.type === 'file' && getFileCategory(n.file) === 'image') {
@@ -1607,11 +1807,24 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
           if (textDraft.current?.id === node.id) textDraft.current = null
           setEditingInlineId((id) => id === node.id ? null : id)
         }}
-        onOpenFile={(rel) => void openFile(rel)}
+        onOpenFile={(rel) => {
+          if (missingFiles[rel]) {
+            showToast('文件不存在，可能已被删除或移动')
+            return
+          }
+          void openFile(rel)
+        }}
         onOpenImageLightbox={openImageLightbox}
-        onEnterSubCanvas={(rel) => void navigateCanvas(rel)}
+        onEnterSubCanvas={(rel) => {
+          if (missingFiles[rel]) {
+            showToast('子画布文件不存在，可能已被删除或移动')
+            return
+          }
+          void navigateCanvas(rel)
+        }}
         onOpenExternalUrl={(url) => window.open(url, '_blank')}
         onRequestInlineEdit={(id) => setEditingInlineId(id)}
+        onPickOutputDir={handlePickAiOutputDir}
         onUpdateAiDraft={(nodeId, patch) => {
           applyMutation(
             workspacePath,
@@ -1622,7 +1835,7 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
               const md = target.multideck as CanvasAiNodeMultideck
               if (patch.editing !== undefined) md.editing = patch.editing
               if (patch.tweakOpen !== undefined) md.tweakOpen = patch.tweakOpen
-              if (patch.prompt !== undefined || patch.output !== undefined || patch.target !== undefined) {
+              if (patch.prompt !== undefined || patch.output !== undefined || patch.target !== undefined || patch.outputDir !== undefined) {
                 const baseCfg = md.draft ?? md.current ?? {
                   target: recentTargetRef.current ?? { kind: 'api', providerId: 'openai', modelId: 'gpt-4.1' },
                   prompt: '',
@@ -1630,10 +1843,11 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
                   inputs: []
                 }
                 md.draft = {
-                  ...JSON.parse(JSON.stringify(baseCfg)),
+                  ...(JSON.parse(JSON.stringify(baseCfg)) as CanvasAiConfig),
                   ...(patch.prompt !== undefined ? { prompt: patch.prompt } : {}),
                   ...(patch.output !== undefined ? { output: patch.output } : {}),
-                  ...(patch.target !== undefined ? { target: patch.target } : {})
+                  ...(patch.target !== undefined ? { target: patch.target } : {}),
+                  ...(patch.outputDir !== undefined ? { outputDir: patch.outputDir } : {})
                 }
               }
             },
@@ -1696,11 +1910,11 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
       />
     ))
   }, [
-    workspacePath, docEntry, nodes, selectedIds, wireTargetId, fileCache, subCanvasCache,
+    workspacePath, docEntry, nodes, selectedIds, wireTargetId, fileCache, subCanvasCache, missingFiles,
     resolveNodeContent, availableTargets, editingInlineId, isDark, startNodeInteraction,
     navigateCanvas, openImageLightbox, openFile, fitNodes, docKey, showToast, applyMutation,
     activeCanvasPath, handleRunAiNode, handleCancelRun, createAiTextNode, focusNode,
-    handleConvertTextToDoc, saveReferencedFile, recoverTextDraft
+    handleConvertTextToDoc, handlePickAiOutputDir, saveReferencedFile, recoverTextDraft
   ])
 
   // ---------------- 诊断与空态 ----------------
@@ -2320,6 +2534,40 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
             const e = draft.edges.find((x) => x.id === edgeId)
             if (e) e.label = label || undefined
           })
+        }}
+      />
+
+      <CanvasFolderPickerModal
+        open={folderPicker !== null}
+        title={folderPicker?.kind === 'convert' ? '转为文档' : '选择输出文件夹'}
+        description={
+          folderPicker?.kind === 'convert'
+            ? '将文本卡片转为独立 Markdown 文档并保留节点与连线，请选择保存位置。'
+            : '生成的 Markdown 文档 / 思维导图将保存到所选文件夹。'
+        }
+        fileTree={fileTree}
+        initialDir={folderPicker?.dir ?? ''}
+        fileName={
+          folderPicker?.kind === 'convert'
+            ? {
+                value: folderPicker.fileName,
+                onChange: (value) =>
+                  setFolderPicker((prev) => (prev?.kind === 'convert' ? { ...prev, fileName: value } : prev)),
+                placeholder: '文档名称',
+                suffix: '.md'
+              }
+            : undefined
+        }
+        confirmLabel={folderPicker?.kind === 'convert' ? '转换并保存' : '确定'}
+        onCreateFolder={(parentDir, name) => createFolder(parentDir, name)}
+        onCancel={() => setFolderPicker(null)}
+        onConfirm={(dir) => {
+          if (!folderPicker) return
+          if (folderPicker.kind === 'convert') {
+            void confirmConvertTextToDoc(folderPicker.nodeId, dir, folderPicker.fileName)
+          } else {
+            confirmAiOutputDir(folderPicker.nodeId, dir)
+          }
         }}
       />
     </div>

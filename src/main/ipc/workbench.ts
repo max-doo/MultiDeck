@@ -60,6 +60,7 @@ import {
     clearClipboardFileDropIfMatches as workbenchClearClipboardFileDropIfMatches,
     findUnreferencedImages as workbenchFindUnreferencedImages,
     findWorkspaceUnreferencedImages as workbenchFindWorkspaceUnreferencedImages,
+    findFileReferences as workbenchFindFileReferences,
     deleteNodes as workbenchDeleteNodes,
     readRawFileBytes,
     writeRawFileBytes,
@@ -1483,6 +1484,17 @@ ipcMain.handle('workbench:extract-file-links', async (_event, payload: { workspa
     try {
         assertWorkspaceAccessible(payload.workspaceRoot)
         const data = await workbenchExtractFileLinks(payload.workspaceRoot, payload.relativePath, payload.content)
+        return { success: true, data }
+    } catch (err: unknown) {
+        const error = err instanceof Error ? err.message : String(err)
+        return { success: false, error }
+    }
+})
+
+ipcMain.handle('workbench:find-file-references', async (_event, payload: { workspaceRoot: string; relativePaths: string[] }) => {
+    try {
+        assertWorkspaceAccessible(payload.workspaceRoot)
+        const data = await workbenchFindFileReferences(payload.workspaceRoot, payload.relativePaths)
         return { success: true, data }
     } catch (err: unknown) {
         const error = err instanceof Error ? err.message : String(err)

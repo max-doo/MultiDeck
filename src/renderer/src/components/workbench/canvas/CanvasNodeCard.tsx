@@ -12,6 +12,8 @@ import type {
   CanvasSide,
   CanvasTargetOption
 } from '../../../../../shared/types/canvas'
+import { CANVAS_OUTPUT_DIR } from '../../../../../shared/types/canvas'
+import { MINDMAPS_DIR } from '../../../../../shared/utils/mindmapFile'
 import { getFileCategory } from '../../../../../shared/types/workbench'
 import { computeNodesBounds, groupContainsNode } from '../../../../../shared/utils/canvasFile'
 import { AppIcon } from '../../icons/AppIcon'
@@ -48,6 +50,11 @@ function targetLabelOf(target: CanvasAiTarget): string {
   return target.label || (target.kind === 'web' ? target.platformId : target.modelId)
 }
 
+function formatOutputDir(output: CanvasAiOutputMode, outputDir?: string): string {
+  if (outputDir !== undefined) return outputDir || '工作区根目录'
+  return output === 'map' ? MINDMAPS_DIR : CANVAS_OUTPUT_DIR
+}
+
 interface SubCanvasSummary {
   nodes: Array<{ x: number; y: number; width: number; height: number; type: string }>
   contentCount: number
@@ -63,6 +70,8 @@ interface CanvasNodeCardProps {
   isWireTarget: boolean
   filePreviewText?: string
   fileImageUrl?: string
+  /** 引用的文件在磁盘上已不存在（删除/移动），保留节点与连线并展示缺失态 */
+  fileMissing?: boolean
   subCanvasSummary?: SubCanvasSummary
   activeRun?: CanvasRunSnapshot
   staleState: 'fresh' | 'stale' | 'missing'
@@ -86,6 +95,7 @@ interface CanvasNodeCardProps {
       prompt?: string
       output?: CanvasAiOutputMode
       target?: CanvasAiTarget
+      outputDir?: string
       editing?: boolean
       tweakOpen?: boolean
     }
@@ -100,6 +110,7 @@ interface CanvasNodeCardProps {
   onRemoveNode: (nodeId: string) => void
   onLocateNode: (nodeId: string) => void
   onConvertTextToDoc: (node: CanvasNode) => void
+  onPickOutputDir?: (nodeId: string, currentDir?: string) => void
   onSaveFileInline?: (relativePath: string, nextContent: string, original: string) => Promise<boolean>
 }
 
@@ -206,6 +217,7 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
   isWireTarget,
   filePreviewText,
   fileImageUrl,
+  fileMissing,
   subCanvasSummary,
   activeRun,
   staleState,
@@ -234,6 +246,7 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
   onRemoveNode,
   onLocateNode,
   onConvertTextToDoc,
+  onPickOutputDir,
   onSaveFileInline
 }: CanvasNodeCardProps): JSX.Element {
   const [modelMenuOpen, setModelMenuOpen] = useState(false)
@@ -501,6 +514,28 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
               className="flex-1 min-h-[56px] w-full resize-none px-3 py-2 text-label text-fg-primary bg-transparent outline-none select-text leading-relaxed"
             />
 
+            {(cfg.output === 'file' || cfg.output === 'map') && (
+              <div
+                className="px-2.5 pb-1 flex items-center gap-1 text-tiny text-fg-muted shrink-0"
+                data-canvas-no-zoom
+                data-canvas-no-drag
+              >
+                <AppIcon name="folder" size={12} className="shrink-0 text-accent-amber" />
+                <span className="truncate" title={formatOutputDir(cfg.output, cfg.outputDir)}>
+                  保存到：{formatOutputDir(cfg.output, cfg.outputDir)}
+                </span>
+                <span className="flex-1" />
+                <button
+                  type="button"
+                  onClick={() => onPickOutputDir?.(node.id, cfg.outputDir)}
+                  className="text-primary hover:underline shrink-0"
+                  title="选择输出文件夹"
+                >
+                  更改
+                </button>
+              </div>
+            )}
+
             {aiMd.error && (
               <div className="px-2.5 pb-1 text-tiny text-warning flex items-center gap-1 shrink-0">
                 <AppIcon name="warning" size={12} className="shrink-0" />
@@ -571,8 +606,13 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
                 {staleState === 'missing' ? '引用缺失' : '输入已更新'}
               </span>
             )}
+            {node.type === 'file' && fileMissing && (
+              <span className="text-tiny px-1.5 py-0.5 rounded-full bg-danger/10 text-danger shrink-0">
+                文件已删除
+              </span>
+            )}
             <span className="flex-1" />
-            {node.type === 'file' && (
+            {node.type === 'file' && !fileMissing && (
               <button
                 type="button"
                 className="w-6 h-6 flex items-center justify-center rounded hover:bg-surface-hover text-fg-muted"
@@ -592,7 +632,18 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
             </button>
           </div>
 
-          {isMindmapFile && filePreviewText ? (
+          {node.type === 'file' && fileMissing ? (
+            <div
+              className="flex-1 min-h-0 p-3 flex flex-col items-center justify-center gap-1.5 text-center"
+              data-canvas-no-zoom
+            >
+              <AppIcon name="warning" size={16} className="text-warning" />
+              <div className="text-caption text-fg-muted leading-relaxed">
+                输出文件已删除或移动，版本记录仍保留。
+              </div>
+              <div className="text-tiny text-fg-muted break-all">{node.file}</div>
+            </div>
+          ) : isMindmapFile && filePreviewText ? (
             renderMiniMindmap(filePreviewText)
           ) : (
             renderCardMarkdown(
@@ -679,31 +730,57 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
       return (
         <>
           <div className="h-8 shrink-0 px-2.5 flex items-center gap-1.5 border-b border-border-subtle">
-            <AppIcon name="layers" size={14} className="text-accent-purple" />
+            <AppIcon name="layers" size={14} className={fileMissing ? 'text-fg-muted' : 'text-accent-purple'} />
             <span className="text-caption font-semibold text-fg-primary truncate flex-1">
               {baseName(node.file).replace(/\.canvas$/i, '')}
             </span>
-            <span className="text-tiny px-1.5 py-0.5 rounded-full bg-surface-active text-accent-purple shrink-0">
-              子画布
-            </span>
-          </div>
-          <div className="flex-1 min-h-0 p-2.5 flex flex-col gap-2">
-            {renderSubCanvasMini(subCanvasSummary)}
-            <div className="flex items-center text-tiny text-fg-muted">
-              <span>
-                {subCanvasSummary ? `${subCanvasSummary.contentCount} 节点 · ${subCanvasSummary.groupCount} 分组` : '双击钻入'}
+            {fileMissing ? (
+              <span className="text-tiny px-1.5 py-0.5 rounded-full bg-danger/10 text-danger shrink-0">
+                文件已删除
               </span>
-              <span className="flex-1" />
+            ) : (
+              <span className="text-tiny px-1.5 py-0.5 rounded-full bg-surface-active text-accent-purple shrink-0">
+                子画布
+              </span>
+            )}
+          </div>
+          {fileMissing ? (
+            <div
+              className="flex-1 min-h-0 p-3 flex flex-col items-center justify-center gap-2 text-center"
+              data-canvas-no-zoom
+            >
+              <AppIcon name="warning" size={18} className="text-warning" />
+              <div className="text-caption text-fg-muted leading-relaxed">
+                子画布文件已删除或移动，节点与连线已保留。
+              </div>
+              <div className="text-tiny text-fg-muted break-all">{node.file}</div>
               <button
                 type="button"
-                onClick={() => onEnterSubCanvas(node.file)}
-                className="h-6 px-2 rounded-md border border-border-subtle bg-surface-solid text-fg-primary hover:border-primary hover:text-primary flex items-center gap-1 text-caption"
+                onClick={() => onRemoveNode(node.id)}
+                className="h-6 px-2 rounded-md border border-border-subtle bg-surface-solid text-caption text-danger hover:border-danger"
               >
-                <AppIcon name="arrow_outward" size={12} />
-                <span>进入</span>
+                移除引用
               </button>
             </div>
-          </div>
+          ) : (
+            <div className="flex-1 min-h-0 p-2.5 flex flex-col gap-2">
+              {renderSubCanvasMini(subCanvasSummary)}
+              <div className="flex items-center text-tiny text-fg-muted">
+                <span>
+                  {subCanvasSummary ? `${subCanvasSummary.contentCount} 节点 · ${subCanvasSummary.groupCount} 分组` : '双击钻入'}
+                </span>
+                <span className="flex-1" />
+                <button
+                  type="button"
+                  onClick={() => onEnterSubCanvas(node.file)}
+                  className="h-6 px-2 rounded-md border border-border-subtle bg-surface-solid text-fg-primary hover:border-primary hover:text-primary flex items-center gap-1 text-caption"
+                >
+                  <AppIcon name="arrow_outward" size={12} />
+                  <span>进入</span>
+                </button>
+              </div>
+            </div>
+          )}
         </>
       )
     }
@@ -711,6 +788,49 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
     // 3. 普通文件节点
     if (node.type === 'file') {
       const cat = getFileCategory(node.file)
+      if (fileMissing) {
+        return (
+          <>
+            <div className="h-8 shrink-0 px-2.5 flex items-center gap-1.5 border-b border-border-subtle">
+              <WorkbenchDocumentIcon
+                node={{
+                  id: node.file,
+                  name: baseName(node.file),
+                  path: node.file,
+                  fullPath: node.file,
+                  isDirectory: false,
+                  extension: node.file.slice(node.file.lastIndexOf('.')).toLowerCase(),
+                  category: cat
+                }}
+                size={14}
+              />
+              <span className="text-caption font-medium text-fg-primary truncate flex-1" title={node.file}>
+                {baseName(node.file)}
+              </span>
+              <span className="text-tiny px-1.5 py-0.5 rounded-full bg-danger/10 text-danger shrink-0">
+                文件已删除
+              </span>
+            </div>
+            <div
+              className="flex-1 min-h-0 p-3 flex flex-col items-center justify-center gap-2 text-center"
+              data-canvas-no-zoom
+            >
+              <AppIcon name="warning" size={18} className="text-warning" />
+              <div className="text-caption text-fg-muted leading-relaxed">
+                文件已删除或移动，节点与连线已保留。
+              </div>
+              <div className="text-tiny text-fg-muted break-all">{node.file}</div>
+              <button
+                type="button"
+                onClick={() => onRemoveNode(node.id)}
+                className="h-6 px-2 rounded-md border border-border-subtle bg-surface-solid text-caption text-danger hover:border-danger"
+              >
+                移除引用
+              </button>
+            </div>
+          </>
+        )
+      }
       const isMd = cat === 'markdown'
       const isImage = cat === 'image'
       const isMindmap = cat === 'mindmap'

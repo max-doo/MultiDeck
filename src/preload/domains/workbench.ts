@@ -4,7 +4,7 @@ import type { WorkbenchHtmlContextMenuData } from '../../shared/types/contextMen
 import type { DiffReviewChangedPayload, DiffReviewRecord, DiffReviewRecordSummary } from '../../shared/types/diffReview'
 import type { EpubDraftStageInput, EpubOpenResult, EpubPickImageResult, EpubSavePatch, EpubSaveResult, EpubSearchMatch } from '../../shared/types/epub'
 import type { MindmapFileReason, MindmapFileState, NoteConversation } from '../../shared/types/notes'
-import type { GitActionResult, GitBaselineResult, GitCommitDetail, GitHistoryItem, GitRemoteInfo, GitStatus, GitignoreCategory, GitignoreSnapshot, WorkbenchArchiveExtractMode, WorkbenchArchiveExtractResult, WorkbenchArchiveListResult, WorkbenchArchiveReadEntryResult, WorkbenchFileInfo, WorkbenchFileNode, WorkbenchNodeType, WorkbenchReadDirectoryResult, WorkbenchReadTreeOptions, WorkbenchSearchResult, WorkbenchSelectFolderResult, WorkbenchWriteResult, WorkspaceLinkEntry, WorkspaceTagInfo, WorkspaceUnreferencedImagesSummary } from '../../shared/types/workbench'
+import type { GitActionResult, GitBaselineResult, GitCommitDetail, GitHistoryItem, GitRemoteInfo, GitStatus, GitignoreCategory, GitignoreSnapshot, WorkbenchArchiveExtractMode, WorkbenchArchiveExtractResult, WorkbenchArchiveListResult, WorkbenchArchiveReadEntryResult, WorkbenchFileInfo, WorkbenchFileNode, WorkbenchNodeType, WorkbenchReadDirectoryResult, WorkbenchReadTreeOptions, WorkbenchSearchResult, WorkbenchSelectFolderResult, WorkbenchWriteResult, WorkspaceLinkEntry, WorkspaceTagInfo, WorkspaceUnreferencedImagesSummary, FileReferenceEntry } from '../../shared/types/workbench'
 import type { CanvasAiModality, CanvasReadResult, CanvasRunProgressEvent, CanvasRunRequest, CanvasRunSnapshot, CanvasSaveAssetPayload, CanvasSaveAssetResult, CanvasSaveResult, CanvasTargetOption } from '../../shared/types/canvas'
 import type { WorkbenchWorkspaceRegistrationInfo, WorkspaceActivateResult, WorkspaceReleaseResult } from '../../shared/types/workspaceScope'
 
@@ -178,6 +178,8 @@ export const workbenchApi = {
       ipcRenderer.invoke('workbench:get-workspace-links', { workspaceRoot }),
     extractFileLinks: (workspaceRoot: string, relativePath: string, content?: string): Promise<{ success: boolean; data?: WorkspaceLinkEntry[]; error?: string }> =>
       ipcRenderer.invoke('workbench:extract-file-links', { workspaceRoot, relativePath, content }),
+    findFileReferences: (workspaceRoot: string, relativePaths: string[]): Promise<{ success: boolean; data?: FileReferenceEntry[]; error?: string }> =>
+      ipcRenderer.invoke('workbench:find-file-references', { workspaceRoot, relativePaths }),
     revealFile: (workspaceRoot: string, relativePath: string): Promise<{ success: boolean; error?: string }> =>
       ipcRenderer.invoke('workbench:reveal-file', { workspaceRoot, relativePath }),
     openInSystem: (workspaceRoot: string, relativePath: string): Promise<{ success: boolean; error?: string }> =>

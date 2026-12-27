@@ -22,7 +22,7 @@ import {
 import { AGENT_TASK_QUERY_MAX, isAgentTaskTerminal } from '../../shared/types/agentTask'
 import { MINDMAP_INPUT_LIMIT, MINDMAP_TAGS, inspectMindmapOutline } from '../../shared/utils/mindmap'
 import { canvasPathKey } from '../../shared/utils/canvasFile'
-import { parseMindmapFile } from '../../shared/utils/mindmapFile'
+import { MINDMAPS_DIR, parseMindmapFile } from '../../shared/utils/mindmapFile'
 import { allocateMindmapFileName, writeMindmapFile } from './mindmapFileService'
 import { assertSafePath, toPosixRelativePath } from './workbench/workspacePaths'
 import { markWorkspaceSelfWrite } from './workbench/workspaceWatcher'
@@ -35,6 +35,22 @@ const IMAGE_MATERIAL_MAX_BYTES = 10 * 1024 * 1024
 const API_RUN_TIMEOUT_MS = 180_000
 const WEB_POLL_INTERVAL_MS = 1200
 const MAX_TERMINAL_RUNS = 80
+
+/**
+ * 规范化 AI 输出目录（工作区相对路径）。
+ * - 未设置（undefined）→ 使用该输出类型的默认目录；
+ * - 空串 → 工作区根目录；
+ * - 绝对路径 / 含 `..` 等非法片段 → 回退默认目录，避免越出工作区。
+ */
+function resolveOutputDir(raw: string | undefined, fallback: string): string {
+  if (raw === undefined) return fallback
+  const cleaned = raw.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+  if (!cleaned) return ''
+  if (/^[a-zA-Z]:/.test(cleaned) || cleaned.startsWith('//')) return fallback
+  const parts = cleaned.split('/')
+  if (parts.some((part) => !part || part === '.' || part === '..')) return fallback
+  return parts.join('/')
+}
 
 const IMAGE_EXT_MIME: Record<string, string> = {
   '.png': 'image/png',
@@ -694,7 +710,8 @@ export class CanvasGenerationService {
         return
       }
       const newId = randomUUID()
-      const fileName = await allocateMindmapFileName(request.workspaceRoot, stem, newId)
+      const mapDir = resolveOutputDir(request.outputDir, MINDMAPS_DIR)
+      const fileName = await allocateMindmapFileName(request.workspaceRoot, stem, newId, mapDir)
       await writeMindmapFile(
         request.workspaceRoot,
         fileName,
@@ -711,9 +728,11 @@ export class CanvasGenerationService {
       return
     }
 
-    // output === 'file' -> Markdown 文档落盘 画布输出/
+    // output === 'file' -> Markdown 文档落盘（默认 画布输出/，可配置目标目录）
     const shortId = randomUUID().replace(/-/g, '').slice(0, 5)
-    const relPath = `${CANVAS_OUTPUT_DIR}/${stem}-${shortId}.md`
+    const outputDir = resolveOutputDir(request.outputDir, CANVAS_OUTPUT_DIR)
+    const fileName = `${stem}-${shortId}.md`
+    const relPath = outputDir ? `${outputDir}/${fileName}` : fileName
     const abs = await assertSafePath(request.workspaceRoot, relPath)
     markWorkspaceSelfWrite(request.workspaceRoot)
     await mkdir(path.dirname(abs), { recursive: true })

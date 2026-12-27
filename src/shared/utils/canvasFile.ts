@@ -190,6 +190,7 @@ function normalizeConfig(raw: Record<string, unknown>, warnings: string[], nodeI
     prompt: typeof raw.prompt === 'string' ? raw.prompt : '',
     output,
     inputs: normalizeInputs(raw.inputs, warnings, nodeId),
+    ...(typeof raw.outputDir === 'string' ? { outputDir: raw.outputDir } : {}),
     ...(isRecord(raw.options) ? { options: raw.options } : {})
   }
 }

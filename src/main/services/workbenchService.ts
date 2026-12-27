@@ -82,4 +82,5 @@ export {
   moveExternalPaths
 } from './workbench/fileMutations'
 export { findUnreferencedImages, findWorkspaceUnreferencedImages } from './workbench/orphanImages'
+export { findFileReferences } from './workbench/fileReferences'
 export { copyNodesToClipboard, readClipboardFileDrop, clearClipboardFileDropIfMatches } from './workbench/clipboard'
