@@ -215,7 +215,7 @@ export const AgentHistoryMenu = forwardRef<AgentHistoryMenuHandle, AgentHistoryM
                 )}
                 <AppIcon name="history" size={20} />
                 {backgroundApprovalSessionCount > 0 ? (
-                  <span className="pointer-events-none absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-warning-fill text-on-fill text-tiny font-semibold flex items-center justify-center shadow-sm ring-1 ring-border-subtle">
+                  <span className="pointer-events-none absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-warning-fill text-on-warning-fill text-tiny font-semibold flex items-center justify-center shadow-sm ring-1 ring-border-subtle">
                     {backgroundApprovalSessionCount > 9 ? '9+' : backgroundApprovalSessionCount}
                   </span>
                 ) : hasUnreadSessions ? (

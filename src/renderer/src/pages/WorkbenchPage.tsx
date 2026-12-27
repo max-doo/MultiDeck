@@ -397,14 +397,14 @@ export default function WorkbenchPage({ isActive = true }: WorkbenchPageProps): 
               <button
                 type="button"
                 onClick={() => void confirmMindmapDeletions(pendingMindmapDeletions)}
-                className="px-2 py-1 bg-on-fill/20 hover:bg-on-fill/30 rounded"
+                className="px-2 py-1 bg-on-warning-fill/15 hover:bg-on-warning-fill/25 rounded"
               >
                 全部确认
               </button>
               <button
                 type="button"
                 onClick={() => useWorkbenchStore.setState({ pendingMindmapDeletions: null })}
-                className="px-2 py-1 hover:bg-on-fill/20 rounded"
+                className="px-2 py-1 hover:bg-on-warning-fill/15 rounded"
               >
                 忽略
               </button>

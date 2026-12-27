@@ -575,7 +575,7 @@ const WorkbenchHtmlVisualEditor = forwardRef<
         {isDragging && <div className="absolute inset-0 z-dropdown cursor-grabbing" />}
 
         {failed && (
-          <div className="absolute inset-x-0 top-0 z-20 flex items-center justify-center gap-2 bg-warning-fill/95 px-3 py-2 text-label text-on-fill">
+          <div className="absolute inset-x-0 top-0 z-20 flex items-center justify-center gap-2 bg-warning-fill/95 px-3 py-2 text-label text-on-warning-fill">
             <AppIcon name="warning" size={15} />
             <span>编辑脚本未启动，请使用源码模式</span>
           </div>

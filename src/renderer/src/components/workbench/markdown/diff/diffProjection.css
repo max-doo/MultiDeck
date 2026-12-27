@@ -89,6 +89,7 @@
 .mc-diff-block-format.mc-diff-block-tag-anchor:not(.node-codeBlock)::after,
 .mc-codeblock:has(.mc-diff-block-format.mc-diff-block-tag-anchor)::after {
   content: "格式修改";
+  color: rgb(var(--color-on-warning-fill-rgb));
   background: rgb(var(--color-warning-fill-rgb));
 }
 

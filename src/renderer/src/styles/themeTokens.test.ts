@@ -70,7 +70,10 @@ describe('theme color contract', () => {
       }
       const fill = rgb(roles, 'primary-fill')
       expect(contrast(textOnFill, mix(fill, base, .9)), `hover primary / ${floor}`).toBeGreaterThanOrEqual(3)
+      const warningFill = rgb(roles, 'warning-fill')
+      expect(contrast(rgb(roles, 'on-warning-fill'), mix(warningFill, base, .9)), `warning-fill/90 / ${floor}`).toBeGreaterThanOrEqual(4.5)
     }
+    expect(contrast(rgb(roles, 'on-warning-fill'), rgb(roles, 'warning-fill'))).toBeGreaterThanOrEqual(4.5)
     expect(contrast(textOnFill, rgb(roles, 'primary-fill'))).toBeGreaterThanOrEqual(3)
     expect(contrast(textOnFill, rgb(roles, 'accent-indigo-fill'))).toBeGreaterThanOrEqual(4.5)
     expect(contrast(rgb(roles, 'fg-muted'), rgb(roles, 'surface-elevated'))).toBeGreaterThanOrEqual(4.5)
@@ -152,6 +155,12 @@ describe('theme color contract', () => {
     expect(rgb(light, 'warning-tint')).toEqual([245, 158, 11])
     expect(rgb(dark, 'warning')).toEqual([252, 211, 77])
     expect(rgb(dark, 'warning-tint')).toEqual([252, 211, 77])
+    expect(rules['.text-on-warning-fill']).toContain('--color-on-warning-fill-rgb')
+    expect(rules['.bg-on-warning-fill']).toContain('--color-on-warning-fill-rgb')
+    expect(rgb(light, 'warning-fill')).toEqual([245, 158, 11])
+    expect(rgb(dark, 'warning-fill')).toEqual([245, 158, 11])
+    expect(rgb(light, 'on-warning-fill')).toEqual([38, 38, 38])
+    expect(rgb(dark, 'on-warning-fill')).toEqual([38, 38, 38])
     expect(rgb(light, 'info-action')).toEqual([29, 78, 216])
     expect(rgb(dark, 'info-action')).toEqual([147, 197, 253])
     expect(light['--color-info-action-surface-rgb']).toBe('239 246 255')

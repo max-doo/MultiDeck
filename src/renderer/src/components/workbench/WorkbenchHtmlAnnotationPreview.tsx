@@ -766,7 +766,7 @@ export default function WorkbenchHtmlAnnotationPreview({
       />
 
       {frameFailed && (
-        <div className="absolute inset-x-0 top-0 z-20 flex items-center justify-center gap-2 bg-warning-fill px-3 py-2 text-label text-on-fill">
+        <div className="absolute inset-x-0 top-0 z-20 flex items-center justify-center gap-2 bg-warning-fill px-3 py-2 text-label text-on-warning-fill">
           <AppIcon name="warning" size={15} />
           <span>标注脚本未启动，暂时无法添加标注</span>
         </div>

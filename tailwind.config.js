@@ -13,6 +13,7 @@ module.exports = {
         primary: 'rgb(var(--color-primary-rgb) / <alpha-value>)',
         'primary-fill': 'rgb(var(--color-primary-fill-rgb) / <alpha-value>)',
         'on-fill': 'rgb(var(--color-on-fill-rgb) / <alpha-value>)',
+        'on-warning-fill': 'rgb(var(--color-on-warning-fill-rgb) / <alpha-value>)',
         app: 'rgb(var(--color-app-rgb) / <alpha-value>)',
         sidebar: 'rgb(var(--color-sidebar-rgb) / <alpha-value>)',
         surface: {

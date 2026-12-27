@@ -867,7 +867,7 @@ export default function WorkbenchGitPanel({
                           type="button"
                           onClick={() => void gitAbortMerge()}
                           disabled={isGitBusy}
-                          className="mt-2 h-7 w-full rounded-md bg-warning-fill/90 text-label font-medium text-on-fill hover:bg-warning-fill disabled:opacity-50"
+                          className="mt-2 h-7 w-full rounded-md bg-warning-fill/90 text-label font-medium text-on-warning-fill hover:bg-warning-fill disabled:opacity-50"
                         >
                           撤销本次拉取
                         </button>
@@ -889,7 +889,7 @@ export default function WorkbenchGitPanel({
                             closePopover()
                             onOpenWorkspaceSettings()
                           }}
-                          className="mt-1.5 h-7 rounded-md bg-warning-fill/90 px-2.5 text-label font-medium text-on-fill hover:bg-warning-fill"
+                          className="mt-1.5 h-7 rounded-md bg-warning-fill/90 px-2.5 text-label font-medium text-on-warning-fill hover:bg-warning-fill"
                         >
                           去忽略
                         </button>

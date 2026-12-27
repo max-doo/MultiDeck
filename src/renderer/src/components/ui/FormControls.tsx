@@ -117,7 +117,7 @@ export type StatusBannerTone = 'error' | 'success' | 'warning' | 'info'
 const BANNER_TONE_CLASS: Record<StatusBannerTone, string> = {
   error: 'bg-danger-fill text-on-fill',
   success: 'bg-success-fill text-on-fill',
-  warning: 'bg-warning-fill text-on-fill',
+  warning: 'bg-warning-fill text-on-warning-fill',
   info: 'bg-primary-fill text-on-fill'
 }
 
@@ -131,7 +131,7 @@ const BANNER_TONE_ICON: Record<StatusBannerTone, string> = {
 const BANNER_TONE_ICON_SOFT_CLASS: Record<StatusBannerTone, string> = {
   error: 'text-danger',
   success: 'text-success',
-  warning: 'text-warning',
+  warning: 'text-accent-amber',
   info: 'text-primary'
 }
 
@@ -164,7 +164,9 @@ export function StatusBanner({
   const closeClass =
     variant === 'soft'
       ? 'hover:bg-surface-hover text-fg-muted'
-      : 'hover:bg-on-fill/20'
+      : tone === 'warning'
+        ? 'hover:bg-on-warning-fill/15'
+        : 'hover:bg-on-fill/20'
   return (
     <div
       className={`absolute top-3 left-1/2 -translate-x-1/2 z-popover px-4 py-2 rounded-xl shadow-xl flex items-center gap-2 text-label font-medium ${surfaceClass} ${className}`}

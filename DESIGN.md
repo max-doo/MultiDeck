@@ -114,7 +114,7 @@ MultiChat Desk 是一个 Electron 多模型聊天工作台，UI 属于 **Operate
 | Git 行内标记 | 工作台行号、源码编辑器与预览块级的增/改/删色条及竖排标签 | `--color-git-gutter-*-rgb`（`text-git-gutter-*` 工具类同源） |
 | 分类 | 文件类型、面板类别等稳定色相 | `text-accent-amber`、`text-accent-blue`、`text-accent-orange`、`text-accent-indigo`、`text-accent-pink` 等 |
 | 品牌动作 | 主按钮、选中态和链接强调 | `text-primary`、`bg-primary-fill` |
-| 实色填充前景 | 与主色、状态色填充绑定的文字、图标和开关滑块 | `text-on-fill`、`bg-on-fill` |
+| 实色填充前景 | 与主色、状态色填充绑定的文字、图标和开关滑块（亮琥珀 `bg-warning-fill` 配深色前景） | `text-on-fill`、`bg-on-fill`、`text-on-warning-fill`、`bg-on-warning-fill` |
 | 固定媒体叠层 | 叠加在图片、视频、幻灯片上的遮罩与控件；极性不随应用主题翻转 | `bg-overlay-scrim`、`bg-overlay-control`、`bg-overlay-control-strong`、`text-overlay-fg`、`border-overlay-border` |
 | 浮层与氛围 | 玻璃面板、菜单、弹窗、阴影、滚动条和棋盘格 | `glass-panel`、`liquid-glass-menu`、`liquid-glass-modal`、`shadow-soft`、`shadow-float`、`shadow-toc`、`shadow-control`、`shadow-page` |
 

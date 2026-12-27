@@ -488,7 +488,7 @@ export default function WorkbenchDocxDocument(props: WorkbenchDocxDocumentProps)
           <div>
             <div className="flex items-center justify-between font-semibold text-fg-primary">
               <h3 className="text-title flex items-center gap-2">
-                <AppIcon name="warning" size={19} className="text-warning" />
+                <AppIcon name="warning" size={19} className="text-accent-amber" />
                 文件在磁盘上被修改
               </h3>
               <button
@@ -537,7 +537,7 @@ export default function WorkbenchDocxDocument(props: WorkbenchDocxDocumentProps)
               <button
                 type="button"
                 onClick={() => void handleConflictKeepMine()}
-                className="rounded-lg bg-warning-fill/90 px-3 py-1.5 text-body font-medium text-on-fill shadow-sm transition-colors hover:bg-warning-fill"
+                className="rounded-lg bg-warning-fill/90 px-3 py-1.5 text-body font-medium text-on-warning-fill shadow-sm transition-colors hover:bg-warning-fill"
                 title="用当前编辑内容覆盖磁盘版本"
               >
                 保留我的修改

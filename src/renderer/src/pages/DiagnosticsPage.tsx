@@ -459,7 +459,7 @@ function DomTab({ modelId }: { modelId: string }): JSX.Element {
         <button type="button" onClick={pick} disabled={running || !modelId}
           className={`px-4 py-2 text-xs font-medium rounded-lg shadow-xs flex items-center gap-1.5 transition-all duration-200 no-drag ${
             running 
-              ? 'bg-warning-fill hover:bg-warning-fill text-on-fill animate-pulse'
+              ? 'bg-warning-fill hover:bg-warning-fill/90 text-on-warning-fill animate-pulse'
               : 'bg-primary-fill hover:bg-primary-fill text-on-fill disabled:opacity-40'
           }`}>
           <AppIcon name={running ? 'track_changes' : 'ads_click'} size={16} />

@@ -217,7 +217,7 @@ export default function AnnotationUiHost({ getBridge, anchorRef }: Props): JSX.E
   return (
     <>
       {hint && (
-        <div className="absolute top-3 left-1/2 -translate-x-1/2 z-popover px-3 py-1.5 rounded-lg bg-warning-fill text-on-fill text-label shadow-lg">
+        <div className="absolute top-3 left-1/2 -translate-x-1/2 z-popover px-3 py-1.5 rounded-lg bg-warning-fill text-on-warning-fill text-label shadow-lg">
           {hint}
         </div>
       )}

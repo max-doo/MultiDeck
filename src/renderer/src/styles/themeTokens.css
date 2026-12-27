@@ -93,10 +93,12 @@
   --color-info-action-border-alpha: 0.7;
   --color-info-action-border-hover-rgb: 147 197 253;
   --color-info-action-border-hover-alpha: 1;
-  /* 实色填充与白字绑定，不随暗色文字角色变成浅色前景。 */
+  /* 实色填充与白字绑定，不随暗色文字角色变成浅色前景；
+     亮琥珀 warning-fill 例外，配深色前景 on-warning-fill 避免被压暗成棕色。 */
   --color-on-fill-rgb: 255 255 255;
+  --color-on-warning-fill-rgb: 38 38 38;
   --color-danger-fill-rgb: 220 38 38;
-  --color-warning-fill-rgb: 180 83 9;
+  --color-warning-fill-rgb: 245 158 11;
   --color-success-fill-rgb: 21 128 61;
   --color-info-fill-rgb: 37 99 235;
   /* Git 活动色表达未提交与未推送，不复用承担告警语义的 warning。 */

@@ -123,7 +123,7 @@ export default function WorkbenchStatusPill(): JSX.Element {
           <button
             type="button"
             onClick={() => void resolveExternalConflict('keep-mine')}
-            className="rounded-md bg-warning-fill/90 px-2.5 py-1 font-medium text-on-fill hover:bg-warning-fill"
+            className="rounded-md bg-warning-fill/90 px-2.5 py-1 font-medium text-on-warning-fill hover:bg-warning-fill"
             title="用当前编辑内容覆盖磁盘版本"
           >
             保留我的修改

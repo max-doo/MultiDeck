@@ -43,19 +43,19 @@ function ConfirmModal({
     switch (type) {
       case 'danger':
         return {
-          button: 'bg-danger-fill hover:bg-danger-fill',
+          button: 'bg-danger-fill hover:bg-danger-fill text-on-fill',
           icon: 'text-danger',
           iconName: 'error'
         }
       case 'warning':
         return {
-          button: 'bg-warning-fill hover:bg-warning-fill',
-          icon: 'text-warning',
+          button: 'bg-warning-fill hover:bg-warning-fill/90 text-on-warning-fill',
+          icon: 'text-accent-amber',
           iconName: 'warning'
         }
       default:
         return {
-          button: 'bg-primary-fill hover:bg-primary-fill/80',
+          button: 'bg-primary-fill hover:bg-primary-fill/80 text-on-fill',
           icon: 'text-primary',
           iconName: 'info'
         }
@@ -85,7 +85,7 @@ function ConfirmModal({
           <button
             onClick={handleConfirm}
             disabled={isConfirming}
-            className={`h-9 flex-1 rounded-lg px-4 text-body font-medium text-on-fill transition-colors disabled:opacity-50 ${theme.button}`}
+            className={`h-9 flex-1 rounded-lg px-4 text-body font-medium transition-colors disabled:opacity-50 ${theme.button}`}
           >
             {confirmText}
           </button>
