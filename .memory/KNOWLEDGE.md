@@ -356,6 +356,8 @@ eplace 内手动 `append((match[0]))` 可阻断行内格式二次转换。TextMa
 
 ### 工作台文件与上传
 
+- **画布 `multideck` 新增配置字段必须同步 `src/shared/utils/canvasFile.ts` 的 `normalizeConfig`**：`parseCanvasDocument` 按白名单重建 AI 节点 `draft`/`current`/`history` 配置，只加 `CanvasAiConfig` 类型而不改 `normalizeConfig` 时，字段会在画布加载/序列化往返后静默丢失（例如 `outputDir`）。同理，画布内文件节点引用的文件被删除时不要自动删节点或连线：清空预览缓存并维护缺失标记，卡片展示缺失占位与手动「移除引用」即可，文件恢复后清掉 `attemptedFilesRef` 自动重载。
+
 - 预览扩展的模拟路由先匹配 `preview-ext-index.json.sig`，再匹配同名前缀的索引。多页 TIFF 解码前按原始 t256/t257 检查像素预算，转换 RGBA 后释放 `ifd.data`，防止翻页累积解码缓存。
 
 - **预览扩展 3D 导航与 .blend 可行性调研**：业界 3D 查看器（Autodesk Viewer、Sketchfab、Blender、Rhino）惯例为“单击选中不跳画面、拖拽/滚轮围绕兴趣点旋转缩放、双击或 Frame Selected（`F`）平滑聚焦”。MultiDeck 3D 预览（1.0.0）按此实现：单击只高亮蓝色包围盒而不改 `camera.position`/`controls.target`（零跳动，避免直接改 `controls.target` 触发 `lookAt` 甩镜头）；选中后左键拖拽/滚轮通过 `src/shared/utils/previewExtCamera.ts` 的 Z-up 刚体转盘公式同时旋转/等比缩放 `position` 与 `target` 围绕选中对象中心（pivot 屏幕投影不变，无跳动；若 pivot 在相机后方则回退光标缩放）；未选中时启用阻尼 `OrbitControls`（`enableDamping=true`、`dampingFactor=0.08`、`zoomToCursor=true`），选中后的刚体转盘拖拽同样保留 `DAMPING_FACTOR=0.08` 平滑衰减（实测完全关闭阻尼在数百万面大模型上拖拽会产生明显卡顿感）；双击或 `F` 平滑聚焦（`easeOutCubic`），`preset-top` 始终保持 `camera.up=(0,0,1)` 并偏移极小 `-Y` 防破坏 `OrbitControls._quat`；`pickAtPointer` 使用 `pickLayers` 过滤隐藏图层 + 可见 AABB 初筛 + 400k 三角面预算表面射线求交（按包围盒命中与面数升序纳入）+ 最小包围体积消歧（实测 `场地.skp` 424 万面点击延迟从 409ms 降至 20–45ms）。`.blend` 不宜自写浏览器解析器（二进制 file-block + DNA 结构，且几何节点/修改器/材质节点需 Blender depsgraph 求值，无成熟 JS 库）；可靠路线是检测本机 Blender 并 `blender -b file.blend --python export_gltf.py` 导出 GLB 再复用 Three.js GLTFLoader（缓存类似 DWG），或先支持 .glb/.gltf 导出文件；本机当前未安装 Blender。

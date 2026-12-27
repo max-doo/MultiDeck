@@ -1,0 +1,94 @@
+name: Update Download Badge
+
+on:
+  schedule:
+    # 每 6 小时刷新一次安装包下载量统计
+    - cron: '0 */6 * * *'
+  release:
+    types: [published, edited, deleted]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-download-badge
+  cancel-in-progress: false
+
+jobs:
+  update:
+    name: Compute installer-only downloads
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fetch releases and build downloads.json
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/badge-out
+
+          gh api "repos/${REPO}/releases" --paginate --slurp > /tmp/releases-pages.json
+
+          node -e '
+            const fs = require("node:fs");
+            const pages = JSON.parse(fs.readFileSync("/tmp/releases-pages.json", "utf8"));
+            const releases = pages.flat();
+            const INSTALLER_SUFFIXES = [".exe", ".dmg"];
+            const isInstaller = (name) => {
+              const lower = String(name || "").toLowerCase();
+              return INSTALLER_SUFFIXES.some((s) => lower.endsWith(s));
+            };
+            const formatCount = (n) => {
+              if (n >= 1000000) return `${(n / 1000000).toFixed(1).replace(/\.0$/, "")}M`;
+              if (n >= 1000) return `${(n / 1000).toFixed(1).replace(/\.0$/, "")}k`;
+              return String(n);
+            };
+
+            let total = 0;
+            for (const release of releases) {
+              if (release.draft) continue;
+              for (const asset of release.assets || []) {
+                if (isInstaller(asset.name)) {
+                  total += Number(asset.download_count || 0);
+                }
+              }
+            }
+
+            const badge = {
+              schemaVersion: 1,
+              label: "downloads",
+              message: formatCount(total),
+              color: "22c55e",
+            };
+
+            fs.writeFileSync("/tmp/badge-out/downloads.json", JSON.stringify(badge, null, 2) + "\n");
+            console.log(`Installer-only total downloads: ${total} (${badge.message})`);
+          '
+
+      - name: Publish downloads.json to badges branch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          REMOTE="https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git"
+
+          # 若 badges 分支已存在且内容一致则跳过推送
+          if git ls-remote --exit-code --heads "$REMOTE" badges >/dev/null 2>&1; then
+            EXISTING="$(curl -fsSL "https://raw.githubusercontent.com/${REPO}/badges/downloads.json" || true)"
+            NEXT="$(cat /tmp/badge-out/downloads.json)"
+            if [ "${EXISTING}" = "${NEXT%$'\n'}" ] || [ "${EXISTING}" = "${NEXT}" ]; then
+              echo "downloads.json unchanged, skipping push."
+              exit 0
+            fi
+          fi
+
+          cd /tmp/badge-out
+          git init -b badges
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add downloads.json
+          git commit -m "chore: update installer downloads badge"
+          git push --force "$REMOTE" HEAD:badges

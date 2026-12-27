@@ -5,7 +5,7 @@
 
 <p align="center">
   <a href="https://github.com/max-doo/MultiDeck/releases"><img src="https://img.shields.io/github/v/release/max-doo/MultiDeck?style=flat-square&color=3b82f6" alt="Latest release" /></a>
-  <a href="https://github.com/max-doo/MultiDeck/releases"><img src="https://img.shields.io/github/downloads/max-doo/MultiDeck/total?style=flat-square&color=22c55e&amp;v=2" alt="Downloads" /></a>
+  <a href="https://github.com/max-doo/MultiDeck/releases"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fmax-doo%2FMultiDeck%2Fbadges%2Fdownloads.json&amp;style=flat-square&amp;color=22c55e" alt="Downloads" /></a>
   <a href="https://github.com/max-doo/MultiDeck/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-64748b?style=flat-square" alt="Apache 2.0 license" /></a>
   <a href="https://www.electronjs.org/"><img src="https://img.shields.io/badge/Electron-42-47848F?style=flat-square&logo=electron" alt="Electron 42" /></a>
 </p>

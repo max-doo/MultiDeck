@@ -2,6 +2,113 @@
 
 ## 2026-12-27
 
+### 21:43 | agent
+
+- done: Fix packaged Windows Agent shell node/multideck wrapper dropping output for long scripts and child processes: switch to synchronous ProcessStartInfo execution and restore ELECTRON_RUN_AS_NODE in finally
+- modified:
+  - `src/main/services/shell.ts`
+  - `src/main/services/shell.test.ts`
+  - `src/main/services/AgentSessionService.ts`
+- lesson: MultiDeck.exe/electron.exe is a GUI-subsystem binary on Windows; invoking it with & in Win PS runs it asynchronously without waiting or setting LASTEXITCODE. Use ProcessStartInfo(UseShellExecute=false)+WaitForExit and restore ELECTRON_RUN_AS_NODE in try/finally.
+
+### 21:04 | agent
+
+- done: shell 工具新增默认 180s 超时兜底：模型未传 timeout 时按 180s 执行，显式传 timeout 优先；工具描述、参数描述与 environment 提示同步告知默认超时与长任务覆盖方式
+- context: FableCut 会话中模型自写探针正则缺 /g 死循环，三次漏传 timeout 卡死 1~1.8 小时（pi shell 默认无超时）
+- decision: 采用方案 A（硬默认超时 180s）而非软超时转后台；用 ?? 保留显式 timeout（含非法 0 交给 pi 校验）；包装 ToolDefinition 时浅拷贝 parameters 避免污染 pi 共享 bashSchema；未改动 operations 层默认超时
+- added:
+  - `src/main/services/ShellTool.test.ts`
+- modified:
+  - `src/main/services/shell.ts`
+  - `src/main/services/shell.test.ts`
+  - `src/main/services/ShellTool.ts`
+  - `src/main/services/AgentSessionService.ts`
+- lesson: pi 的 ToolDefinition 泛型默认参数下 renderCall 为逆变导致不能直接传裸 ToolDefinition，需保留 TP/TD/TS 泛型；裸调用 pi shell definition.execute 需传含 sessionManager.getSessionId 的 ctx；正则 while(re.exec) 必须确认 /g 标志
+- unresolved: 桌面端手动验证未做：重启 dev 后在侧边 Agent 触发一条不带 timeout 的死循环命令，确认 180s 后返回超时错误
+
+### 20:21 | Daisy
+
+- done: 删除确认默认展示五个不同引用文件，按来源合并多种引用，超过五个可展开完整滚动列表并收起。隔离 Electron 71 份引用文档、72 种来源记录实测默认 5 行、展开 71 行、高度 190px、收起与重开恢复、取消不删除；定向 lint、web tsc、UI 检测通过。
+- decision: 保留当前引用检测和删除确认语义，仅修改列表渐进展示；未发布或提交。
+- modified:
+  - `src/renderer/src/components/workbench/files/WorkbenchFileTree.tsx`
+
+### 20:09 | Antigravity
+
+- done: 修复 Agent 对话历史弹层中行内更多按钮与右键菜单无法显示的问题
+- modified:
+  - `src/renderer/src/components/workbench/agent/AgentHistoryMenu.tsx`
+- lesson: Agent 顶栏容器 .agent-header-container 使用 container-type: inline-size 会创建层叠上下文和包含块；挂在其内部的 fixed 子菜单会被锁死并被 Portal 到 document.body 的 AgentPopover 遮挡，子菜单同样需要 createPortal 到 document.body。
+
+### 19:28 | Daisy
+
+- done: 收尾 WorkBuddy 未完成的 Markdown 正文图片/附件引用提醒；复用删除 IPC 与确认弹窗；Flow 更换官网 192x192 品牌图标。主/渲染 tsc、定向 lint、121 个测试文件 1803 项用例通过，隔离 Electron 开发现有删除入口实测两条引用与 Flow 品牌图片加载，取消删除原文件保留。
+- decision: 不改变原删除/回收站及权限策略，按文档相对路径解析编码/原始空格、HTML 与 Markdown 引用；文档连带附件删除也检查引用。使用官方 Flow favicon，不改变第三方 CLI 标识。未打包、发版、提交或推送。
+- added:
+  - `src/renderer/src/assets/plugins/flow.png`
+- modified:
+  - `src/main/services/workbench/fileReferences.ts`
+  - `src/main/services/workbench/fileReferences.test.ts`
+  - `src/shared/types/workbench.ts`
+  - `src/renderer/src/components/workbench/files/WorkbenchFileTree.tsx`
+  - `src/renderer/src/assets/plugins/index.ts`
+  - `CHANGELOG.md`
+
+### 19:20 | Daisy
+
+- done: 将 MultiDeck 应用版本提升至 1.4.0，按 v1.3.10..HEAD 归纳用户可见变更并保留 Unreleased 状态。
+- decision: 仅本地版本与日志，不创建正式 tag、不打包、不提交、不推送；保留其他会话的工作树变更。
+- modified:
+  - `package.json`
+  - `CHANGELOG.md`
+- unresolved: 正式发布前复核新增修复和 Flow 远端资产、双平台安装包及 OTA 验收。
+
+### 19:15 | Antigravity
+
+- done: 新增仅统计安装包的下载量徽章 workflow 并同步 README 与 Landing Page 过滤逻辑
+- decision: 使用独立 orphan 分支 badges 存放 downloads.json，复用内置 GITHUB_TOKEN 免手动创建 Gist/PAT
+- added:
+  - `.github/workflows/update-download-badge.yml`
+- modified:
+  - `README.md`
+  - `../MultiChat-LP/src/components/DownloadCTA.tsx`
+
+### 19:09 | workbuddy
+
+- done: 画布生成文档支持选择保存目录（文本转文档弹窗 + AI 文件/导图 outputDir）；画布引用文件被删除后标记缺失态并保留节点与连线、支持手动移除引用与恢复自动重载；删除确认弹窗新增双向链接/画布/导图引用提醒
+- context: 用户反馈画布创建文档默认落 画布输出/、删除文件后画布仍显示旧卡片、删除被引用/双向链接文件时无提醒
+- decision: 画布引用文件缺失时不自动移除节点与连线（保留布局与拓扑，避免数据丢失），提供卡片内「移除引用」按钮；双向链接复用渲染层 workspaceLinks 解析，.canvas/.mindmap 引用由主进程 findFileReferences 扫描
+- added:
+  - `src/main/services/workbench/fileReferences.ts`
+  - `src/main/services/workbench/fileReferences.test.ts`
+  - `src/renderer/src/components/workbench/canvas/CanvasFolderPickerModal.tsx`
+- modified:
+  - `src/shared/types/canvas.ts`
+  - `src/shared/types/workbench.ts`
+  - `src/shared/utils/canvasFile.ts`
+  - `src/main/ipc/workbench.ts`
+  - `src/main/services/canvasGenerationService.ts`
+  - `src/main/services/workbenchService.ts`
+  - `src/preload/domains/workbench.ts`
+  - `src/renderer/src/components/workbench/canvas/CanvasNodeCard.tsx`
+  - `src/renderer/src/components/workbench/canvas/WorkbenchCanvasEditor.tsx`
+  - `src/renderer/src/components/workbench/files/WorkbenchFileTree.tsx`
+- lesson: 画布 multideck 新增配置字段必须同步 shared/utils/canvasFile.ts 的 normalizeConfig，否则画布保存/重载后字段会被规范化丢弃
+- unresolved: 桌面端手动交互验证（转文档选目录、删除被引用文件弹窗提示、删文件后画布缺失卡片）未在本共享 dev 实例执行，以免与并行会话冲突
+
+### 18:57 | agent
+
+- done: 排查标题栏右上拖拽区间歇失效：只读探针确认 DOM/原生命中正常，确认另一会话正并行改画布并重建 out/
+- context: 用户报红框区(文档工作台右栏顶区 drag-region)不能拖拽，几分钟后恢复；期间截图显示 Agent 正在跑 FableCut 的 scan-others.js
+- decision: 不改代码：拖拽区实现无回归，根因指向并发会话/外部自动化造成的瞬时全屏 no-drag 遮罩或输入抢占
+- added:
+  - `scratch/cdp-dragprobe2.mjs`
+  - `scratch/cdp-dragprobe3.mjs`
+  - `scratch/nchittest_probe.py`
+  - `scratch/dragbox-crop.png`
+  - `scratch/dragprobe-out.json`
+- lesson: 标题栏原生 drag 命中是纯几何减除：任何 fixed inset-0 no-drag 遮罩(如 Modal/下拉 backdrop)盖住标题栏都会让空白拖动区瞬态失效；工作台模式下红框是唯一大块拖动区。多会话并行开发同一仓库时用 pnpm run dev:instance <id> 隔离实例与端口，避免共享默认 dev 窗口(5300/CDP 9223)被其他会话的自动化或弹窗干扰
+
 ### 16:03 | claude-code
 
 - done: 提交本轮并行工作树中的画布 v3、Flow 插件提示、Markdown HTML/图片渲染、工作区移除确认、警告色 token 与 Agent 外链路由改动，并将画布与 Flow 遗留事项记入 TODO.md；lint、双端 tsc、1800 项 Vitest 通过
