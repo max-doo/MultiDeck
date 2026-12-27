@@ -20,6 +20,10 @@ import {
   type GitStatusBadgeMeta as GitBadge
 } from '../../../utils/gitStatusBadge'
 import WorkbenchSearch from './WorkbenchSearch'
+import {
+  computeStickyFolders,
+  type StickyFolderItem
+} from './fileTreeNavigation'
 import WorkbenchAnnotationsPanel from '../WorkbenchAnnotationsPanel'
 import FileTypeIcon from '../FileTypeIcon'
 import WorkbenchGitPanel from '../WorkbenchGitPanel'
@@ -584,9 +588,53 @@ function CreateFileKindIcon({ fileKind }: { fileKind: WorkbenchCreateFileKind })
   )
 }
 
+const EMPTY_ANCESTOR_PATHS: readonly string[] = []
+const EMPTY_ANCESTOR_INDICES: readonly number[] = []
+const TREE_INDENT_STEP = 14
+/** 文件夹行 19px 折叠箭头起点为 level * 14 + 8，中心约落在 +17px */
+const TREE_GUIDE_OFFSET = 17
+const STICKY_SCROLL_MAX_DEPTH = 4
+/** 滚动容器 p-1.5 的左内边距，用于吸顶覆盖层与树行像素对齐 */
+const TREE_CONTAINER_PAD = 6
+
+function getParentDirPath(filePath: string | null | undefined): string | null {
+  if (!filePath) return null
+  const normalized = filePath.replace(/\\/g, '/')
+  const idx = normalized.lastIndexOf('/')
+  return idx <= 0 ? null : normalized.slice(0, idx)
+}
+
+/**
+ * 缩进参考线：不从 React 写入 data-guide-state，由 WorkbenchFileTree 容器按
+ * 活跃/悬停作用域命令式切换，避免悬停重渲染及单行重渲染覆盖高亮态。
+ */
+const TreeIndentGuides = memo(function TreeIndentGuides({
+  ancestorPaths,
+  leftOffset = 0
+}: {
+  ancestorPaths: readonly string[]
+  leftOffset?: number
+}): JSX.Element | null {
+  if (ancestorPaths.length === 0) return null
+  return (
+    <>
+      {ancestorPaths.map((dirPath, depth) => (
+        <span
+          key={dirPath}
+          aria-hidden="true"
+          data-guide-dir={dirPath}
+          style={{ left: `${leftOffset + depth * TREE_INDENT_STEP + TREE_GUIDE_OFFSET}px` }}
+          className="mc-tree-indent-guide"
+        />
+      ))}
+    </>
+  )
+})
+
 interface InlineCreateInputProps {
   type: 'file' | 'folder'
   level: number
+  ancestorPaths: readonly string[]
   isCreating: boolean
   fileKind?: WorkbenchCreateFileKind
   onCommit: (value: string) => void
@@ -597,6 +645,7 @@ interface InlineCreateInputProps {
 const InlineCreateInput = memo(function InlineCreateInput({
   type,
   level,
+  ancestorPaths,
   isCreating,
   fileKind = 'markdown',
   onCommit,
@@ -616,9 +665,11 @@ const InlineCreateInput = memo(function InlineCreateInput({
 
   return (
     <div
+      data-tree-scope={ancestorPaths[ancestorPaths.length - 1] ?? ''}
       style={{ paddingLeft: `${level * 14 + (isFile ? 24 : 8)}px` }}
-      className="flex items-center gap-1.5 py-1 px-2"
+      className="relative flex items-center gap-1.5 py-1 px-2"
     >
+      <TreeIndentGuides ancestorPaths={ancestorPaths} />
       {!isFile && <span className="w-[19px] h-[19px] shrink-0" />}
       {isFile && <CreateFileKindIcon fileKind={fileKind} />}
       <input
@@ -720,6 +771,7 @@ const InlineRenameInput = memo(function InlineRenameInput({
 interface FileTreeRowProps {
   node: WorkbenchFileNode
   level: number
+  ancestorPaths: readonly string[]
   isExpanded: boolean
   isSelected: boolean
   isActive: boolean
@@ -757,6 +809,7 @@ function handleNameMouseEnter(e: React.MouseEvent<HTMLElement>, name: string): v
 const FileTreeRow = memo(function FileTreeRow({
   node,
   level,
+  ancestorPaths,
   isExpanded,
   isSelected,
   isActive,
@@ -834,6 +887,7 @@ const FileTreeRow = memo(function FileTreeRow({
       <div
         draggable={!isDefaultFolder && !isRenaming}
         data-folder-node={node.path}
+        data-tree-scope={isExpanded ? node.path : (ancestorPaths[ancestorPaths.length - 1] ?? '')}
         onDragStart={(e) => onDragStart(e, node)}
         onDragEnd={onDragEnd}
         onDragOver={(e) => onNodeDragOver(e, node)}
@@ -849,7 +903,7 @@ const FileTreeRow = memo(function FileTreeRow({
         }}
         title={folderTitle}
         style={{ paddingLeft: `${level * 14 + 8}px` }}
-        className={`select-none flex items-center gap-1.5 py-1 px-2 rounded-md cursor-pointer text-body transition-colors group ${
+        className={`relative select-none flex items-center gap-1.5 py-1 px-2 rounded-md cursor-pointer text-body transition-colors group ${
           isDropTarget
             ? 'bg-primary-fill/15 ring-1 ring-inset ring-primary/50 text-fg-primary'
             : isSelected || isRenaming
@@ -857,6 +911,7 @@ const FileTreeRow = memo(function FileTreeRow({
             : 'text-fg-secondary hover:bg-surface-hover hover:text-fg-primary'
         } ${revealFlash ? 'mc-tree-reveal-flash' : ''}`}
       >
+        <TreeIndentGuides ancestorPaths={ancestorPaths} />
         <AppIcon
           name={isExpanded ? 'expand_more' : 'chevron_right'}
           size={19}
@@ -913,6 +968,7 @@ const FileTreeRow = memo(function FileTreeRow({
   return (
     <div
       data-file-node={node.path}
+      data-tree-scope={ancestorPaths[ancestorPaths.length - 1] ?? ''}
       draggable={!isRenaming}
       onDragStart={(e) => onDragStart(e, node)}
       onDragEnd={onDragEnd}
@@ -933,7 +989,7 @@ const FileTreeRow = memo(function FileTreeRow({
       }}
       title={visibilityNote}
       style={{ paddingLeft: `${level * 14 + 24}px` }}
-      className={`flex items-center gap-1.5 py-1 px-2 rounded-md cursor-pointer text-body transition-colors group select-none ${
+      className={`relative flex items-center gap-1.5 py-1 px-2 rounded-md cursor-pointer text-body transition-colors group select-none ${
         isActive
           ? 'bg-info/10 text-info font-medium'
           : isSelected || isRenaming
@@ -941,6 +997,7 @@ const FileTreeRow = memo(function FileTreeRow({
           : 'text-fg-secondary hover:bg-surface-hover hover:text-fg-primary'
       } ${revealFlash ? 'mc-tree-reveal-flash' : ''}`}
     >
+      <TreeIndentGuides ancestorPaths={ancestorPaths} />
       {iconVisual ? (
         <AppIcon name={iconVisual.icon} size={19} className={`shrink-0 ${iconVisual.color} ${rowIconDimClass}`} />
       ) : (
@@ -984,11 +1041,11 @@ const FileTreeRow = memo(function FileTreeRow({
 })
 
 type VisibleTreeRow =
-  | { kind: 'node'; node: WorkbenchFileNode; level: number; isExpanded: boolean }
-  | { kind: 'inlineCreate'; key: string; type: 'file' | 'folder'; fileKind?: WorkbenchCreateFileKind; level: number }
-  | { kind: 'loading'; key: string; level: number }
-  | { kind: 'truncated'; key: string; count: number; level: number }
-  | { kind: 'empty'; key: string; level: number }
+  | { kind: 'node'; node: WorkbenchFileNode; level: number; ancestorPaths: readonly string[]; ancestorRowIndices: readonly number[]; subtreeLastIdx: number; isExpanded: boolean }
+  | { kind: 'inlineCreate'; key: string; type: 'file' | 'folder'; fileKind?: WorkbenchCreateFileKind; level: number; ancestorPaths: readonly string[]; ancestorRowIndices: readonly number[]; subtreeLastIdx: number }
+  | { kind: 'loading'; key: string; level: number; ancestorPaths: readonly string[]; ancestorRowIndices: readonly number[]; subtreeLastIdx: number }
+  | { kind: 'truncated'; key: string; count: number; level: number; ancestorPaths: readonly string[]; ancestorRowIndices: readonly number[]; subtreeLastIdx: number }
+  | { kind: 'empty'; key: string; level: number; ancestorPaths: readonly string[]; ancestorRowIndices: readonly number[]; subtreeLastIdx: number }
 
 export type FileTreeSidebarMode = 'tree' | 'search' | 'annotations'
 
@@ -1050,6 +1107,12 @@ function WorkbenchFileTree(props: WorkbenchFileTreeControlledProps): JSX.Element
   const setSidebarMode = props.setSidebarMode ?? internalSetSidebarMode
   const isSearchMode = sidebarMode === 'search'
   const isAnnotationsMode = sidebarMode === 'annotations'
+  const treeViewportRef = useRef<HTMLDivElement | null>(null)
+  const [stickyFolders, setStickyFolders] = useState<StickyFolderItem[]>([])
+  const stickyFoldersRef = useRef<StickyFolderItem[]>([])
+  stickyFoldersRef.current = stickyFolders
+  const lastStickySigRef = useRef('')
+  const stickyRafRef = useRef<number | null>(null)
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null)
   const [actionModal, setActionModal] = useState<ActionModalState | null>(null)
   const [inlineCreate, setInlineCreate] = useState<InlineCreateState | null>(null)
@@ -1142,8 +1205,12 @@ function WorkbenchFileTree(props: WorkbenchFileTreeControlledProps): JSX.Element
   const inlineRenameRef = useRef(inlineRename)
   inlineRenameRef.current = inlineRename
 
+  const hoveredScopePathRef = useRef<string | null>(null)
+  const highlightedGuideElsRef = useRef<HTMLElement[]>([])
+
   // 切换工作区/文件树刷新时清理失效选中与内联命名态
   useEffect(() => {
+    hoveredScopePathRef.current = null
     setSelectedPaths(new Set())
     setAnchorPath(null)
     setTreeClipboard(null)
@@ -1474,50 +1541,262 @@ function WorkbenchFileTree(props: WorkbenchFileTreeControlledProps): JSX.Element
       const firstFileIdx = siblings.findIndex((s) => !s.isDirectory)
       return firstFileIdx === -1 ? siblings.length : firstFileIdx
     }
-    const inlineRowFor = (level: number, parentKey: string): VisibleTreeRow => ({
+    const inlineRowFor = (
+      level: number,
+      parentKey: string,
+      ancestorPaths: readonly string[],
+      ancestorRowIndices: readonly number[],
+      rowIndex: number
+    ): VisibleTreeRow => ({
       kind: 'inlineCreate',
       key: `__create_${parentKey}__`,
       type: inlineCreate!.type,
       fileKind: inlineCreate!.fileKind,
-      level
+      level,
+      ancestorPaths,
+      ancestorRowIndices,
+      subtreeLastIdx: rowIndex
     })
-    const walk = (nodes: WorkbenchFileNode[], level: number): void => {
+    const walk = (
+      nodes: WorkbenchFileNode[],
+      level: number,
+      ancestorPaths: readonly string[],
+      ancestorRowIndices: readonly number[]
+    ): void => {
       const showInlineHere = inlineCreate !== null && (
         (level === 0 && inlineCreate.parentDir === '') ||
         (nodes.length > 0 && inlineCreate.parentDir === nodes[0].path.split('/').slice(0, -1).join('/'))
       )
       const insertAt = showInlineHere ? inlineInsertIndex(nodes) : -1
+      const parentKey = level === 0 ? 'root' : nodes[0].path.split('/').slice(0, -1).join('/')
       for (let i = 0; i < nodes.length; i += 1) {
-        if (i === insertAt) rows.push(inlineRowFor(level, level === 0 ? 'root' : nodes[0].path.split('/').slice(0, -1).join('/')))
+        if (i === insertAt) {
+          rows.push(inlineRowFor(level, parentKey, ancestorPaths, ancestorRowIndices, rows.length))
+        }
         const n = nodes[i]
         const isExpanded = n.isDirectory && expandedFolderIds.has(n.id)
-        rows.push({ kind: 'node', node: n, level, isExpanded })
+        const myIdx = rows.length
+        const nodeRow: VisibleTreeRow = {
+          kind: 'node',
+          node: n,
+          level,
+          ancestorPaths,
+          ancestorRowIndices,
+          subtreeLastIdx: myIdx,
+          isExpanded
+        }
+        rows.push(nodeRow)
         if (isExpanded) {
+          const childAncestors = [...ancestorPaths, n.path]
+          const childAncestorIndices = [...ancestorRowIndices, myIdx]
           const childHasInline = inlineCreate !== null && inlineCreate.parentDir === n.path
           if (n.lazyChildren) {
-            rows.push({ kind: 'loading', key: `__loading_${n.path}__`, level: level + 1 })
+            rows.push({
+              kind: 'loading',
+              key: `__loading_${n.path}__`,
+              level: level + 1,
+              ancestorPaths: childAncestors,
+              ancestorRowIndices: childAncestorIndices,
+              subtreeLastIdx: rows.length
+            })
           } else if (n.children && n.children.length > 0) {
-            walk(n.children, level + 1)
+            walk(n.children, level + 1, childAncestors, childAncestorIndices)
             if (n.truncatedCount && n.truncatedCount > 0) {
               rows.push({
                 kind: 'truncated',
                 key: `__truncated_${n.path}__`,
                 count: n.truncatedCount,
-                level: level + 1
+                level: level + 1,
+                ancestorPaths: childAncestors,
+                ancestorRowIndices: childAncestorIndices,
+                subtreeLastIdx: rows.length
               })
             }
           } else if (childHasInline) {
-            rows.push(inlineRowFor(level + 1, n.path))
+            rows.push(
+              inlineRowFor(level + 1, n.path, childAncestors, childAncestorIndices, rows.length)
+            )
           } else {
-            rows.push({ kind: 'empty', key: `__empty_${n.path}__`, level: level + 1 })
+            rows.push({
+              kind: 'empty',
+              key: `__empty_${n.path}__`,
+              level: level + 1,
+              ancestorPaths: childAncestors,
+              ancestorRowIndices: childAncestorIndices,
+              subtreeLastIdx: rows.length
+            })
           }
+          nodeRow.subtreeLastIdx = rows.length - 1
         }
       }
-      if (insertAt >= nodes.length) rows.push(inlineRowFor(level, level === 0 ? 'root' : nodes[0].path.split('/').slice(0, -1).join('/')))
+      if (insertAt >= nodes.length) {
+        rows.push(inlineRowFor(level, parentKey, ancestorPaths, ancestorRowIndices, rows.length))
+      }
     }
-    walk(sortedFileTree, 0)
+    walk(sortedFileTree, 0, EMPTY_ANCESTOR_PATHS, EMPTY_ANCESTOR_INDICES)
     return rows
   }, [sortedFileTree, expandedFolderIds, inlineCreate])
+
+  const visibleRowsRef = useRef(visibleRows)
+  visibleRowsRef.current = visibleRows
+
+  const activeScopePath = useMemo(() => getParentDirPath(activeFilePath), [activeFilePath])
+  const activeScopePathRef = useRef<string | null>(activeScopePath)
+  activeScopePathRef.current = activeScopePath
+
+  // 命令式同步方案 A 缩进参考线高亮状态（data-guide-state），悬停零重渲染
+  const syncIndentGuideStates = useCallback(() => {
+    for (const el of highlightedGuideElsRef.current) {
+      delete el.dataset.guideState
+    }
+    highlightedGuideElsRef.current = []
+
+    const container = treeViewportRef.current ?? treeBodyRef.current
+    if (!container) return
+
+    const queryGuideEls = (dir: string): HTMLElement[] =>
+      Array.from(container.querySelectorAll<HTMLElement>(`[data-guide-dir="${CSS.escape(dir)}"]`))
+
+    let hovered = hoveredScopePathRef.current
+    let hoveredEls: HTMLElement[] = []
+    if (hovered) {
+      hoveredEls = queryGuideEls(hovered)
+      if (hoveredEls.length === 0) {
+        hoveredScopePathRef.current = null
+        hovered = null
+      }
+    }
+
+    const active = activeScopePathRef.current
+    const nextHighlighted: HTMLElement[] = []
+
+    if (hovered) {
+      for (const el of hoveredEls) {
+        el.dataset.guideState = 'active'
+        nextHighlighted.push(el)
+      }
+      if (active && active !== hovered) {
+        for (const el of queryGuideEls(active)) {
+          el.dataset.guideState = 'anchor'
+          nextHighlighted.push(el)
+        }
+      }
+    } else if (active) {
+      for (const el of queryGuideEls(active)) {
+        el.dataset.guideState = 'active'
+        nextHighlighted.push(el)
+      }
+    }
+
+    highlightedGuideElsRef.current = nextHighlighted
+  }, [])
+
+  const recomputeStickyFolders = useCallback(() => {
+    const container = treeBodyRef.current
+    const rows = visibleRowsRef.current
+    if (
+      isSearchMode ||
+      isAnnotationsMode ||
+      !container ||
+      rows.length === 0 ||
+      container.children.length !== rows.length
+    ) {
+      if (lastStickySigRef.current !== '') {
+        lastStickySigRef.current = ''
+        setStickyFolders([])
+      }
+      return
+    }
+    const next = computeStickyFolders(
+      rows,
+      (i) => {
+        const el = container.children[i] as HTMLElement | undefined
+        return el ? { offsetTop: el.offsetTop, offsetHeight: el.offsetHeight } : null
+      },
+      container.scrollTop,
+      STICKY_SCROLL_MAX_DEPTH
+    )
+    const sig = next.map((item) => `${item.node.id}@${Math.round(item.top)}`).join('|')
+    if (sig !== lastStickySigRef.current) {
+      lastStickySigRef.current = sig
+      setStickyFolders(next)
+    }
+  }, [isSearchMode, isAnnotationsMode])
+
+  const handleTreeScroll = useCallback(() => {
+    if (stickyRafRef.current !== null) return
+    stickyRafRef.current = requestAnimationFrame(() => {
+      stickyRafRef.current = null
+      recomputeStickyFolders()
+    })
+  }, [recomputeStickyFolders])
+
+  useEffect(() => {
+    return () => {
+      if (stickyRafRef.current !== null) {
+        cancelAnimationFrame(stickyRafRef.current)
+        stickyRafRef.current = null
+      }
+    }
+  }, [])
+
+  const handleStickyJump = useCallback((item: StickyFolderItem, idx: number) => {
+    const container = treeBodyRef.current
+    const folderEl = container?.children[item.rowIndex] as HTMLElement | undefined
+    if (!container || !folderEl) return
+    const heightAbove = stickyFoldersRef.current
+      .slice(0, idx)
+      .reduce((sum, entry) => sum + entry.height, 0)
+    container.scrollTo({
+      top: Math.max(0, folderEl.offsetTop - heightAbove),
+      behavior: 'smooth'
+    })
+  }, [])
+
+  const handleStickyCollapse = useCallback(
+    (item: StickyFolderItem, idx: number) => {
+      const container = treeBodyRef.current
+      const heightAbove = stickyFoldersRef.current
+        .slice(0, idx)
+        .reduce((sum, entry) => sum + entry.height, 0)
+      const folderEl = container?.children[item.rowIndex] as HTMLElement | undefined
+      const targetTop = folderEl ? Math.max(0, folderEl.offsetTop - heightAbove) : null
+      hoveredScopePathRef.current = getParentDirPath(item.node.path)
+      toggleFolder(item.node.id)
+      if (targetTop !== null && container) {
+        requestAnimationFrame(() => {
+          container.scrollTo({ top: targetTop, behavior: 'smooth' })
+        })
+      }
+    },
+    [toggleFolder]
+  )
+
+  useLayoutEffect(() => {
+    recomputeStickyFolders()
+    if (isSearchMode || isAnnotationsMode) {
+      hoveredScopePathRef.current = null
+      for (const el of highlightedGuideElsRef.current) {
+        delete el.dataset.guideState
+      }
+      highlightedGuideElsRef.current = []
+      return
+    }
+    syncIndentGuideStates()
+  }, [
+    visibleRows,
+    activeScopePath,
+    isSearchMode,
+    isAnnotationsMode,
+    recomputeStickyFolders,
+    syncIndentGuideStates
+  ])
+
+  useLayoutEffect(() => {
+    if (!isSearchMode && !isAnnotationsMode) {
+      syncIndentGuideStates()
+    }
+  }, [stickyFolders, isSearchMode, isAnnotationsMode, syncIndentGuideStates])
 
   const handleNodeClick = useCallback(
     (e: React.MouseEvent, node: WorkbenchFileNode) => {
@@ -1551,12 +1830,16 @@ function WorkbenchFileTree(props: WorkbenchFileTreeControlledProps): JSX.Element
       }
 
       if (node.isDirectory) {
-        if (!isCtrl && !isShift) toggleFolder(node.id)
+        if (!isCtrl && !isShift) {
+          const wasExpanded = wbStoreApi.getState().expandedFolderIds.has(node.id)
+          hoveredScopePathRef.current = wasExpanded ? getParentDirPath(node.path) : node.path
+          toggleFolder(node.id)
+        }
       } else {
         if (!isCtrl && !isShift) void openFile(node.path, { preview: true })
       }
     },
-    [toggleFolder, openFile]
+    [toggleFolder, openFile, wbStoreApi]
   )
 
   const handleNodeDoubleClick = useCallback(
@@ -2382,62 +2665,79 @@ function WorkbenchFileTree(props: WorkbenchFileTreeControlledProps): JSX.Element
         />
       )}
 
-      <div
-        ref={treeBodyRef}
-        className={
-          isSearchMode || isAnnotationsMode
-            ? 'flex-1 overflow-hidden'
-            : `flex-1 overflow-y-auto p-1.5 ${isRootDropActive ? 'bg-primary-fill/5' : ''}`
-        }
-        onContextMenu={(e) => {
-          if (isAnnotationsMode || isSearchMode) return
-          handleContextMenu(e, null)
-        }}
-        onClick={(e) => {
-          // VSCode 语义：点树空白区清除选中，后续顶部/右键新建落回工作区根目录
-          if (e.target !== e.currentTarget) return
-          if (isAnnotationsMode || isSearchMode) return
-          setSelectedPaths(new Set())
-          setAnchorPath(null)
-        }}
-        onDragOver={handleRootDragOver}
-        onDrop={handleRootDrop}
-        onDragLeave={(e) => {
-          if (!e.currentTarget.contains(e.relatedTarget as Node)) {
-            setIsRootDropActive(false)
+      <div ref={treeViewportRef} className="relative flex-1 min-h-0 overflow-hidden">
+        <div
+          ref={treeBodyRef}
+          className={
+            isSearchMode || isAnnotationsMode
+              ? 'h-full overflow-hidden'
+              : `h-full overflow-y-auto p-1.5 ${isRootDropActive ? 'bg-primary-fill/5' : ''}`
           }
-        }}
-      >
-        {isSearchMode ? (
-          <WorkbenchSearch onClose={closeSearch} />
-        ) : isAnnotationsMode ? (
-          <WorkbenchAnnotationsPanel onClose={closeAnnotations} />
-        ) : (
-          <>
-            {fileTree.length === 0 && isLoadingTree && (
-              <div className="animate-pulse-slow" aria-hidden="true">
-                {TREE_SKELETON_ROWS.map((row, index) => (
-                  <div
-                    key={index}
-                    style={{ paddingLeft: `${row.level * 14 + (row.isFile ? 24 : 8)}px` }}
-                    className="flex items-center gap-1.5 py-1 px-2"
-                  >
-                    {!row.isFile && <span className="w-[19px] shrink-0" />}
-                    <span className="w-[19px] h-[19px] shrink-0 rounded bg-surface-active" />
-                    <span
-                      style={{ width: row.width }}
-                      className="h-3 rounded-full bg-surface-active"
-                    />
-                  </div>
-                ))}
-              </div>
-            )}
-            {fileTree.length === 0 && !isLoadingTree && (
-              <div className="py-10 px-4 flex flex-col items-center justify-center text-center text-fg-muted/70">
-                <AppIcon name="folder_off" size={24} className="mx-auto mb-2 opacity-40 block" />
-                <span>当前工作区为空，点击上方图标新建笔记</span>
-              </div>
-            )}
+          onScroll={handleTreeScroll}
+          onContextMenu={(e) => {
+            if (isAnnotationsMode || isSearchMode) return
+            handleContextMenu(e, null)
+          }}
+          onClick={(e) => {
+            // VSCode 语义：点树空白区清除选中，后续顶部/右键新建落回工作区根目录
+            if (e.target !== e.currentTarget) return
+            if (isAnnotationsMode || isSearchMode) return
+            setSelectedPaths(new Set())
+            setAnchorPath(null)
+          }}
+          onMouseMove={(e) => {
+            if (isSearchMode || isAnnotationsMode) return
+            const row = (e.target as HTMLElement | null)?.closest<HTMLElement>('[data-tree-scope]')
+            const nextScope = row?.dataset.treeScope || null
+            if (nextScope !== hoveredScopePathRef.current) {
+              hoveredScopePathRef.current = nextScope
+              syncIndentGuideStates()
+            }
+          }}
+          onMouseLeave={() => {
+            if (hoveredScopePathRef.current !== null) {
+              hoveredScopePathRef.current = null
+              syncIndentGuideStates()
+            }
+          }}
+          onDragOver={handleRootDragOver}
+          onDrop={handleRootDrop}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+              setIsRootDropActive(false)
+            }
+          }}
+        >
+          {isSearchMode ? (
+            <WorkbenchSearch onClose={closeSearch} />
+          ) : isAnnotationsMode ? (
+            <WorkbenchAnnotationsPanel onClose={closeAnnotations} />
+          ) : (
+            <>
+              {fileTree.length === 0 && isLoadingTree && (
+                <div className="animate-pulse-slow" aria-hidden="true">
+                  {TREE_SKELETON_ROWS.map((row, index) => (
+                    <div
+                      key={index}
+                      style={{ paddingLeft: `${row.level * 14 + (row.isFile ? 24 : 8)}px` }}
+                      className="flex items-center gap-1.5 py-1 px-2"
+                    >
+                      {!row.isFile && <span className="w-[19px] shrink-0" />}
+                      <span className="w-[19px] h-[19px] shrink-0 rounded bg-surface-active" />
+                      <span
+                        style={{ width: row.width }}
+                        className="h-3 rounded-full bg-surface-active"
+                      />
+                    </div>
+                  ))}
+                </div>
+              )}
+              {fileTree.length === 0 && !isLoadingTree && (
+                <div className="py-10 px-4 flex flex-col items-center justify-center text-center text-fg-muted/70">
+                  <AppIcon name="folder_off" size={24} className="mx-auto mb-2 opacity-40 block" />
+                  <span>当前工作区为空，点击上方图标新建笔记</span>
+                </div>
+              )}
             {visibleRows.map((row) => {
               if (row.kind === 'inlineCreate') {
                 return (
@@ -2445,6 +2745,7 @@ function WorkbenchFileTree(props: WorkbenchFileTreeControlledProps): JSX.Element
                     key={row.key}
                     type={row.type}
                     level={row.level}
+                    ancestorPaths={row.ancestorPaths}
                     isCreating={isCreating}
                     fileKind={row.fileKind}
                     onCommit={commitInlineCreate}
@@ -2456,9 +2757,11 @@ function WorkbenchFileTree(props: WorkbenchFileTreeControlledProps): JSX.Element
                 return (
                   <div
                     key={row.key}
+                    data-tree-scope={row.ancestorPaths[row.ancestorPaths.length - 1] ?? ''}
                     style={{ paddingLeft: `${row.level * 14 + 24}px` }}
-                    className="py-1 text-body text-fg-muted/60 italic"
+                    className="relative py-1 text-body text-fg-muted/60 italic"
                   >
+                    <TreeIndentGuides ancestorPaths={row.ancestorPaths} />
                     加载中...
                   </div>
                 )
@@ -2467,9 +2770,11 @@ function WorkbenchFileTree(props: WorkbenchFileTreeControlledProps): JSX.Element
                 return (
                   <div
                     key={row.key}
+                    data-tree-scope={row.ancestorPaths[row.ancestorPaths.length - 1] ?? ''}
                     style={{ paddingLeft: `${row.level * 14 + 24}px` }}
-                    className="py-1 text-caption text-fg-muted/60 italic"
+                    className="relative py-1 text-caption text-fg-muted/60 italic"
                   >
+                    <TreeIndentGuides ancestorPaths={row.ancestorPaths} />
                     已省略其余 {row.count} 项
                   </div>
                 )
@@ -2478,14 +2783,16 @@ function WorkbenchFileTree(props: WorkbenchFileTreeControlledProps): JSX.Element
                 return (
                   <div
                     key={row.key}
+                    data-tree-scope={row.ancestorPaths[row.ancestorPaths.length - 1] ?? ''}
                     style={{ paddingLeft: `${row.level * 14 + 24}px` }}
-                    className="py-1 text-body text-fg-muted/60 italic"
+                    className="relative py-1 text-body text-fg-muted/60 italic"
                   >
+                    <TreeIndentGuides ancestorPaths={row.ancestorPaths} />
                     (空目录)
                   </div>
                 )
               }
-              const { node, level, isExpanded } = row
+              const { node, level, ancestorPaths, isExpanded } = row
               const isRenaming = inlineRename?.node.id === node.id
               const gitBadge = node.isDirectory
                 ? gitDirBadges.get(node.path) ?? null
@@ -2500,6 +2807,7 @@ function WorkbenchFileTree(props: WorkbenchFileTreeControlledProps): JSX.Element
                   key={node.id}
                   node={node}
                   level={level}
+                  ancestorPaths={ancestorPaths}
                   isExpanded={isExpanded}
                   isSelected={selectedPaths.has(node.path)}
                   isActive={activeFilePath === node.path}
@@ -2526,6 +2834,125 @@ function WorkbenchFileTree(props: WorkbenchFileTreeControlledProps): JSX.Element
               )
             })}
           </>
+        )}
+        </div>
+        {!isSearchMode && !isAnnotationsMode && stickyFolders.length > 0 && (
+          <div
+            className="mc-tree-sticky-layer"
+            onMouseLeave={() => {
+              if (hoveredScopePathRef.current !== null) {
+                hoveredScopePathRef.current = null
+                syncIndentGuideStates()
+              }
+            }}
+          >
+            {stickyFolders.map((item, idx) => {
+              const isLast = idx === stickyFolders.length - 1
+              const multideckVisual = resolveMultideckFolderVisual(item.node.path)
+              const isAssetsDirRoot = item.node.path.split('/').pop() === 'assets'
+              const isHiddenItem = Boolean(item.node.isHiddenItem)
+              const isGitIgnored = Boolean(item.node.gitIgnored)
+              const normalizedFolderPath = item.node.path.replace(/\\/g, '/').toLowerCase()
+              const usesMutedFolderLabel =
+                normalizedFolderPath === '.multideck' ||
+                normalizedFolderPath.startsWith('.multideck/')
+              const stickyBadge =
+                !isGitIgnored && !isHiddenItem
+                  ? gitDirBadges.get(item.node.path) ?? null
+                  : null
+              return (
+                <div
+                  key={item.node.id}
+                  role="button"
+                  tabIndex={-1}
+                  title="回到该目录顶部"
+                  onClick={() => handleStickyJump(item, idx)}
+                  onContextMenu={(e) => handleContextMenu(e, item.node)}
+                  onMouseEnter={() => {
+                    if (hoveredScopePathRef.current !== item.node.path) {
+                      hoveredScopePathRef.current = item.node.path
+                      syncIndentGuideStates()
+                    }
+                  }}
+                  style={{
+                    top: `${item.top}px`,
+                    height: `${item.height}px`,
+                    paddingLeft: `${TREE_CONTAINER_PAD + item.level * TREE_INDENT_STEP + 8}px`,
+                    zIndex: 20 - item.level
+                  }}
+                  className={`mc-tree-sticky-row group flex items-center gap-1.5 pr-3.5 text-body text-fg-secondary hover:text-fg-primary cursor-pointer select-none transition-colors ${
+                    isLast ? 'mc-tree-sticky-row--last' : ''
+                  }`}
+                >
+                  <TreeIndentGuides
+                    ancestorPaths={item.ancestorPaths}
+                    leftOffset={TREE_CONTAINER_PAD}
+                  />
+                  <button
+                    type="button"
+                    title="折叠此目录"
+                    aria-label="折叠此目录"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      handleStickyCollapse(item, idx)
+                    }}
+                    className="w-[19px] h-[19px] flex items-center justify-center rounded text-fg-muted hover:text-fg-primary hover:bg-surface-hover shrink-0"
+                  >
+                    <AppIcon name="expand_more" size={19} />
+                  </button>
+                  {multideckVisual && (
+                    <AppIcon
+                      name={multideckVisual.icon}
+                      size={15}
+                      className={`shrink-0 ${multideckVisual.colorClass} ${
+                        isHiddenItem ? 'opacity-50' : isGitIgnored ? 'opacity-65' : ''
+                      }`}
+                    />
+                  )}
+                  {isAssetsDirRoot && (
+                    <AppIcon
+                      name="attachment"
+                      size={15}
+                      className={`shrink-0 text-fg-muted ${
+                        isHiddenItem ? 'opacity-50' : isGitIgnored ? 'opacity-65' : ''
+                      }`}
+                    />
+                  )}
+                  <span
+                    className={`truncate min-w-0 font-medium ${
+                      isHiddenItem
+                        ? 'text-fg-muted/60'
+                        : usesMutedFolderLabel || isGitIgnored
+                        ? 'text-fg-muted/75'
+                        : ''
+                    }`}
+                    onMouseEnter={(e) => handleNameMouseEnter(e, item.node.name)}
+                  >
+                    {item.node.name}
+                  </span>
+                  {stickyBadge && (
+                    <span
+                      className={`ml-auto shrink-0 text-caption font-semibold leading-none group-hover:hidden ${stickyBadge.colorClass}`}
+                      title={`Git: ${stickyBadge.label}`}
+                    >
+                      {stickyBadge.letter}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      handleStickyCollapse(item, idx)
+                    }}
+                    title="折叠此目录"
+                    className="hidden group-hover:inline-flex ml-auto shrink-0 items-center px-1.5 py-0.5 rounded text-caption leading-none text-fg-muted hover:text-fg-primary hover:bg-surface-hover transition-colors"
+                  >
+                    收起
+                  </button>
+                </div>
+              )
+            })}
+          </div>
         )}
       </div>
 

@@ -805,6 +805,51 @@ webview[tabindex="-1"] {
     box-shadow: inset 0 0 0 1.5px rgb(var(--color-primary-rgb) / 0);
   }
 }
+/* 文件树缩进参考线（方案 A：常驻极淡竖线 + 活跃/悬停分支作用域高亮）
+   通过 data-guide-state 属性由主容器命令式切换，避免悬停触发 React 重渲染，
+   也不受单行 className 更新覆盖。 */
+.mc-tree-indent-guide {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  pointer-events: none;
+  background-color: rgb(var(--color-border-subtle-rgb) / var(--color-border-subtle-alpha));
+  transition: background-color 150ms ease;
+}
+.mc-tree-indent-guide[data-guide-state='anchor'] {
+  background-color: rgb(var(--color-primary-rgb) / 0.28);
+}
+.mc-tree-indent-guide[data-guide-state='active'] {
+  background-color: rgb(var(--color-primary-rgb) / 0.58);
+}
+/* 文件树粘性吸顶祖先栏：行间与底边均无横线，仅在末行加极轻向下投影区分滚动内容 */
+.mc-tree-sticky-layer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 6px;
+  pointer-events: none;
+  z-index: 10;
+}
+.mc-tree-sticky-row {
+  position: absolute;
+  left: 0;
+  right: 0;
+  pointer-events: auto;
+  background-color: color-mix(in srgb, var(--app-bg-flat) 94%, transparent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+.free-file-sidebar-shell .mc-tree-sticky-row {
+  background-color: rgb(var(--color-surface-solid-rgb) / 0.96);
+}
+.mc-tree-sticky-row--last {
+  box-shadow: 0 6px 10px -8px rgb(0 0 0 / 0.22);
+}
+html[data-app-theme='dark'] .mc-tree-sticky-row--last {
+  box-shadow: 0 8px 14px -8px rgb(0 0 0 / 0.6);
+}
 .PlaygroundEditorTheme__textLowercase {
   text-transform: lowercase;
 }
