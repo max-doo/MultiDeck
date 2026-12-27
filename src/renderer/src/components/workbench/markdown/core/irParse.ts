@@ -24,6 +24,7 @@ import type {
 } from './irTypes'
 import { normalizeWorkbenchLocalFileLink } from '../../workbenchLinks'
 import { FILE_EMBED_LINE_RE, parseFileEmbedSyntax } from '../nodes/fileEmbedUtils'
+import { matchInlineHtml, scanHtmlBlockSpans } from '../nodes/htmlBlockUtils'
 
 // —————————————————————————————— 正则族（与 上游 transformer / markdownSourceMap 同源） ——————————————————————————————
 
@@ -164,6 +165,7 @@ type SpanKind =
   | 'footnote-def'
   | 'hr'
   | 'html-table'
+  | 'html-block'
   | 'file-embed'
 
 interface Span {
@@ -190,6 +192,7 @@ function scanSpans(lines: ScanLine[]): Span[] {
   }
 
   const htmlTableAt = new Map<number, number>()
+  const occupiedLines = new Set<number>()
   for (let i = 0; i < len; i++) {
     if (inFenceAtLine[i]) continue
     if (!/^\s{0,3}<table(?:\s|>)/i.test(lines[i].text)) continue
@@ -207,8 +210,12 @@ function scanSpans(lines: ScanLine[]): Span[] {
     const trailing = lines[endLineIndex].text.slice(closingIndex)
     if (trailing.trim()) continue
     htmlTableAt.set(i, endLineIndex)
+    for (let k = i; k <= endLineIndex; k++) occupiedLines.add(k)
     i = endLineIndex
   }
+
+  const htmlBlockAt = scanHtmlBlockSpans(lines, inFenceAtLine, occupiedLines)
+  const isHtmlStart = (lineIdx: number): boolean => htmlTableAt.has(lineIdx) || htmlBlockAt.has(lineIdx)
 
   for (let i = 0; i < len; i++) {
     const line = lines[i].text
@@ -217,6 +224,13 @@ function scanSpans(lines: ScanLine[]): Span[] {
     if (htmlEnd !== undefined) {
       spans.push({ kind: 'html-table', startLine: i, endLine: htmlEnd })
       i = htmlEnd
+      continue
+    }
+
+    const htmlBlockEnd = htmlBlockAt.get(i)
+    if (htmlBlockEnd !== undefined) {
+      spans.push({ kind: 'html-block', startLine: i, endLine: htmlBlockEnd })
+      i = htmlBlockEnd
       continue
     }
 
@@ -290,7 +304,7 @@ function scanSpans(lines: ScanLine[]): Span[] {
 
     if (TABLE_ROW_REGEX.test(line)) {
       let endIdx = i
-      while (endIdx + 1 < len && !htmlTableAt.has(endIdx + 1) && TABLE_ROW_REGEX.test(lines[endIdx + 1].text)) {
+      while (endIdx + 1 < len && !isHtmlStart(endIdx + 1) && TABLE_ROW_REGEX.test(lines[endIdx + 1].text)) {
         endIdx++
       }
       spans.push({ kind: 'table', startLine: i, endLine: endIdx })
@@ -301,7 +315,7 @@ function scanSpans(lines: ScanLine[]): Span[] {
     if (QUOTE_REGEX.test(line)) {
       let endIdx = i
       while (endIdx + 1 < len) {
-        if (htmlTableAt.has(endIdx + 1)) break
+        if (isHtmlStart(endIdx + 1)) break
         const next = lines[endIdx + 1].text
         if (QUOTE_REGEX.test(next)) {
           endIdx++
@@ -322,7 +336,7 @@ function scanSpans(lines: ScanLine[]): Span[] {
     if (listType !== null) {
       let endIdx = i
       while (endIdx + 1 < len) {
-        if (htmlTableAt.has(endIdx + 1)) break
+        if (isHtmlStart(endIdx + 1)) break
         const next = lines[endIdx + 1].text
         const nextListType = getListLineType(next)
         if (nextListType !== null) {
@@ -336,10 +350,10 @@ function scanSpans(lines: ScanLine[]): Span[] {
         if (next.trim() === '') {
           // 跨越空行探看下一非空行是否仍属同一列表（松散列表）
           let k = endIdx + 2
-          while (k < len && !htmlTableAt.has(k) && lines[k].text.trim() === '') {
+          while (k < len && !isHtmlStart(k) && lines[k].text.trim() === '') {
             k++
           }
-          if (k < len && !htmlTableAt.has(k)) {
+          if (k < len && !isHtmlStart(k)) {
             const afterBlankType = getListLineType(lines[k].text)
             if (
               afterBlankType !== null &&
@@ -364,7 +378,7 @@ function scanSpans(lines: ScanLine[]): Span[] {
 
     let endIdx = i
     while (endIdx + 1 < len) {
-      if (htmlTableAt.has(endIdx + 1) || isSpecialBlockLine(lines[endIdx + 1].text)) break
+      if (isHtmlStart(endIdx + 1) || isSpecialBlockLine(lines[endIdx + 1].text)) break
       endIdx++
     }
     spans.push({ kind: 'paragraph', startLine: i, endLine: endIdx })
@@ -664,6 +678,73 @@ const BARE_URL_TRAILING_PUNCTUATION = /[.,;:!?'"…]+$/
 // 与 @lexical/markdown LINK.importRegExp 逐字一致
 const LINK_IMPORT_RE =
   /(?:\[(.+?)\])(?:\(\s*(?:(?:<((?:\\.|[^<>\n\\])*)>|((?!<)(?:\\[^\s]|\\(?=\s)|\((?:\\[^\s]|[^\s()\\]|\((?:\\[^\s]|[^\s()\\]|\((?:\\[^\s]|[^\s()\\])*\))*\))*\)|[^\s()\\])+))(?:\s+(?:"((?:[^"]*\\")*[^"]*)"|'((?:[^']*\\')*[^']*)'|\(((?:\\.|[^()\\])*)\)))?\s*)?\))/
+/** 行内图片语法（要求 src 非空，避免误吃空图片 `![]()`） */
+const INLINE_IMAGE_RE =
+  /!\[([^\]]*)\]\([ \t]*(?:<([^>\n]*[^\s>\n][^>\n]*)>|((?:[^\s()]|\([^()\n]*\))(?:[^()\n]|\([^()\n]*\))*?))(?:[ \t]+(?:"([^"\n]*)"|'([^'\n]*)'))?[ \t]*\)(\{[^}\n]+\})?/
+const LINK_DEST_TAIL_RE =
+  /^\(\s*(?:(?:<((?:\\.|[^<>\n\\])*)>|((?!<)(?:\\[^\s]|\\(?=\s)|\((?:\\[^\s]|[^\s()\\]|\((?:\\[^\s]|[^\s()\\]|\((?:\\[^\s]|[^\s()\\])*\))*\))*\)|[^\s()\\])+))(?:\s+(?:"((?:[^"]*\\")*[^"]*)"|'((?:[^']*\\')*[^']*)'|\(((?:\\.|[^()\\])*)\)))?\s*)\)/
+
+function matchInlineImage(text: string): RegExpExecArray | null {
+  const search = new RegExp(INLINE_IMAGE_RE.source, 'g')
+  let match: RegExpExecArray | null
+  while ((match = search.exec(text)) !== null) {
+    if (!isEscaped(text, match.index)) return match
+    search.lastIndex = match.index + 1
+  }
+  return null
+}
+
+/**
+ * 平衡括号匹配「链接包裹图片」形态（如 `[![badge](img)](url)` 或多图同链），
+ * 防止普通 LINK 正则在第一个 `]` 处提前截断。
+ */
+function matchLinkedImage(text: string): RegExpExecArray | null {
+  if (!text.includes('![') || !text.includes('](')) return null
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] !== '[' || isEscaped(text, i)) continue
+    if (i > 0 && text[i - 1] === '!') continue
+    if (text[i + 1] === '[' || text[i + 1] === '^') continue
+
+    let depth = 0
+    let closeBracket = -1
+    for (let j = i; j < text.length; j++) {
+      const ch = text[j]
+      if (ch === '\\') {
+        j++
+        continue
+      }
+      if (ch === '[') depth++
+      else if (ch === ']') {
+        depth--
+        if (depth === 0) {
+          closeBracket = j
+          break
+        }
+      }
+    }
+    if (closeBracket === -1) continue
+    if (text[closeBracket + 1] !== '(') continue
+    const label = text.slice(i + 1, closeBracket)
+    if (!matchInlineImage(label)) continue
+
+    const destMatch = LINK_DEST_TAIL_RE.exec(text.slice(closeBracket + 1))
+    if (!destMatch) continue
+    const full = text.slice(i, closeBracket + 1 + destMatch[0].length)
+    const arr = [
+      full,
+      label,
+      destMatch[1],
+      destMatch[2],
+      destMatch[3],
+      destMatch[4],
+      destMatch[5]
+    ] as unknown as RegExpExecArray
+    arr.index = i
+    arr.input = text
+    return arr
+  }
+  return null
+}
 
 function trimBareUrl(raw: string): string {
   let url = raw.replace(BARE_URL_TRAILING_PUNCTUATION, '')
@@ -756,6 +837,9 @@ type TextMatchKind =
   | 'wikiLink'
   | 'sup'
   | 'sub'
+  | 'linkedImage'
+  | 'inlineImage'
+  | 'inlineHtml'
   | 'bareLink'
   | 'link'
   | 'citation'
@@ -790,6 +874,15 @@ function findOutermostTextMatch(text: string): TextMatchFound | null {
   consider('wikiLink', text.match(WIKI_LINK_RE))
   consider('sup', text.match(SUPERSCRIPT_RE))
   consider('sub', text.match(SUBSCRIPT_RE))
+  consider('linkedImage', matchLinkedImage(text))
+  consider('inlineImage', matchInlineImage(text))
+  const inlineHtmlHit = matchInlineHtml(text)
+  if (inlineHtmlHit) {
+    const htmlArr = [inlineHtmlHit.raw] as unknown as RegExpMatchArray
+    htmlArr.index = inlineHtmlHit.startIndex
+    htmlArr.input = text
+    consider('inlineHtml', htmlArr, inlineHtmlHit.endIndex)
+  }
 
   const bareMatch = BARE_URL_REGEXP.exec(text)
   if (bareMatch && bareMatch.index !== undefined) {
@@ -960,6 +1053,50 @@ export function parseInlineSegment(text: string): IrInline[] {
         } else {
           out.push({ kind, text: innerText })
         }
+        break
+      }
+      case 'linkedImage': {
+        const label = match[1]
+        const pointyUrl = match[2]
+        const rawUrl = match[3]
+        const quotedTitle = match[4]
+        const apostrophedTitle = match[5]
+        const parenthesizedTitle = match[6]
+        const linkUrl = unescapeText(pointyUrl ?? rawUrl ?? '')
+        const rawLinkTitle = quotedTitle ?? apostrophedTitle ?? parenthesizedTitle
+        const linkTitle = rawLinkTitle != null ? unescapeText(rawLinkTitle) : undefined
+        const normalized = normalizeWorkbenchLocalFileLink(linkUrl)
+        const finalUrl = normalized ?? linkUrl
+        out.push({
+          kind: 'link',
+          text: parseInlineSegment(label),
+          url: finalUrl,
+          title: linkTitle
+        })
+        break
+      }
+      case 'inlineImage': {
+        const altText = match[1] ?? ''
+        const angleSrc = match[2]
+        const plainSrc = match[3]
+        const src = (angleSrc ?? plainSrc ?? '').trim()
+        const title = match[4] ?? match[5]
+        if (!src) {
+          declined = true
+        } else {
+          out.push({
+            kind: 'img',
+            alt: altText,
+            src,
+            title,
+            angleSrc: angleSrc !== undefined,
+            attrs: match[6]
+          })
+        }
+        break
+      }
+      case 'inlineHtml': {
+        out.push({ kind: 'inlineHtml', raw: match[0] })
         break
       }
       case 'bareLink': {
@@ -1794,6 +1931,27 @@ export function parseMarkdownToIr(body: string): IrParseResult {
         })
         break
       }
+      case 'html-block': {
+        fragments.push({
+          startLine: span.startLine,
+          endLine: span.endLine,
+          build: () => {
+            const htmlLines: string[] = []
+            for (let i = span.startLine; i <= span.endLine; i++) {
+              htmlLines.push(lines[i].text)
+            }
+            return {
+              kind: 'htmlBlock',
+              html: htmlLines.join('\n'),
+              byteStart: 0,
+              byteEnd: 0,
+              rawText: '',
+              gapBefore: ''
+            }
+          }
+        })
+        break
+      }
       case 'file-embed': {
         fragments.push({
           startLine: span.startLine,
@@ -1825,9 +1983,34 @@ export function parseMarkdownToIr(body: string): IrParseResult {
             for (let i = span.startLine; i <= span.endLine; i++) {
               contentLines.push(lines[i].text)
             }
+            const inlines = parseInlineLines(contentLines)
+            // 单行独立链接图片 `[![alt](img)](url)` 升级为 image 块（保留 linkUrl/linkTitle）：
+            // 连续多行无空行徽章（span.startLine !== span.endLine）与文字混排维持段落行内形态。
+            if (span.startLine === span.endLine && inlines.length === 1) {
+              const link = inlines[0]
+              if (link.kind === 'link' && !link.bare && link.text.length === 1) {
+                const img = link.text[0]
+                if (img.kind === 'img') {
+                  return {
+                    kind: 'image',
+                    alt: img.alt,
+                    src: img.src,
+                    ...(img.title !== undefined ? { title: img.title } : {}),
+                    ...(img.angleSrc === true ? { angleSrc: true } : {}),
+                    ...(img.attrs !== undefined ? { attrs: img.attrs } : {}),
+                    linkUrl: link.url,
+                    ...(link.title !== undefined ? { linkTitle: link.title } : {}),
+                    byteStart: 0,
+                    byteEnd: 0,
+                    rawText: '',
+                    gapBefore: ''
+                  }
+                }
+              }
+            }
             return {
               kind: 'paragraph',
-              content: parseInlineLines(contentLines),
+              content: inlines,
               byteStart: 0,
               byteEnd: 0,
               rawText: '',

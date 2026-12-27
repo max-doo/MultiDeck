@@ -12,6 +12,7 @@ import type {
   IrCodeBlock,
   IrFootnoteDefBlock,
   IrHeadingBlock,
+  IrHtmlBlock,
   IrHtmlTableBlock,
   IrImageBlock,
   IrListItemBlock,
@@ -136,9 +137,22 @@ describe('§1.1 上标/下标与行内 HTML', () => {
     expect(serializeIrInline(block.content)).toBe('H<sup>2</sup>O x<sub>1</sub>')
   })
 
-  it('<u>/<span>/<br> 不识别为节点，按普通文本', () => {
-    const block = single('<u>a</u> <span>b</span> c<br>d') as IrParagraphBlock
-    expect(block.content.every((i) => i.kind === 'text')).toBe(true)
+  it('<u>/<span>/<br> 识别为 inlineHtml 并无损序列化', () => {
+    const input = '<u>a</u> <span style="color:red">b</span> c<br>d'
+    const block = single(input) as IrParagraphBlock
+    expect(block.content.filter((i) => i.kind === 'inlineHtml').map((i) => i.raw)).toEqual([
+      '<u>a</u>',
+      '<span style="color:red">b</span>',
+      '<br>'
+    ])
+    expect(serializeIrBlock(block)).toBe(input)
+  })
+
+  it('非白名单/泛型/自动链接尖括号不误判为 inlineHtml', () => {
+    for (const sample of ['<https://example.com>', '<mailto:a@b.com>', 'Promise<T>', 'a < b > c']) {
+      const block = single(sample) as IrParagraphBlock
+      expect(block.content.every((i) => i.kind !== 'inlineHtml'), sample).toBe(true)
+    }
   })
 })
 
@@ -450,8 +464,55 @@ describe('§1.1 图片', () => {
     expect(single('![]()').kind).toBe('paragraph')
   })
 
-  it('行内混排图片语法不成块', () => {
-    expect(single('文字 ![alt](img.png) 混排').kind).toBe('paragraph')
+  it('行内混排图片语法不成块，解析为 img 行内节点并无损往返', () => {
+    const input = '文字 ![alt](img.png) 混排'
+    const block = single(input) as IrParagraphBlock
+    expect(block.kind).toBe('paragraph')
+    const img = block.content.find((i) => i.kind === 'img')
+    expect(img).toMatchObject({ kind: 'img', alt: 'alt', src: 'img.png' })
+    expect(serializeIrBlock(block)).toBe(input)
+  })
+
+  it('独立单行链接图片升级为 image 块（携带 linkUrl/linkTitle）并无损往返', () => {
+    const badge = '[![HN](https://img.shields.io/badge/HN-ff6600)](https://news.ycombinator.com/item?id=1)'
+    const img = single(badge) as IrImageBlock
+    expect(img.kind).toBe('image')
+    expect(img.alt).toBe('HN')
+    expect(img.src).toBe('https://img.shields.io/badge/HN-ff6600')
+    expect(img.linkUrl).toBe('https://news.ycombinator.com/item?id=1')
+    expect(img.linkTitle).toBeUndefined()
+    expect(serializeIrBlock(img)).toBe(badge)
+
+    const withTitle = '[![Video](thumb.png "封面")](https://youtu.be/abc "观看")'
+    const imgWithTitle = single(withTitle) as IrImageBlock
+    expect(imgWithTitle.kind).toBe('image')
+    expect(imgWithTitle.title).toBe('封面')
+    expect(imgWithTitle.linkUrl).toBe('https://youtu.be/abc')
+    expect(imgWithTitle.linkTitle).toBe('观看')
+    expect(serializeIrBlock(imgWithTitle)).toBe(withTitle)
+  })
+
+  it('连续多行无空行徽章与文字混排链接图片仍保留 paragraph 内 link > img', () => {
+    const multi =
+      '[![A](https://a.example/1.svg)](https://a.example) [![B](docs/b.png)](./b.md)'
+    const multiBlock = single(multi) as IrParagraphBlock
+    expect(multiBlock.kind).toBe('paragraph')
+    expect(multiBlock.content.filter((i) => i.kind === 'link')).toHaveLength(2)
+    expect(serializeIrBlock(multiBlock)).toBe(multi)
+
+    const stacked =
+      '[![A](https://a.example/1.svg)](https://a.example)\n[![B](https://b.example/2.svg)](https://b.example)'
+    const stackedBlock = single(stacked) as IrParagraphBlock
+    expect(stackedBlock.kind).toBe('paragraph')
+    expect(stackedBlock.content.filter((i) => i.kind === 'link')).toHaveLength(2)
+    expect(serializeIrBlock(stackedBlock)).toBe(stacked)
+
+    const mixed = '前缀 [![HN](https://img.shields.io/badge/HN-ff6600)](https://news.ycombinator.com/item?id=1)'
+    const mixedBlock = single(mixed) as IrParagraphBlock
+    expect(mixedBlock.kind).toBe('paragraph')
+    const link = mixedBlock.content.find((i) => i.kind === 'link')
+    expect(link && link.kind === 'link' ? link.text[0].kind : '').toBe('img')
+    expect(serializeIrBlock(mixedBlock)).toBe(mixed)
   })
 })
 
@@ -528,8 +589,16 @@ describe('§1.1 HTML 表格块', () => {
     expect(blocks).toHaveLength(1)
   })
 
-  it('其他块级 HTML（<div>）不识别', () => {
-    expect(single('<div>\ncontent\n</div>').kind).toBe('paragraph')
+  it('闭合块级 HTML（<div>）识别为 htmlBlock 并 verbatim 往返', () => {
+    const input = '<div>\ncontent\n</div>'
+    const block = single(input) as IrHtmlBlock
+    expect(block.kind).toBe('htmlBlock')
+    expect(block.html).toBe(input)
+    expect(serializeIrBlock(block)).toBe(input)
+  })
+
+  it('未闭合块级 HTML 安全回退为 paragraph', () => {
+    expect(single('<div>\ncontent').kind).toBe('paragraph')
   })
 })
 

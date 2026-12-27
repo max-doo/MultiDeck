@@ -26,6 +26,7 @@ const BLOCK_ONLY_KINDS = new Set<MarkdownBlockKind>([
   'equationBlock',
   'hr',
   'htmlTable',
+  'htmlBlock',
   'pendingInsert',
   'pendingBar'
 ])

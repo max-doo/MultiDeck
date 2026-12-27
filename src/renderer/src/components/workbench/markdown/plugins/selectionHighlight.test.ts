@@ -462,4 +462,55 @@ describe('块内选区与表格 CellSelection：不触发整块染色', () => {
     )
     expect(contentTypes).toEqual(['equationBlock'])
   })
+
+  it('inlineImage（含 mcLink 嵌套）/ inlineHtml / htmlBlock 覆盖选区高亮 decoration', () => {
+    const editor = BlockNoteEditor.create({
+      schema,
+      initialContent: [
+        {
+          type: 'paragraph',
+          content: [
+            textInline('a'),
+            {
+              type: 'mcLink',
+              props: { href: 'https://example.com', bare: false },
+              content: [{ type: 'inlineImage', props: { src: 'badge.png', alt: 'badge' } }]
+            },
+            textInline('b'),
+            { type: 'inlineHtml', props: { raw: '<kbd>Ctrl</kbd>' } },
+            textInline('c')
+          ]
+        },
+        { type: 'htmlBlock', props: { html: '<div align="center">hi</div>' } },
+        { type: 'paragraph', content: [textInline('end')] }
+      ] as never,
+      _tiptapOptions: { extensions: [markdownSelectionHighlightExtension] } as never
+    }) as unknown as BlockNoteEditor
+    enablePlugins(editor)
+
+    let inlineImgRange: { from: number; to: number } | null = null
+    let inlineHtmlRange: { from: number; to: number } | null = null
+    editorState(editor).doc.descendants((node, pos) => {
+      if (node.type.name === 'inlineImage') inlineImgRange = { from: pos, to: pos + node.nodeSize }
+      if (node.type.name === 'inlineHtml') inlineHtmlRange = { from: pos, to: pos + node.nodeSize }
+      return true
+    })
+    expect(inlineImgRange).not.toBeNull()
+    expect(inlineHtmlRange).not.toBeNull()
+
+    selectRange(editor, inlineImgRange!.from, inlineImgRange!.to)
+    expect(decorationsWithClass(editor, INLINE_CHIP_SELECTED_CLASS)).toMatchObject([
+      { from: inlineImgRange!.from, to: inlineImgRange!.to }
+    ])
+
+    selectRange(editor, inlineHtmlRange!.from, inlineHtmlRange!.to)
+    expect(decorationsWithClass(editor, INLINE_CHIP_SELECTED_CLASS)).toMatchObject([
+      { from: inlineHtmlRange!.from, to: inlineHtmlRange!.to }
+    ])
+
+    selectRange(editor, textPos(editor, 'c'), textPos(editor, 'end') + 1)
+    expect(
+      decorationsWithClass(editor, BLOCK_SELECTION_TINT_CLASS).map((d) => blockContentTypeAt(editor, d.from))
+    ).toEqual(['htmlBlock'])
+  })
 })

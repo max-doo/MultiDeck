@@ -86,9 +86,14 @@ export interface IrCommentInline {
   raw: string
 }
 
+export interface IrInlineHtmlInline {
+  kind: 'inlineHtml'
+  /** 单行行内 HTML 原文（如 `<kbd>Ctrl</kbd>` / `<br>` / `<img src="...">`），逐字节回写 */
+  raw: string
+}
+
 /**
- * 行内图片形态（仅数据完备性保留：图片语法独占行时是 image 块；
- * 行内混排的 `![alt](src)` 在上游模型中无独立语义，按文本导出转义处理）
+ * 行内图片形态（行内混排的 `![alt](src)` 以及嵌套在链接内的 `[![alt](src)](url)`）
  */
 export interface IrImgInline {
   kind: 'img'
@@ -110,6 +115,7 @@ export type IrInline =
   | IrWikiLinkInline
   | IrCitationInline
   | IrCommentInline
+  | IrInlineHtmlInline
   | IrImgInline
 
 // —— 块级内容 ——
@@ -200,6 +206,10 @@ export interface IrImageBlock extends IrBlockBase {
   angleSrc?: boolean
   /** Pandoc 属性串原文（含花括号，如 `{#fig-1 width=50%}`），原样回写 */
   attrs?: string
+  /** 外层包裹链接 URL（独立行 `[![alt](img)](url)` 升级为 image 块时记录，无损往返） */
+  linkUrl?: string
+  /** 外层包裹链接可选标题 */
+  linkTitle?: string
 }
 
 export interface IrEquationBlock extends IrBlockBase {
@@ -222,6 +232,12 @@ export interface IrHrBlock extends IrBlockBase {
 export interface IrHtmlTableBlock extends IrBlockBase {
   kind: 'htmlTable'
   /** 多行 HTML 原文（EOL 归一为 LF），verbatim 回写 */
+  html: string
+}
+
+export interface IrHtmlBlock extends IrBlockBase {
+  kind: 'htmlBlock'
+  /** 块级 HTML 原文（EOL 归一为 LF），verbatim 回写 */
   html: string
 }
 
@@ -248,6 +264,7 @@ export type IrBlock =
   | IrFootnoteDefBlock
   | IrHrBlock
   | IrHtmlTableBlock
+  | IrHtmlBlock
   | IrFileEmbedBlock
 
 /** parseMarkdownToIr 的返回形态 */

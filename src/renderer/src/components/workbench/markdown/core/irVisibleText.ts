@@ -31,9 +31,7 @@ export function irInlineToVisibleText(inlines: readonly IrInline[]): string {
         out += inline.text
         break
       case 'img':
-        // 行内图片在编辑器可见文本口径中按 alt 文本计（混排退化形态）
-        out += inline.alt
-        break
+      case 'inlineHtml':
       case 'inlineEquation':
       case 'footnoteRef':
       case 'wikiLink':
@@ -65,6 +63,7 @@ export function irBlockToVisibleText(block: IrBlock): string {
     case 'equationBlock':
     case 'hr':
     case 'htmlTable':
+    case 'htmlBlock':
     case 'fileEmbed':
       return ''
   }

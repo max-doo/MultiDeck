@@ -110,6 +110,7 @@ export type InputRuleAction =
 
 export type InputRuleId =
   | 'htmlTable'
+  | 'htmlBlock'
   | 'table'
   | 'blockEquation'
   | 'footnoteDef'
@@ -159,6 +160,7 @@ export interface InputRuleSpec {
  */
 export const INPUT_RULE_REGISTRY: readonly InputRuleSpec[] = [
   { id: 'htmlTable', category: 'element', trigger: null, fireOnEnter: false, inert: true },
+  { id: 'htmlBlock', category: 'element', trigger: null, fireOnEnter: false, inert: true },
   { id: 'table', category: 'element', trigger: ' ', fireOnEnter: false },
   { id: 'blockEquation', category: 'multiline', trigger: null, fireOnEnter: false, inert: true },
   { id: 'footnoteDef', category: 'element', trigger: ' ', fireOnEnter: false },

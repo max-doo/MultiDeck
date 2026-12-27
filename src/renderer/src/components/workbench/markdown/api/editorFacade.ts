@@ -227,7 +227,15 @@ interface WalkedBlock {
 }
 
 /** 原子零宽 inline（可见文本零贡献；与 facadeTypes 坐标系定义一致） */
-const ZERO_WIDTH_ATOMS = new Set(['footnoteRef', 'wikiLink', 'citation', 'comment', 'inlineEquation'])
+const ZERO_WIDTH_ATOMS = new Set([
+  'footnoteRef',
+  'wikiLink',
+  'citation',
+  'comment',
+  'inlineEquation',
+  'inlineHtml',
+  'inlineImage'
+])
 /** 换行 inline（贡献一个 \n） */
 const NEWLINE_NODES = new Set(['lineBreak', 'hardBreak'])
 

@@ -380,4 +380,43 @@ describe('experimental_keyboard 声明实证', () => {
       expect(impl.experimental_keyboard, `${name} 应保留 raw 声明`).toBeDefined()
     }
   })
+
+  it('htmlBlock 块与默认块共存并完整往返 props.html', () => {
+    const raw = '<div align="center">\n\n<img src="docs/banner.png" width="800">\n\n</div>'
+    const editor = makeEditor([
+      { type: 'paragraph', content: 'before' },
+      { type: 'htmlBlock', props: { html: raw } },
+      { type: 'paragraph', content: 'after' }
+    ])
+    expect(editor.document.map((b) => b.type)).toEqual(['paragraph', 'htmlBlock', 'paragraph'])
+    const editor2 = roundTrip(editor)
+    expect(looseDoc(editor2)[1].props.html).toBe(raw)
+  })
+
+  it('customImage 支持可选 linkUrl / linkTitle 往返，未设置时 JSON 省略对应键', () => {
+    const editor = makeEditor([
+      {
+        type: 'customImage',
+        props: {
+          src: 'https://img.youtube.com/vi/abc/0.jpg',
+          alt: 'Video',
+          linkUrl: 'https://youtu.be/abc',
+          linkTitle: '观看'
+        }
+      },
+      {
+        type: 'customImage',
+        props: {
+          src: 'local.png',
+          alt: 'Local'
+        }
+      }
+    ])
+    const editor2 = roundTrip(editor)
+    const [linked, plain] = looseDoc(editor2)
+    expect(linked.props.linkUrl).toBe('https://youtu.be/abc')
+    expect(linked.props.linkTitle).toBe('观看')
+    expect('linkUrl' in plain.props).toBe(false)
+    expect('linkTitle' in plain.props).toBe(false)
+  })
 })

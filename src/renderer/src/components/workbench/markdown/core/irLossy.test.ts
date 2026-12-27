@@ -108,8 +108,8 @@ describe('有损形态对照补充（实证探针附加用例）', () => {
     expect(lossyRoundtrip('空链接 []() 与空图片 ![]()')).toBe('空链接 []() 与空图片 !')
   })
 
-  it('行内图片语法 ![alt](img.png) 混排按链接处理并归一本地路径', () => {
-    expect(lossyRoundtrip('x ![alt](img.png) y')).toBe('x ![alt](./img.png) y')
+  it('行内图片语法 ![alt](img.png) 混排现升级为正式 IrImgInline 并无损往返', () => {
+    expect(lossyRoundtrip('x ![alt](img.png) y')).toBe('x ![alt](img.png) y')
   })
 
   it('图片尖括号含空格路径有 title 时恢复尖括号', () => {

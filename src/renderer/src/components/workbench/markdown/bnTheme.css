@@ -159,6 +159,12 @@
   margin-bottom: 24px;
 }
 
+/* 块级 HTML（htmlBlock）：容器自成间距，与代码块同口径 */
+.mc-bn-root .bn-block-outer:has(> .bn-block > .bn-block-content[data-content-type="htmlBlock"]) {
+  margin-top: 8px;
+  margin-bottom: 8px;
+}
+
 /* 自定义 hr 的渲染节点是 .bn-block-content 的 flex 子项；官方 divider 依赖
    `flex: 1` 撑满行宽，这里同样补上，否则宽度塌缩为 0，分隔线不可见。 */
 .mc-bn-root .bn-block-content[data-content-type="hr"] .PlaygroundEditorTheme__hr {
@@ -1118,6 +1124,52 @@
   pointer-events: none;
 }
 
+/* HTML 块：容器内可能包含不透明图片，使用覆盖层与描边统一表现块级选中 */
+.wb-reader-canvas .mc-block-selection-tint [data-content-type="htmlBlock"] .mc-html-block-host::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 6px;
+  background-color: var(--mc-selection-tint);
+  outline: 1.5px solid rgb(var(--color-primary-rgb) / 0.5);
+  pointer-events: none;
+}
+
+.wb-reader-canvas .mc-block-selection-tint .mc-html-block [data-mc-image-src]::after {
+  display: none;
+}
+
+/* 行内图片 / 行内 HTML 原子选区高亮：不透明图片需 ::after 覆盖层才看得见选中态 */
+.wb-reader-canvas .mc-inline-chip-selected[data-inline-content-type="inlineImage"],
+.wb-reader-canvas .mc-inline-chip-selected .mc-inline-img-wrap {
+  position: relative;
+  display: inline-block;
+  border-radius: 4px;
+}
+
+.wb-reader-canvas .mc-inline-chip-selected[data-inline-content-type="inlineImage"]::after,
+.wb-reader-canvas .mc-inline-chip-selected .mc-inline-img-wrap::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 4px;
+  background-color: var(--mc-selection-tint);
+  outline: 1.5px solid rgb(var(--color-primary-rgb) / 0.65);
+  pointer-events: none;
+}
+
+.wb-reader-canvas .mc-inline-chip-selected[data-inline-content-type="inlineHtml"],
+.wb-reader-canvas .mc-inline-chip-selected .mc-inline-html {
+  background-color: var(--mc-selection-tint);
+  border-radius: 3px;
+}
+
+.wb-reader-canvas .mc-inline-chip-selected[data-inline-content-type="inlineHtml"] img,
+.wb-reader-canvas .mc-inline-chip-selected .mc-inline-html img {
+  outline: 1.5px solid rgb(var(--color-primary-rgb) / 0.65);
+  border-radius: 4px;
+}
+
 /* 高亮块：整卡染色（含左侧图标与内边距），块内文字不再画文字级碎块 */
 .wb-reader-canvas .mc-block-selection-tint .mc-callout {
   background-image: linear-gradient(var(--mc-selection-tint), var(--mc-selection-tint));
@@ -1293,4 +1345,227 @@
 .mc-bn-root .bn-editor .bn-block-group .bn-block-outer .bn-block .bn-block-content[data-is-empty-and-focused][data-is-only-empty-block]::after {
   content: "输入 Markdown 或富文本内容，支持使用 #、-、> 等即时补全语法...";
   color: rgb(var(--color-fg-subtle-rgb));
+}
+
+/* ================================ 原生 HTML 块 / 行内 HTML / 行内图片 ================================ */
+.mc-html-block {
+  color: rgb(var(--color-fg-primary-rgb));
+  line-height: 1.6;
+  word-break: break-word;
+}
+
+.mc-html-block > :first-child {
+  margin-top: 0;
+}
+
+.mc-html-block > :last-child {
+  margin-bottom: 0;
+}
+
+/* 覆盖 Tailwind preflight 的 img { display: block }，确保徽章同行排布与 align="center" 生效 */
+.mc-html-block img {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: middle;
+}
+
+.mc-html-block [align="center"],
+.mc-html-block center {
+  text-align: center;
+}
+
+.mc-html-block [align="right"] {
+  text-align: right;
+}
+
+.mc-html-block [align="left"] {
+  text-align: left;
+}
+
+.mc-html-block p {
+  margin: 0.5em 0;
+}
+
+.mc-html-block h1,
+.mc-html-block h2,
+.mc-html-block h3,
+.mc-html-block h4,
+.mc-html-block h5,
+.mc-html-block h6 {
+  font-weight: 600;
+  line-height: 1.3;
+  margin: 0.9em 0 0.45em;
+}
+
+.mc-html-block h1 { font-size: 1.8em; }
+.mc-html-block h2 { font-size: 1.45em; }
+.mc-html-block h3 { font-size: 1.2em; }
+.mc-html-block h4 { font-size: 1.05em; }
+.mc-html-block h5 { font-size: 0.95em; }
+.mc-html-block h6 { font-size: 0.9em; color: rgb(var(--color-fg-muted-rgb)); }
+
+.mc-html-block a {
+  color: rgb(var(--color-primary-rgb));
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+  cursor: default;
+}
+
+[data-workbench-link-cursor='pointer'] .mc-html-block a:hover {
+  cursor: pointer;
+}
+
+/* README 徽章链接：去下划线 + 同行自然换行 */
+.mc-html-block a:has(> img) {
+  display: inline-block;
+  text-decoration: none;
+  margin: 2px;
+  vertical-align: middle;
+}
+
+.mc-html-block ul,
+.mc-html-block ol {
+  margin: 0.5em 0;
+  padding-left: 1.5em;
+}
+
+.mc-html-block ul { list-style-type: disc; }
+.mc-html-block ol { list-style-type: decimal; }
+
+.mc-html-block blockquote {
+  margin: 0.6em 0;
+  padding: 0.25em 0.9em;
+  border-left: 3px solid rgb(var(--color-border-strong-rgb) / var(--color-border-strong-alpha));
+  color: rgb(var(--color-fg-muted-rgb));
+}
+
+.mc-html-block hr {
+  margin: 1em 0;
+  border: 0;
+  border-top: 1px solid rgb(var(--color-border-subtle-rgb) / var(--color-border-subtle-alpha));
+}
+
+.mc-html-block details {
+  margin: 0.6em 0;
+  border: 1px solid rgb(var(--color-border-subtle-rgb) / var(--color-border-subtle-alpha));
+  border-radius: 8px;
+  background-color: rgb(var(--color-surface-subtle-rgb) / var(--color-surface-subtle-alpha));
+  padding: 0.5em 0.85em;
+}
+
+.mc-html-block summary {
+  cursor: pointer;
+  font-weight: 500;
+  color: rgb(var(--color-fg-primary-rgb));
+  user-select: none;
+}
+
+.mc-html-block details[open] > summary {
+  margin-bottom: 0.5em;
+}
+
+.mc-html-block pre {
+  margin: 0.6em 0;
+  padding: 0.7em 0.9em;
+  border-radius: 6px;
+  background-color: rgb(var(--color-surface-code-rgb) / var(--color-surface-code-alpha));
+  overflow-x: auto;
+  font-family: Menlo, Consolas, Monaco, monospace;
+  font-size: 0.88em;
+}
+
+.mc-html-block code {
+  background-color: rgb(var(--color-surface-subtle-rgb) / var(--color-surface-subtle-alpha));
+  border-radius: 3px;
+  padding: 1px 4px;
+  font-family: Menlo, Consolas, Monaco, monospace;
+  font-size: 0.9em;
+}
+
+.mc-html-block pre code {
+  background-color: transparent;
+  padding: 0;
+  font-size: inherit;
+}
+
+.mc-html-block table {
+  border-collapse: collapse;
+  margin: 0.6em 0;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.mc-html-block th,
+.mc-html-block td {
+  border: 1px solid rgb(var(--color-border-strong-rgb) / var(--color-border-strong-alpha));
+  padding: 6px 10px;
+}
+
+.mc-html-block th {
+  background-color: rgb(var(--color-surface-subtle-rgb) / var(--color-surface-subtle-alpha));
+  font-weight: 600;
+}
+
+.mc-html-block kbd,
+.mc-inline-html kbd {
+  display: inline-block;
+  padding: 1px 5px;
+  font-family: Menlo, Consolas, Monaco, monospace;
+  font-size: 0.85em;
+  line-height: 1.25;
+  color: rgb(var(--color-fg-primary-rgb));
+  background-color: rgb(var(--color-surface-subtle-rgb) / var(--color-surface-subtle-alpha));
+  border: 1px solid rgb(var(--color-border-strong-rgb) / var(--color-border-strong-alpha));
+  border-radius: 4px;
+  box-shadow: 0 1px 0 rgb(var(--color-border-strong-rgb) / var(--color-border-strong-alpha));
+}
+
+.mc-html-block mark,
+.mc-inline-html mark {
+  --wb-highlight-bg: rgb(var(--color-highlight-rgb) / 0.55);
+  background: var(--wb-highlight-bg);
+  color: rgb(var(--color-on-highlight-rgb));
+  border-radius: 2px;
+  padding: 0 2px;
+}
+
+.mc-inline-html u,
+.mc-html-block u {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.mc-inline-html del,
+.mc-inline-html s,
+.mc-html-block del,
+.mc-html-block s {
+  text-decoration: line-through;
+}
+
+.mc-inline-html small,
+.mc-html-block small {
+  font-size: 0.875em;
+}
+
+.mc-inline-html a {
+  color: rgb(var(--color-primary-rgb));
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+}
+
+.mc-inline-html img,
+.mc-inline-img {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: middle;
+  margin: 0 2px;
+}
+
+/* 含行内图片的链接（如徽章 / 视频封面）：移除文本下划线并保持同行排布 */
+.mc-bn-root [data-inline-content-type='mcLink']:has(.mc-inline-img) {
+  text-decoration: none;
+  display: inline-block;
+  vertical-align: middle;
 }

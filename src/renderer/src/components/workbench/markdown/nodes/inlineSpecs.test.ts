@@ -6,6 +6,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { BlockNoteEditor, BlockNoteSchema, defaultBlockSpecs, defaultInlineContentSpecs, defaultStyleSpecs } from '@blocknote/core'
 import { createCustomBlockSpecs, createCustomInlineContentSpecs } from './index'
+import { createMarkdownBnExtensions } from '../core/irBlockNote'
 import { enablePlugins } from './testHelpers'
 
 // workbenchStore 的 window.api 副作用在 Node harness 不存在，见 blockSpecs.test.ts 同注释
@@ -262,5 +263,93 @@ describe('insertInlineContent 编程插入', () => {
     const content = editor.document[0].content as Array<{ type: string; text?: string }>
     expect(content.filter((c) => c.type === 'inlineEquation').length).toBe(1)
     expect((content[content.length - 1].text ?? '').endsWith('!')).toBe(true)
+  })
+})
+
+describe('inlineHtml / inlineImage / mcLink 嵌套 inlineImage', () => {
+  const fullExt = createMarkdownBnExtensions()
+  const fullSchema = BlockNoteSchema.create({
+    blockSpecs: {
+      ...defaultBlockSpecs,
+      ...createCustomBlockSpecs(),
+      ...fullExt.blockOverrides
+    },
+    inlineContentSpecs: {
+      ...defaultInlineContentSpecs,
+      ...createCustomInlineContentSpecs(),
+      ...fullExt.inlineContent
+    },
+    styleSpecs: {
+      ...defaultStyleSpecs,
+      ...fullExt.styles
+    }
+  })
+
+  it('inlineHtml 与 inlineImage 在段落内共存并完整往返 props', () => {
+    const editor = BlockNoteEditor.create({
+      schema: fullSchema,
+      initialContent: [
+        {
+          type: 'paragraph',
+          content: [
+            { type: 'inlineHtml', props: { raw: '<kbd>Ctrl</kbd>' } },
+            ' + ',
+            { type: 'inlineHtml', props: { raw: '<br>' } },
+            {
+              type: 'inlineImage',
+              props: { src: 'docs/badge.png', alt: 'badge', title: 't', attrs: '{width=120}', angleSrc: true }
+            }
+          ]
+        }
+      ] as never
+    })
+    const json = JSON.parse(JSON.stringify(editor.document))
+    const editor2 = BlockNoteEditor.create({ schema: fullSchema, initialContent: json as never })
+    const content = editor2.document[0].content as Array<{ type: string; props?: Record<string, unknown> }>
+    expect(content.find((c) => c.type === 'inlineHtml')?.props?.raw).toBe('<kbd>Ctrl</kbd>')
+    const img = content.find((c) => c.type === 'inlineImage')
+    expect(img?.props).toEqual({
+      src: 'docs/badge.png',
+      alt: 'badge',
+      title: 't',
+      attrs: '{width=120}',
+      angleSrc: true
+    })
+  })
+
+  it('mcLink 嵌套 inlineImage（[![badge](img)](url) 形态）往返不丢 props', () => {
+    const editor = BlockNoteEditor.create({
+      schema: fullSchema,
+      initialContent: [
+        {
+          type: 'paragraph',
+          content: [
+            {
+              type: 'mcLink',
+              props: { href: 'https://news.ycombinator.com/item?id=1', bare: false },
+              content: [
+                {
+                  type: 'inlineImage',
+                  props: { src: 'https://img.shields.io/badge/HN-ff6600', alt: 'HN' }
+                }
+              ]
+            }
+          ]
+        }
+      ] as never
+    })
+    const json = JSON.parse(JSON.stringify(editor.document))
+    const editor2 = BlockNoteEditor.create({ schema: fullSchema, initialContent: json as never })
+    const link = (editor2.document[0].content as Array<{
+      type: string
+      props?: Record<string, unknown>
+      content?: Array<{ type: string; props?: Record<string, unknown> }>
+    }>)[0]
+    expect(link.type).toBe('mcLink')
+    expect(link.props?.href).toBe('https://news.ycombinator.com/item?id=1')
+    expect(link.content).toHaveLength(1)
+    expect(link.content?.[0].type).toBe('inlineImage')
+    expect(link.content?.[0].props?.src).toBe('https://img.shields.io/badge/HN-ff6600')
+    expect(link.content?.[0].props?.alt).toBe('HN')
   })
 })

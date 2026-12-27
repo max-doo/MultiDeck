@@ -15,6 +15,7 @@
 // —— 自定义块 spec（契约命名冻结） ——
 export { footnoteDefBlockSpec, footnoteDefConfig, FootnoteDefRender } from './footnoteDefBlock'
 export { htmlTableBlockSpec, htmlTableConfig, HtmlTableRender } from './htmlTableBlock'
+export { htmlBlockSpec, htmlBlockConfig, HtmlBlockRender } from './htmlBlock'
 export { hrBlockSpec, hrConfig, HrRender } from './hrBlock'
 export { customImageBlockSpec, customImageConfig, CustomImageRender } from './customImageBlock'
 export { fileEmbedBlockSpec, fileEmbedConfig, FileEmbedRender } from './fileEmbedBlock'
@@ -38,6 +39,8 @@ export { citationInlineSpec, citationConfig, CitationRender, commentInlineSpec, 
 export { inlineEquationInlineSpec, inlineEquationConfig, InlineEquationRender } from './inlineEquationInline'
 export { supInlineSpec, supConfig, SupRender, subInlineSpec, subConfig, SubRender } from './scriptInlines'
 export { lineBreakInlineSpec, lineBreakConfig, LineBreakRender } from './lineBreakInline'
+export { inlineHtmlInlineSpec, inlineHtmlConfig, InlineHtmlRender } from './inlineHtmlInline'
+export { inlineImageInlineSpec, inlineImageConfig, InlineImageRender } from './inlineImageInline'
 
 // —— 纯逻辑层 ——
 export * from './footnoteNumbering'
@@ -45,10 +48,12 @@ export * from './wikiLinkResolution'
 export * from './citationRegex'
 export * from './imageSourceUtils'
 export * from './fileEmbedUtils'
+export * from './htmlBlockUtils'
 export { renderKatex } from './katexRender'
 
 import { footnoteDefBlockSpec } from './footnoteDefBlock'
 import { htmlTableBlockSpec } from './htmlTableBlock'
+import { htmlBlockSpec } from './htmlBlock'
 import { hrBlockSpec } from './hrBlock'
 import { customImageBlockSpec } from './customImageBlock'
 import { fileEmbedBlockSpec } from './fileEmbedBlock'
@@ -61,6 +66,8 @@ import { citationInlineSpec, commentInlineSpec } from './verbatimInlines'
 import { inlineEquationInlineSpec } from './inlineEquationInline'
 import { subInlineSpec, supInlineSpec } from './scriptInlines'
 import { lineBreakInlineSpec } from './lineBreakInline'
+import { inlineHtmlInlineSpec } from './inlineHtmlInline'
+import { inlineImageInlineSpec } from './inlineImageInline'
 
 /**
  * 全部自定义块 spec 集（键名 = 契约冻结 spec 键）。
@@ -71,6 +78,7 @@ export function createCustomBlockSpecs() {
   return {
     footnoteDef: footnoteDefBlockSpec(),
     htmlTable: htmlTableBlockSpec(),
+    htmlBlock: htmlBlockSpec(),
     hr: hrBlockSpec(),
     customImage: customImageBlockSpec(),
     fileEmbed: fileEmbedBlockSpec(),
@@ -91,6 +99,8 @@ export function createCustomInlineContentSpecs() {
     inlineEquation: inlineEquationInlineSpec,
     sup: supInlineSpec,
     sub: subInlineSpec,
-    lineBreak: lineBreakInlineSpec
+    lineBreak: lineBreakInlineSpec,
+    inlineHtml: inlineHtmlInlineSpec,
+    inlineImage: inlineImageInlineSpec
   }
 }

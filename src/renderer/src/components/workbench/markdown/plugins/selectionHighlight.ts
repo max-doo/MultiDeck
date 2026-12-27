@@ -31,7 +31,12 @@ import { CellSelection } from '@tiptap/pm/tables'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
 
 /** 参与整块底色高亮的行内 chip 节点名 */
-const CHIP_NODE_TYPES: ReadonlySet<string> = new Set(['wikiLink', 'inlineEquation'])
+const CHIP_NODE_TYPES: ReadonlySet<string> = new Set([
+  'wikiLink',
+  'inlineEquation',
+  'inlineImage',
+  'inlineHtml'
+])
 
 /** 选区命中时整块底色高亮、块内不画文字级选区的块类型 */
 const BLOCK_TINT_TYPES: ReadonlySet<string> = new Set([
@@ -39,6 +44,7 @@ const BLOCK_TINT_TYPES: ReadonlySet<string> = new Set([
   'equationBlock',
   'codeBlock',
   'customImage',
+  'htmlBlock',
   'callout',
   'table'
 ])

@@ -325,8 +325,12 @@ export function serializeIrInline(inlines: IrInline[]): string {
         output.push(inline.raw)
         break
       }
+      case 'inlineHtml': {
+        output.push(inline.raw)
+        break
+      }
       case 'img': {
-        output.push(serializeImageSyntax(inline.alt, inline.src, inline.title, inline.attrs))
+        output.push(serializeInlineImageSyntax(inline.alt, inline.src, inline.title, inline.angleSrc, inline.attrs))
         break
       }
       case 'link': {
@@ -387,6 +391,18 @@ function flattenPlainText(inlines: IrInline[]): string | null {
 
 function serializeImageSyntax(alt: string, src: string, title: string | undefined, attrs: string | undefined): string {
   const formattedSrc = title !== undefined && /\s/.test(src) ? `<${src}>` : src
+  const titlePart = title !== undefined ? ` "${title.replace(/"/g, '\\"')}"` : ''
+  return `![${alt}](${formattedSrc}${titlePart})${attrs ?? ''}`
+}
+
+function serializeInlineImageSyntax(
+  alt: string,
+  src: string,
+  title: string | undefined,
+  angleSrc: boolean | undefined,
+  attrs: string | undefined
+): string {
+  const formattedSrc = angleSrc === true || /\s/.test(src) ? `<${src}>` : src
   const titlePart = title !== undefined ? ` "${title.replace(/"/g, '\\"')}"` : ''
   return `![${alt}](${formattedSrc}${titlePart})${attrs ?? ''}`
 }
@@ -571,8 +587,16 @@ export function serializeIrBlock(block: IrBlock): string {
     case 'table':
       return serializeTable(block)
 
-    case 'image':
+    case 'image': {
+      if (block.linkUrl !== undefined) {
+        const innerImg = serializeInlineImageSyntax(block.alt, block.src, block.title, block.angleSrc, block.attrs)
+        const url = serializeLinkUrl(block.linkUrl)
+        return block.linkTitle != null
+          ? `[${innerImg}](${url} "${serializeLinkTitle(block.linkTitle)}")`
+          : `[${innerImg}](${url})`
+      }
       return serializeImageSyntax(block.alt, block.src, block.title, block.attrs)
+    }
 
     case 'equationBlock': {
       // 空公式：上游 export 返回 null 后装饰节点按 getTextContent 兜底为空串（实证 eq-empty-block）
@@ -589,6 +613,9 @@ export function serializeIrBlock(block: IrBlock): string {
       return block.hrMarker ?? '---'
 
     case 'htmlTable':
+      return block.html
+
+    case 'htmlBlock':
       return block.html
 
     case 'fileEmbed':

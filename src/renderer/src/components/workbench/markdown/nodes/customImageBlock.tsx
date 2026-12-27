@@ -16,7 +16,9 @@ import { useEffect, useState } from 'react'
 import type { ReactCustomBlockRenderProps } from '@blocknote/react'
 import { createReactBlockSpec } from '@blocknote/react'
 import { useWorkbenchStore } from '../../../../store/workbenchStore'
+import { useWorkbenchPaneStoreApi } from '../../../../store/workbenchPaneContext'
 import { AppIcon } from '../../../icons/AppIcon'
+import { openWorkbenchHtmlHref } from './htmlLinkNavigation'
 import { classifyImageSource, resolveWorkbenchImageSource } from './imageSourceUtils'
 
 export const customImageConfig = {
@@ -26,7 +28,9 @@ export const customImageConfig = {
     alt: { default: '' },
     title: { default: undefined, type: 'string' as const },
     attrs: { default: undefined, type: 'string' as const },
-    angleSrc: { default: undefined, type: 'boolean' as const }
+    angleSrc: { default: undefined, type: 'boolean' as const },
+    linkUrl: { default: undefined, type: 'string' as const },
+    linkTitle: { default: undefined, type: 'string' as const }
   },
   content: 'none' as const
 }
@@ -35,8 +39,11 @@ export function CustomImageRender(props: ReactCustomBlockRenderProps<typeof cust
   const src = props.block.props.src
   const alt = props.block.props.alt
   const title = props.block.props.title
+  const linkUrl = props.block.props.linkUrl
+  const linkTitle = props.block.props.linkTitle
   const workspacePath = useWorkbenchStore((s) => s.workspacePath)
   const activeFilePath = useWorkbenchStore((s) => s.activeFilePath)
+  const wbStoreApi = useWorkbenchPaneStoreApi()
 
   const [thumb, setThumb] = useState<string | null>(null)
   const [loadError, setLoadError] = useState(false)
@@ -73,6 +80,23 @@ export function CustomImageRender(props: ReactCustomBlockRenderProps<typeof cust
       data-mc-image-src={src}
       data-mc-image-alt={alt}
       data-mc-image-title={title}
+      data-mc-image-link-url={linkUrl}
+      data-mc-image-link-title={linkTitle}
+      onClick={(event) => {
+        if (!linkUrl) return
+        // 普通左键不拦截，交由 BlockNote 原生选中整块；仅 Ctrl/Cmd+点击 打开目标链接
+        if (event.ctrlKey || event.metaKey) {
+          event.preventDefault()
+          event.stopPropagation()
+          openWorkbenchHtmlHref(linkUrl, wbStoreApi)
+        }
+      }}
+      onAuxClick={(event) => {
+        if (!linkUrl || event.button !== 1) return
+        event.preventDefault()
+        event.stopPropagation()
+        openWorkbenchHtmlHref(linkUrl, wbStoreApi)
+      }}
     >
       {oversized ? (
         <div className="flex select-none items-center gap-2 rounded-lg border border-dashed border-warning/40 bg-warning-tint/10 px-4 py-3 text-body text-warning">

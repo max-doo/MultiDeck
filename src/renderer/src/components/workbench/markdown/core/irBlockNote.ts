@@ -316,19 +316,21 @@ export function irInlineToBn(inline: IrInline): BnJsonInline[] {
           content: [{ type: 'text', text: inline.raw, styles: {} }]
         }
       ]
-    case 'img': {
-      // 行内图片在 IR 契约中无编辑器语义（历史现状即按文本转义导出）；
-      // 适配层降级为文本节点，字节责任由序列化层的转义规则承担
-      const alt = inline.alt
-      const src = inline.src
+    case 'inlineHtml':
+      return [{ type: 'inlineHtml', props: { raw: inline.raw } }]
+    case 'img':
       return [
         {
-          type: 'text',
-          text: `![${alt}](${src})`,
-          styles: {}
+          type: 'inlineImage',
+          props: {
+            src: inline.src,
+            alt: inline.alt,
+            ...(inline.title !== undefined ? { title: inline.title } : {}),
+            ...(inline.attrs !== undefined ? { attrs: inline.attrs } : {}),
+            ...(inline.angleSrc === true ? { angleSrc: true } : {})
+          }
         }
       ]
-    }
   }
 }
 
@@ -415,7 +417,9 @@ export function irBlockToBnJson(block: IrBlock): BnJsonBlock {
           src: block.src,
           ...(block.title !== undefined ? { title: block.title } : {}),
           ...(block.attrs !== undefined ? { attrs: block.attrs } : {}),
-          ...(block.angleSrc === true ? { angleSrc: true } : {})
+          ...(block.angleSrc === true ? { angleSrc: true } : {}),
+          ...(block.linkUrl !== undefined ? { linkUrl: block.linkUrl } : {}),
+          ...(block.linkTitle !== undefined ? { linkTitle: block.linkTitle } : {})
         }
       }
     case 'equationBlock':
@@ -431,6 +435,8 @@ export function irBlockToBnJson(block: IrBlock): BnJsonBlock {
       return { type: 'hr', props: { marker: block.hrMarker ?? '---' } }
     case 'htmlTable':
       return { type: 'htmlTable', props: { html: block.html } }
+    case 'htmlBlock':
+      return { type: 'htmlBlock', props: { html: block.html } }
     case 'fileEmbed':
       return {
         type: 'fileEmbed',
@@ -644,6 +650,19 @@ export function bnInlineToIr(inline: BnJsonInline): IrInline[] {
       return [{ kind: 'citation', raw: str(props.raw) }]
     case 'comment':
       return [{ kind: 'comment', raw: flattenBnInlineText(node.content) }]
+    case 'inlineHtml':
+      return [{ kind: 'inlineHtml', raw: str(props.raw) }]
+    case 'inlineImage':
+      return [
+        {
+          kind: 'img',
+          src: str(props.src),
+          alt: str(props.alt),
+          ...(typeof props.title === 'string' ? { title: props.title } : {}),
+          ...(typeof props.attrs === 'string' ? { attrs: props.attrs } : {}),
+          ...(props.angleSrc === true ? { angleSrc: true } : {})
+        }
+      ]
     default:
       // 未知 inline：尽力提取文本，避免静默丢内容
       if (node.content !== undefined) {
@@ -879,6 +898,8 @@ export function bnBlockToIr(block: BnJsonBlock): IrBlock {
         ...(typeof props.title === 'string' ? { title: props.title } : {}),
         angleSrc: props.angleSrc === true ? true : undefined,
         ...(typeof props.attrs === 'string' ? { attrs: props.attrs } : {}),
+        ...(typeof props.linkUrl === 'string' ? { linkUrl: props.linkUrl } : {}),
+        ...(typeof props.linkTitle === 'string' ? { linkTitle: props.linkTitle } : {}),
         ...base
       }
     }
@@ -912,6 +933,8 @@ export function bnBlockToIr(block: BnJsonBlock): IrBlock {
     }
     case 'htmlTable':
       return { kind: 'htmlTable', html: str(props.html), ...base }
+    case 'htmlBlock':
+      return { kind: 'htmlBlock', html: str(props.html), ...base }
     case 'fileEmbed':
       return {
         kind: 'fileEmbed',
@@ -1319,6 +1342,30 @@ export function createVanillaFreezeTableSpecs() {
           content: 'none'
         },
         { render: makeStubRender('br') as never }
+      ),
+      inlineHtml: createInlineContentSpec(
+        {
+          type: 'inlineHtml',
+          propSchema: {
+            raw: { default: '' }
+          },
+          content: 'none'
+        },
+        { render: makeStubRender('span') as never }
+      ),
+      inlineImage: createInlineContentSpec(
+        {
+          type: 'inlineImage',
+          propSchema: {
+            src: { default: '' },
+            alt: { default: '' },
+            title: { default: undefined, type: 'string' as const },
+            attrs: { default: undefined, type: 'string' as const },
+            angleSrc: { default: undefined, type: 'boolean' as const }
+          },
+          content: 'none'
+        },
+        { render: makeStubRender('img') as never }
       )
     },
     blocks: {
@@ -1333,6 +1380,14 @@ export function createVanillaFreezeTableSpecs() {
       htmlTable: createBlockSpec(
         {
           type: 'htmlTable',
+          propSchema: { html: { default: '' } },
+          content: 'none'
+        },
+        { render: makeStubRender('div') as never }
+      )(),
+      htmlBlock: createBlockSpec(
+        {
+          type: 'htmlBlock',
           propSchema: { html: { default: '' } },
           content: 'none'
         },
@@ -1354,7 +1409,9 @@ export function createVanillaFreezeTableSpecs() {
             alt: { default: '' },
             title: { default: undefined, type: 'string' as const },
             attrs: { default: undefined, type: 'string' as const },
-            angleSrc: { default: undefined, type: 'boolean' as const }
+            angleSrc: { default: undefined, type: 'boolean' as const },
+            linkUrl: { default: undefined, type: 'string' as const },
+            linkTitle: { default: undefined, type: 'string' as const }
           },
           content: 'none'
         },

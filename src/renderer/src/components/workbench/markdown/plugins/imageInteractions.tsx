@@ -17,9 +17,10 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useBlockNoteEditor, useEditorDOMElement } from '@blocknote/react'
 import { useWorkbenchStore } from '../../../../store/workbenchStore'
-import { useSurfaceActive } from '../../../../store/workbenchPaneContext'
+import { useSurfaceActive, useWorkbenchPaneStoreApi } from '../../../../store/workbenchPaneContext'
 import { AppIcon } from '../../../icons/AppIcon'
 import WorkbenchImageLightbox, { type LightboxImageItem } from '../../WorkbenchImageLightbox'
+import { openWorkbenchHtmlHref } from '../nodes/htmlLinkNavigation'
 import { useReaderScopeAttributes } from '../darkCanvasContext'
 import { classifyImageSource, resolveDocRelativePath, resolveWorkbenchImageSource } from '../../workbenchImageUtils'
 
@@ -28,6 +29,8 @@ interface ImageTarget {
   src: string
   alt: string
   title?: string
+  linkUrl?: string
+  embedded?: boolean
 }
 
 interface ImageMenuState {
@@ -56,13 +59,16 @@ function readImageTarget(el: HTMLElement): ImageTarget | null {
     blockId: blockIdOfImageElement(el) ?? '',
     src,
     alt: el.getAttribute('data-mc-image-alt') ?? '',
-    title: el.getAttribute('data-mc-image-title') ?? undefined
+    title: el.getAttribute('data-mc-image-title') ?? undefined,
+    linkUrl: el.getAttribute('data-mc-image-link-url') ?? undefined,
+    embedded: el.getAttribute('data-mc-image-embedded') === 'true'
   }
 }
 
 export function MarkdownImageInteractions(): JSX.Element | null {
   const editor = useBlockNoteEditor()
   const editorDom = useEditorDOMElement(editor)
+  const wbStoreApi = useWorkbenchPaneStoreApi()
   const activeFilePath = useWorkbenchStore((s) => s.activeFilePath)
   const surfaceActive = useSurfaceActive()
   const workspacePath = useWorkbenchStore((s) => s.workspacePath)
@@ -370,12 +376,17 @@ export function MarkdownImageInteractions(): JSX.Element | null {
       const hovered = root.querySelector('[data-mc-image-src]:hover')
       if (hovered instanceof HTMLElement) {
         const target = readImageTarget(hovered)
-        const img = hovered.querySelector('img')
+        const img = hovered.matches('img') ? hovered : hovered.querySelector('img')
         if (target && img) {
+          const rect = hovered.getBoundingClientRect()
+          if (target.embedded && (rect.width < 96 || rect.height < 64)) {
+            setHover(null)
+            return
+          }
           const kind = classifyImageSource(target.src)
           const external = kind === 'remote' || (kind === 'local' && Boolean(resolveDocRelativePath(activeFilePath, target.src)))
           const revealInTree = kind === 'local' && Boolean(resolveDocRelativePath(activeFilePath, target.src))
-          setHover({ target, rect: hovered.getBoundingClientRect(), canOpenExternal: external, canRevealInTree: revealInTree })
+          setHover({ target, rect, canOpenExternal: external, canRevealInTree: revealInTree })
           return
         }
       }
@@ -486,6 +497,21 @@ export function MarkdownImageInteractions(): JSX.Element | null {
             >
               <AppIcon name="zoom_in" size={14} />
             </button>
+            {hover.target.linkUrl && (
+              <button
+                type="button"
+                onClick={(event) => {
+                  event.stopPropagation()
+                  if (hover.target.linkUrl) openWorkbenchHtmlHref(hover.target.linkUrl, wbStoreApi)
+                  setHover(null)
+                }}
+                className="w-6 h-6 flex items-center justify-center rounded hover:bg-overlay-control-hover transition-colors"
+                title={`打开目标链接 (${hover.target.linkUrl})`}
+                aria-label="打开目标链接"
+              >
+                <AppIcon name="link" size={14} />
+              </button>
+            )}
             {hover.canOpenExternal && (
               <button
                 type="button"
@@ -502,7 +528,8 @@ export function MarkdownImageInteractions(): JSX.Element | null {
                 <AppIcon name="open_in_new" size={14} />
               </button>
             )}
-            {classifyImageSource(hover.target.src) === 'remote' &&
+            {!hover.target.embedded &&
+              classifyImageSource(hover.target.src) === 'remote' &&
               (() => {
                 const key = hover.target.blockId || hover.target.src
                 const saving = savingKey === key
@@ -572,6 +599,21 @@ export function MarkdownImageInteractions(): JSX.Element | null {
                 查看大图
               </button>
             )}
+            {menuTarget.linkUrl && (
+              <button
+                type="button"
+                role="menuitem"
+                className="flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left font-medium text-fg-primary transition-colors hover:bg-surface-subtle"
+                onClick={() => {
+                  const linkUrl = menuTarget.linkUrl
+                  setMenu(null)
+                  if (linkUrl) openWorkbenchHtmlHref(linkUrl, wbStoreApi)
+                }}
+              >
+                <AppIcon name="link" size={16} className="shrink-0 text-fg-muted" />
+                打开目标链接
+              </button>
+            )}
             {canOpenExternal && (
               <button
                 type="button"
@@ -587,7 +629,7 @@ export function MarkdownImageInteractions(): JSX.Element | null {
                 {menuSourceKind === 'remote' ? '在浏览器中打开' : '在系统程序中打开'}
               </button>
             )}
-            {menuSourceKind === 'remote' && (
+            {!menuTarget.embedded && menuSourceKind === 'remote' && (
               <button
                 type="button"
                 role="menuitem"
@@ -645,20 +687,39 @@ export function MarkdownImageInteractions(): JSX.Element | null {
               <AppIcon name="content_copy" size={16} className="shrink-0 text-fg-muted" />
               复制图片地址
             </button>
-            <div className="my-1 border-t border-border-subtle" />
-            <button
-              type="button"
-              role="menuitem"
-              className="flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left font-medium text-danger transition-colors hover:bg-danger/10"
-              onClick={() => {
-                const target = menuTarget
-                setMenu(null)
-                removeImageBlock(target)
-              }}
-            >
-              <AppIcon name="delete" size={16} className="shrink-0" />
-              删除图片
-            </button>
+            {menuTarget.linkUrl && (
+              <button
+                type="button"
+                role="menuitem"
+                className="flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left font-medium text-fg-primary transition-colors hover:bg-surface-subtle"
+                onClick={() => {
+                  const linkUrl = menuTarget.linkUrl
+                  setMenu(null)
+                  if (linkUrl) void navigator.clipboard.writeText(linkUrl)
+                }}
+              >
+                <AppIcon name="content_copy" size={16} className="shrink-0 text-fg-muted" />
+                复制目标链接
+              </button>
+            )}
+            {!menuTarget.embedded && (
+              <>
+                <div className="my-1 border-t border-border-subtle" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left font-medium text-danger transition-colors hover:bg-danger/10"
+                  onClick={() => {
+                    const target = menuTarget
+                    setMenu(null)
+                    removeImageBlock(target)
+                  }}
+                >
+                  <AppIcon name="delete" size={16} className="shrink-0" />
+                  删除图片
+                </button>
+              </>
+            )}
           </div>,
           document.body
         )}

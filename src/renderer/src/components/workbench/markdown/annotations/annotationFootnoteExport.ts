@@ -77,6 +77,7 @@ const EXCLUDED_BLOCK_TYPES = new Set([
   'codeBlock',
   'customImage',
   'htmlTable',
+  'htmlBlock',
   'equationBlock',
   'fileEmbed',
   'pendingInsert',
