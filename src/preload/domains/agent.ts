@@ -29,6 +29,7 @@ export const agentApi = {
       model?: string
       pinned?: boolean
       isRunning?: boolean
+      runStartedAt?: number
       pendingApprovalCount?: number
       parentSessionId?: string
       parentSessionTitle?: string

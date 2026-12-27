@@ -1812,9 +1812,18 @@ ipcMain.handle('workbench:git-abort-merge', async (_event, payload: { workspaceR
     }
 })
 
-ipcMain.handle('workbench:git-push', async (_event, payload: { workspaceRoot: string; setUpstream?: boolean }) => {
+ipcMain.handle('workbench:git-push', async (event, payload: { workspaceRoot: string; setUpstream?: boolean; operationId?: string }) => {
     try {
-        const data = await gitPush(payload.workspaceRoot, Boolean(payload.setUpstream))
+        const data = await gitPush(payload.workspaceRoot, Boolean(payload.setUpstream), (progress) => {
+            if (payload.operationId && !event.sender.isDestroyed()) {
+                // A destroyed or reloaded window must not interrupt an actual Git process.
+                try {
+                    event.sender.send('workbench:git-push-progress', {
+                        ...progress, operationId: payload.operationId, workspaceRoot: payload.workspaceRoot
+                    })
+                } catch { /* the progress consumer is gone */ }
+            }
+        })
         return { success: true, data }
     } catch (err: unknown) {
         const error = err instanceof Error ? err.message : String(err)

@@ -453,6 +453,7 @@ export interface MindmapFileSyncHooks {
   relativePath: string
   refresh: () => Promise<{ files: Record<string, { state: MindmapFileState; reason?: MindmapFileReason; relativePath?: string }>; unreadable: string[]; overflow: boolean } | null>
   revealFile: (mindmapId: string) => Promise<boolean>
+  openGraphicTarget?: (relativePath: string) => void
 }
 
 export default function ConversationMindmapPanel({ source, conversation: fixedConversation, initialMapId, onOpenMubu, onClose, draggableHeader, onDragStart, onViewSource, materialProvider, variant = 'conversation', fileSyncHooks, selectionPreview, onSelectionGenerated, headerLeading, headerActions, onOpenSourceUrl }: {
@@ -1065,6 +1066,16 @@ export default function ConversationMindmapPanel({ source, conversation: fixedCo
                       drafts.get(activeMap.id)?.markdown || activeMap.markdown,
                       drafts.get(activeMap.id)?.title || activeMap.title
                     )
+                  }
+                })}
+
+                {variant === 'document' && fileSyncHooks?.openGraphicTarget && fileStates[activeMap.id]?.relativePath && renderItem({
+                  icon: 'open_in_new',
+                  label: '在图示面板打开',
+                  onClick: () => {
+                    close()
+                    const path = fileStates[activeMap.id]?.relativePath
+                    if (path) fileSyncHooks.openGraphicTarget?.(path)
                   }
                 })}
 

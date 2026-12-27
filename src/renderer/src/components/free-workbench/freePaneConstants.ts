@@ -64,7 +64,7 @@ export const FREE_PANE_TYPE_META: Record<FreePaneType, FreePaneTypeMeta> = {
     badgeClass: 'bg-accent-cyan/10 text-accent-cyan'
   },
   mindmap: {
-    label: '导图',
+    label: '图示',
     icon: 'diagram_flow_horizontal',
     iconColorClass: 'text-accent-indigo',
     badgeClass: 'bg-accent-indigo/10 text-accent-indigo'
@@ -86,7 +86,7 @@ export function getFreePaneTitle(pane: FreePaneState): string {
   }
   if (pane.type === 'agent') return '本地 Agent'
   if (pane.type === 'file') return '文件工作区'
-  if (pane.type === 'mindmap') return '思维导图'
+  if (pane.type === 'mindmap') return '图示面板'
   if (pane.type === 'terminal') return '终端'
   return '浏览器面板'
 }

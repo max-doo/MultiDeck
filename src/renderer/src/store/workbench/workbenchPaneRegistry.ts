@@ -109,7 +109,7 @@ export async function flushAllWorkbenchPaneBuffers(): Promise<boolean> {
       allSaved = false
       continue
     }
-    if (state.isDirty) {
+    if (state.isDirty || (paneId.startsWith('gfx:') && state.activeFileCategory === 'mindmap' && state.mindmapSaveHandler && !state.activeFileReadOnly)) {
       try {
         const saved = await api.getState().saveActiveFile()
         if (!saved.saved) allSaved = false

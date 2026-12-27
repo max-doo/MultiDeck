@@ -16,7 +16,7 @@ import WorkbenchAiSidebar from './WorkbenchAiSidebar'
 import KbAgentPanelContent from './KbAgentPanelContent'
 import KbBrowserPanelContent from './panels/browser/KbBrowserPanelContent'
 import KbTerminalPanelContent from './panels/terminal/KbTerminalPanelContent'
-import WorkbenchMindmapPanel from './panels/mindmap/WorkbenchMindmapPanel'
+import KbGraphicPanel from '../graphic/KbGraphicPanel'
 import { KbPanelBadge, KbPrimaryPanelActions, KbSecondaryPanelActions, KbBadgeMenu } from './KbPanelChrome'
 import CustomDropdown from '../CustomDropdown'
 import KbSecondaryDock from './KbSecondaryDock'
@@ -116,7 +116,7 @@ function KbPanelShell({
       case 'browser':
         return <KbBrowserPanelContent panelId={panel.id} visible={visibleOnScreen} headerLeading={headerLeading} headerActions={headerActions} />
       case 'mindmap':
-        return <WorkbenchMindmapPanel isVisible={visibleOnScreen} headerLeading={headerLeading} headerActions={headerActions} />
+        return <KbGraphicPanel panel={panel} visible={visibleOnScreen} headerLeading={headerLeading} headerActions={headerActions} />
       case 'terminal':
         return <KbTerminalPanelContent panelId={panel.id} headerLeading={headerLeading} headerActions={headerActions} />
     }

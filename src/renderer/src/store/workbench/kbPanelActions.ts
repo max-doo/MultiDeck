@@ -61,6 +61,7 @@ type KbPanelActions = Pick<WorkbenchStoreActions,
   | 'routeKbPanel'
   | 'setPanelBrowser'
   | 'setPanelTerminal'
+  | 'updateKbPanelGraphic'
   | 'openExternalInBrowserSlot'
   | 'tryOpenInBrowserSlot'
   | 'ensureBrowserPanel'
@@ -474,6 +475,16 @@ export function createKbPanelActions(
     setPanelTerminal: (panelId, snapshot, persist = true) => {
       set((state) => ({ panelTerminal: { ...state.panelTerminal, [panelId]: snapshot } }))
       if (persist) persistKbPanelsDebounced(get, storeSetPref)
+    },
+
+    updateKbPanelGraphic: (panelId, target) => {
+      const state = get()
+      const panel = state.kbPanels[panelId]
+      if (!panel || panel.kind !== 'mindmap') return
+      set((s) => ({
+        kbPanels: { ...s.kbPanels, [panelId]: { ...panel, graphicTarget: target } }
+      }))
+      persistKbPanelsDebounced(get, storeSetPref)
     },
 
     openExternalInBrowserSlot: (url) => {

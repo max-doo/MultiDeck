@@ -74,3 +74,7 @@ scratch/
 
 # Promo video 制作区整体忽略（本地素材/脚本/渲染产物，不入库）
 promo-studio/
+
+# WorkBuddy local workspace memory (not project source)
+.workbuddy/
+.workbuddy-ai/

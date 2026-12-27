@@ -2,6 +2,110 @@
 
 ## 2026-12-27
 
+### 23:56 | Daisy
+
+- done: 整理 1.4.0 候选版的当前修改，更新 Unreleased 图示面板、跨工作区任务中心与 Git 推送阶段进度，并将本地 WorkBuddy 记忆排除在 Git 外；准备本地提交和 NSIS x64 安装包，未推送或发布。
+- modified:
+  - `CHANGELOG.md`
+  - `.gitignore`
+
+### 23:50 | dot
+
+- done: 实现跨工作区 Agent 任务中心：历史入口改名为任务与对话，真实全局活跃任务角标/审批优先、所属 workspace 与本轮耗时、搜索/历史去重/更多操作；复用中央事件和列表快照及通知深链，事件序列抵御旧快照复活；临时 Alpha/Beta 本地 mock provider 真实并发 Agent 运行、人工待审批、跨工作区逐项跳转、拒绝完成与取消归零、暗色、搜索及自由面板换绑均实机验收通过。
+- context: 双 TS 和 5 专项测试通过；验收 scratch/taskcenter-acceptance-report.md，最终 lint/vitest/build 日志 taskcenter-final-*.log。
+- added:
+  - `src/renderer/src/store/agent/agentTaskCenter.ts`
+  - `src/renderer/src/store/agent/agentTaskCenter.test.ts`
+- modified:
+  - `src/main/services/AgentSessionService.ts`
+  - `src/main/services/agent/AgentSessionHistoryService.ts`
+  - `src/main/services/agent/sessionFormat.ts`
+  - `src/preload/domains/agent.ts`
+  - `src/renderer/src/components/workbench/AgentCard.tsx`
+  - `src/renderer/src/components/workbench/agent/AgentHistoryMenu.tsx`
+  - `src/renderer/src/store/agent/agentSessionDispatcher.ts`
+  - `src/renderer/src/store/agent/agentSessionRegistry.ts`
+  - `src/renderer/src/store/agentSessionStore.ts`
+  - `src/renderer/src/types/agent.ts`
+- unresolved: 现有 Agent 内核无可辨别的独立待输入状态，因此仅展示真实运行与待审批；未使用付费 API、未提交或发布。
+
+### 23:43 | dot
+
+- done: 按用户补充需求完善跨会话历史检索设计：默认精简对话，显式 Trace 只读按需分页完整授权可读记录，保持原始 JSONL、过滤/定位、权限/脱敏与单页预算。
+- modified:
+  - `docs/agent/agent-conversation-recall-design.md`
+  - `TODO.md`
+
+### 23:36 | Daisy
+
+- done: 调研 Hermes Agent、OpenClaw、Pi 的历史对话检索，结合 MultiDeck 现有结构化会话导出、权限引擎及 Electron 内置 SQLite 实测，完成只读检索/分页读取设计，登记用户指定的待开发 TODO。
+- decision: 复用 JSONL 事实源与精简对话投影，SQLite FTS5 trigram 索引，关键词/ID 两阶段按需读取；禁止输出完整 trace、隐藏提示或工具原始输出。实际 Windows Electron 内存探针通过，不新增生产依赖。
+- added:
+  - `docs/agent/agent-conversation-recall-design.md`
+- modified:
+  - `TODO.md`
+  - `docs/DOCS_INDEX.md`
+- unresolved: 本次仅调研，功能待开发及双工作区真实验收。
+
+### 23:18 | Daisy
+
+- done: Git 推送按钮已接入真实阶段进度，完成 Electron 独立实例本地裸仓远端验收（首次上游关联、远端拒绝、重试成功、无待推送提交；上传百分比从 Git 输出产生，远端确认期间持续禁用按钮，完成后复位）。
+- decision: 使用 Git push --progress 标准错误阶段事件，经 IPC 和工作区/操作 ID 路由到按钮，不伪造整体百分比；过滤进度行保留真实失败原因。未操作用户仓库远端。
+- added:
+  - `src/main/services/gitPushProgress.ts`
+  - `src/main/services/gitPushProgress.test.ts`
+- modified:
+  - `src/main/services/gitService.ts`
+  - `src/main/ipc/workbench.ts`
+  - `src/preload/domains/workbench.ts`
+  - `src/shared/types/workbench.ts`
+  - `src/renderer/src/store/workbenchStore.ts`
+  - `src/renderer/src/store/workbench/workbenchTypes.ts`
+  - `src/renderer/src/components/workbench/WorkbenchGitPanel.tsx`
+- unresolved: 未进行真实 GitHub 网络推送，以本地裸仓及接收钩子测试避免流量消耗和生产仓库修改。
+
+### 23:11 | dot
+
+- done: 续接 WorkBuddy 图示面板未完成任务：统一思维导图/无限画布/Draw.io 流程图入口，接完自由工作台跨格式标签、KB 紧凑单目标、文件树右键、新建三类菜单、AI 来源入口、目标持久化、写租约/关闭冲刷与分组图形库；隔离 Electron 实际三格式开关/编辑落盘、KB 主文档不劫持、选区状态/新建三类、独立多面板及重启恢复均验证。
+- context: vitest.config.markdown.ts 123 文件/1815 用例全部通过，Node/Web tsc 和全量 lint 及首次生产 build 通过；E2E 详见 scratch/gfx-acceptance-report.md。最终微调复验日志 scratch/gfx-final-*.log。
+- added:
+  - `src/shared/utils/graphicTarget.ts`
+  - `src/shared/utils/graphicTarget.test.ts`
+  - `src/renderer/src/components/graphic/GraphicFileTabSurface.tsx`
+  - `src/renderer/src/components/graphic/GraphicKindIcon.tsx`
+  - `src/renderer/src/components/graphic/GraphicLibraryPanel.tsx`
+  - `src/renderer/src/components/graphic/graphicRuntime.ts`
+  - `src/renderer/src/components/graphic/KbGraphicPanel.tsx`
+  - `src/renderer/src/components/graphic/useGraphicLibraryData.ts`
+- modified:
+  - `src/renderer/src/components/ConversationMindmapPanel.tsx`
+  - `src/renderer/src/components/CustomDropdown.tsx`
+  - `src/renderer/src/components/MindmapWorkspace.tsx`
+  - `src/renderer/src/components/free-workbench/chrome/FreeTopPill.tsx`
+  - `src/renderer/src/components/free-workbench/content/FreeMindmapPaneContent.tsx`
+  - `src/renderer/src/components/free-workbench/freePaneConstants.ts`
+  - `src/renderer/src/components/free-workbench/runtime/FreePaneContextMenu.tsx`
+  - `src/renderer/src/components/free-workbench/runtime/FreePaneHost.tsx`
+  - `src/renderer/src/components/workbench/KbNewPanelMenu.tsx`
+  - `src/renderer/src/components/workbench/KbSidebarPanelsHost.tsx`
+  - `src/renderer/src/components/workbench/WorkbenchFileSurface.tsx`
+  - `src/renderer/src/components/workbench/WorkbenchMindmapFileEditor.tsx`
+  - `src/renderer/src/components/workbench/files/WorkbenchFileTree.tsx`
+  - `src/renderer/src/components/workbench/kbPanelKeys.ts`
+  - `src/renderer/src/components/workbench/kbPanelMeta.ts`
+  - `src/renderer/src/components/workbench/panels/mindmap/WorkbenchMindmapPanel.tsx`
+  - `src/renderer/src/pages/FreeWorkbenchPage.tsx`
+  - `src/renderer/src/store/workbench/kbPanelActions.ts`
+  - `src/renderer/src/store/workbench/kbPanelLayout.ts`
+  - `src/renderer/src/store/workbench/kbPanelPersistence.ts`
+  - `src/renderer/src/store/workbench/workbenchPaneRegistry.ts`
+  - `src/renderer/src/store/workbench/workbenchTypes.ts`
+  - `src/shared/types/freeWorkbench.ts`
+  - `src/shared/types/workbench.ts`
+  - `vitest.config.markdown.ts`
+- lesson: 图示独立文件 store 必须先冲刷再卸载；Draw.io 与导图使用写租约，Canvas 共享文档写队列；库视图需限制长列表高度避免其他图示类型被遮蔽；重开同 storeKey 需要实例代际 token，避免延迟 dispose 误销毁新视图。
+- unresolved: 未发送付费 AI 生成请求；仅测试真实来源/选区 UI 路由和本地生成文件打开。本次未提交、推送、发布或覆盖正式应用。
+
 ### 21:43 | agent
 
 - done: Fix packaged Windows Agent shell node/multideck wrapper dropping output for long scripts and child processes: switch to synchronous ProcessStartInfo execution and restore ELECTRON_RUN_AS_NODE in finally

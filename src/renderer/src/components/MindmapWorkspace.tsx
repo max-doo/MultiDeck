@@ -16,6 +16,7 @@ import MindmapSourceChip from './MindmapSourceChip'
 import CustomDropdown from './CustomDropdown'
 import { downloadMindmapMarkdown, exportMindmapFreemind } from '../utils/mindmapExport'
 import type { WorkbenchFileNode } from '../../../shared/types/workbench'
+import { createGraphicTarget, type GraphicTarget } from '../../../shared/utils/graphicTarget'
 import { SearchInput } from './ui/FormControls'
 
 /**
@@ -58,6 +59,10 @@ export interface MindmapWorkspaceProps {
   paneId?: string
   /** pane 拖拽把手转发：库工具行空白区可拖动整个面板。 */
   onDragPointerDown?: (event: React.PointerEvent) => void
+  /** 宿主可见性门控（图示面板跨格式切到画布/流程图标签时保活隐藏，但不消费网页选区总线）。 */
+  isVisible?: boolean
+  onOpenGraphicTarget?: (target: GraphicTarget) => void
+  onGeneratedGraphic?: (id: string) => void
 }
 
 export interface MindmapWebSource {
@@ -293,7 +298,10 @@ export default function MindmapWorkspace({
   libraryWidth = 200,
   onLibraryWidthChange,
   paneId,
-  onDragPointerDown
+  onDragPointerDown,
+  isVisible = true,
+  onOpenGraphicTarget,
+  onGeneratedGraphic
 }: MindmapWorkspaceProps): JSX.Element {
   const models = useAppStore(state => state.models)
   const savedPlatform = useAppStore(state => state.mindmapPlatformId)
@@ -334,6 +342,8 @@ export default function MindmapWorkspace({
     const host = document.querySelector(`[data-free-pane="${paneId}"]`)
     setTitleSlotEl(host?.querySelector<HTMLElement>('[data-mindmap-title-slot]') ?? null)
   }, [paneId])
+  const generatedCallbackRef = useRef(onGeneratedGraphic)
+  generatedCallbackRef.current = onGeneratedGraphic
   const refreshSequence = useRef(0)
   const busy = !!task && !['done', 'error', 'cancelled'].includes(task.phase)
 
@@ -501,7 +511,10 @@ export default function MindmapWorkspace({
         })
       }
       if (next.phase === 'done' && next.kind === 'generate' && next.mindmapId) {
-        void refresh().then(() => setActiveId(next.mindmapId || null))
+        void refresh().then(() => {
+          if (next.mindmapId && generatedCallbackRef.current) generatedCallbackRef.current(next.mindmapId)
+          else setActiveId(next.mindmapId || null)
+        })
       }
     })
     return () => { alive = false; off() }
@@ -521,6 +534,7 @@ export default function MindmapWorkspace({
   // 父节点 = 画布当前选中节点（缺省根）；短单行文本直接插入，长文走确认条。
   const [selection, setSelection] = useState<{ pending: PendingMindmapSelection; text: string; direct: boolean } | null>(null)
   useEffect(() => {
+    if (!isVisible) return
     const receive = (): void => {
       const state = useAppStore.getState()
       for (const item of aiSources) {
@@ -539,7 +553,7 @@ export default function MindmapWorkspace({
     const off = subscribeMindmapSelection(receive)
     receive()
     return off
-  }, [aiSources])
+  }, [aiSources, isVisible])
 
   const applySelectionInsert = useCallback(async (origin: { pending: PendingMindmapSelection; text: string }): Promise<boolean> => {
     // 来源页面身份校验：插入前页面已跳走则拒绝（避免误插到别的会话来源）
@@ -595,6 +609,7 @@ export default function MindmapWorkspace({
 
 
   const draftKey = activeId || 'new'
+  useEffect(() => { if (!activeId) setMode('generate') }, [activeId])
   useEffect(() => { setRequest(composerDrafts.get(draftKey)?.[mode] || '') }, [draftKey, mode])
   const updateRequest = (value: string): void => {
     setRequest(value)
@@ -642,7 +657,8 @@ export default function MindmapWorkspace({
       const result = await window.api.mindmapLibraryCreate(target, {})
       if (!result.success || !result.data) throw new Error(result.error || '新建失败')
       await refresh()
-      setActiveId(result.data.id)
+      if (generatedCallbackRef.current) generatedCallbackRef.current(result.data.id)
+      else setActiveId(result.data.id)
     } catch (exception) { setError(exception instanceof Error ? exception.message : '新建失败') }
     finally { setPreparing(false) }
   }
@@ -1131,6 +1147,11 @@ export default function MindmapWorkspace({
       {/* 画布 + 底部生成条 */}
       <div className={`flex-1 min-w-0 min-h-0 flex flex-col ${libraryOpen ? 'border-l border-border-subtle' : ''}`}>
         <div className="flex-1 min-h-0 relative">
+        {activeMap && activeEntry && onOpenGraphicTarget && <button type="button" className="absolute z-10 top-12 right-3 px-2 py-1 rounded bg-surface-solid border border-border-subtle text-caption hover:bg-surface-hover text-primary" onClick={async () => {
+          await editorRef.current?.saveSnapshot()
+          const target = createGraphicTarget(activeEntry.vaultRoot || defaultVaultRoot, activeEntry.relativePath)
+          if (target) onOpenGraphicTarget(target)
+        }}>在图示标签打开</button>}
         {activeMap ? (
           <MindmapEditor
             key={activeMap.id}

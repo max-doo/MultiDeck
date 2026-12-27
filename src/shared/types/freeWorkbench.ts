@@ -2,6 +2,7 @@
 // 设计来源：docs/workbench/free-workbench-design-and-dev-plan.md 第 8.1 节
 
 import type { TerminalShellId } from './terminal'
+import type { GraphicTarget } from '../utils/graphicTarget'
 
 export type FreePaneType = 'empty' | 'ai' | 'agent' | 'file' | 'web' | 'mindmap' | 'terminal'
 
@@ -85,6 +86,12 @@ export interface FreeMindmapPaneState {
   activeMindmapId: string | null
   libraryOpen: boolean
   libraryWidth: number
+  /** 图示面板升级：跨格式打开的文件目标标签（缺省时由 activeMindmapId 迁移恢复）。 */
+  graphicTabs?: GraphicTarget[]
+  /** 当前激活的图示标签 key；为 GRAPHIC_COMPOSER_TAB_KEY 时表示 AI 创作虚拟标签。 */
+  activeGraphicKey?: string | null
+  /** 是否保留「AI 创作」虚拟标签（打开 AI 生成/接收网页划词入口）。 */
+  graphicComposerOpen?: boolean
 }
 
 export interface FreeTerminalTab {

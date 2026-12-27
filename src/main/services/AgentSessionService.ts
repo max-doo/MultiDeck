@@ -180,6 +180,8 @@ export interface ActiveSessionEntry extends FileChangeSessionState {
   /** 生成中的竞态守卫：仅用于防止重复并发触发。 */
   titleGenerationInFlight?: boolean
   isRunning?: boolean
+  /** 实际运行起点，未运行或未记录时不显示持续时间。 */
+  runStartedAt?: number
   pendingApprovalCount?: number
   /** 自动模式下被审批模型连续拒绝的次数；达到上限后本会话不再走模型审批，
    *  灰色地带回到人工确认（防止被劫持/过度主动的 agent 反复冲撞同一边界）。 */
@@ -2199,6 +2201,7 @@ export class AgentSessionService {
           active.latestPartialText = ''
         }
         if (event.type === 'agent_start') {
+          active.runStartedAt ??= Date.now()
           active.isRunning = true
           // Flush any leftover accumulator from a previous abnormal run, then start fresh
           // for this user prompt run. Individual LLM tool loops (`turn_start`/`turn_end`)
@@ -2211,6 +2214,7 @@ export class AgentSessionService {
             event.type === 'agent_end' && Boolean((event as { willRetry?: boolean }).willRetry)
           if (!willRetry) {
             active.isRunning = false
+            active.runStartedAt = undefined
             prepared.clear()
             this.fileTransactions.cancelSession(sessionId)
             this.computerUseIndicator.end(sessionId)

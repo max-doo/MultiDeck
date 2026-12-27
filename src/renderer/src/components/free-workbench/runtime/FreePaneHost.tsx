@@ -212,8 +212,8 @@ const EMPTY_TYPE_OPTIONS: Array<{
   },
   {
     type: 'mindmap',
-    title: '思维导图',
-    subtitle: '导图库 · 画布与 AI 生成调整',
+    title: '图示面板',
+    subtitle: '思维导图 · 无限画布 · 流程图',
     hoverBorder: 'hover:border-accent-teal'
   },
   {
@@ -874,7 +874,6 @@ function MindmapPaneChromeHeader({
       {/* 中段：导图标题 portal 槽位（MindmapWorkspace 经 titleSlot 注入编辑器标题输入组）；
           未打开导图时为空白拖拽区。与文件面板头部 border-l 分隔线同款。 */}
       <div
-        data-mindmap-title-slot={pane.id}
         className={`flex-1 min-w-0 h-full flex items-center ${
           pane.libraryOpen ? 'border-l border-border-subtle' : ''
         }`}

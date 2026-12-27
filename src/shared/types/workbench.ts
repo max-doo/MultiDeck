@@ -192,6 +192,19 @@ export type GitActionFailure =
   | 'detached'
   | 'failed'
 
+/** Percentages refer only to the reported Git stage, never overall push completion. */
+export type GitPushStage = 'preparing' | 'checking' | 'counting' | 'compressing' | 'uploading' | 'remote' | 'confirming'
+
+export interface GitPushProgress {
+  stage: GitPushStage
+  percent?: number
+}
+
+export interface GitPushProgressEvent extends GitPushProgress {
+  operationId: string
+  workspaceRoot: string
+}
+
 export interface GitActionResult {
   success: boolean
   failure?: GitActionFailure
@@ -533,7 +546,7 @@ export const CREATE_FILE_KIND_DEFAULTS: Record<
   markdown: { defaultName: '未命名笔记.md', extension: '.md', menuLabel: '新建笔记' },
   canvas: { defaultName: '未命名画布.canvas', extension: '.canvas', menuLabel: '新建画布' },
   mindmap: { defaultName: '未命名导图.mindmap.md', extension: '.mindmap.md', menuLabel: '新建思维导图' },
-  drawio: { defaultName: '未命名绘图.drawio', extension: '.drawio', menuLabel: '新建绘图' },
+  drawio: { defaultName: '未命名流程图.drawio', extension: '.drawio', menuLabel: '新建流程图' },
   docx: { defaultName: '未命名文档.docx', extension: '.docx', menuLabel: '新建 Word 文档' },
   xlsx: { defaultName: '未命名表格.xlsx', extension: '.xlsx', menuLabel: '新建 Excel 表格' }
 }

@@ -793,6 +793,7 @@ async function reconcileActiveFileWithTree(
   gitStatus: null,
   isGitLoading: false,
   isGitBusy: false,
+  gitPushProgress: null,
   gitNotice: null,
   gitBaselinePath: null,
   gitBaselineStatus: 'idle',
@@ -1148,6 +1149,7 @@ async function reconcileActiveFileWithTree(
       workspaceTags: [],
       workspaceLinks: [],
       gitStatus: null,
+      gitPushProgress: null,
       gitNotice: null,
       gitBaselinePath: null,
       gitBaselineStatus: 'idle',
@@ -1305,6 +1307,7 @@ async function reconcileActiveFileWithTree(
     externalFsPendingWorkspace = null
     set({
       gitStatus: null,
+      gitPushProgress: null,
       gitNotice: null,
       gitBaselinePath: null,
       gitBaselineStatus: 'idle',
@@ -1468,6 +1471,7 @@ async function reconcileActiveFileWithTree(
       workspaceTags: [],
       workspaceLinks: [],
       gitStatus: null,
+      gitPushProgress: null,
       gitNotice: null,
       gitBaselinePath: null,
       gitBaselineStatus: 'idle',
@@ -3761,16 +3765,30 @@ async function reconcileActiveFileWithTree(
     const { workspacePath } = get()
     if (!workspacePath) return { success: false, failure: 'not-repository', error: '未打开工作区' }
     if (get().isGitBusy) return { success: false, failure: 'failed', error: '正在执行其他操作' }
-    set({ isGitBusy: true })
+    const operationId = crypto.randomUUID()
+    const isCurrentWorkspace = (): boolean => get().workspacePath === workspacePath
+    set({ isGitBusy: true, gitNotice: null, gitPushProgress: { stage: 'preparing' } })
+    let unsubscribe: (() => void) | undefined
     try {
+      unsubscribe = window.api.workbench.onGitPushProgress?.((event) => {
+        if (event.operationId === operationId && event.workspaceRoot === workspacePath && isCurrentWorkspace()) {
+          set({ gitPushProgress: { stage: event.stage, percent: event.percent } })
+        }
+      })
       get().flushActiveEditorSync()
       if (get().isDirty) {
         const saved = await get().saveActiveFile()
-        if (!saved.saved) return { success: false, failure: 'failed', error: '当前文件保存失败，未推送' }
+        if (!saved.saved) {
+          if (isCurrentWorkspace()) get().setGitNotice({ tone: 'warning', message: '当前文件保存失败，未推送' })
+          return { success: false, failure: 'failed', error: '当前文件保存失败，未推送' }
+        }
       }
-      const res = await window.api.workbench.gitPush(workspacePath, setUpstream)
+      const res = await window.api.workbench.gitPush(workspacePath, setUpstream, operationId)
       const result = res.success && res.data ? res.data : { success: false, failure: 'failed' as const, error: res.error || '推送失败' }
+      if (!isCurrentWorkspace()) return result
+      set({ gitPushProgress: { stage: 'confirming' } })
       await get().refreshGitStatus()
+      if (!isCurrentWorkspace()) return result
       get().setGitNotice(
         result.success
           ? { tone: 'success', message: result.hint ?? '已推送到远程' }
@@ -3779,10 +3797,11 @@ async function reconcileActiveFileWithTree(
       return result
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
-      get().setGitNotice({ tone: 'error', message })
+      if (isCurrentWorkspace()) get().setGitNotice({ tone: 'error', message })
       return { success: false, failure: 'failed', error: message }
     } finally {
-      set({ isGitBusy: false })
+      unsubscribe?.()
+      set({ isGitBusy: false, gitPushProgress: null })
     }
   },
 

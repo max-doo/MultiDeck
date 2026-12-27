@@ -30,6 +30,8 @@ import FileTypeIcon from '../FileTypeIcon'
 import WorkbenchGitPanel from '../WorkbenchGitPanel'
 import WorkbenchVaultPopover from '../WorkbenchVaultPopover'
 import WorkbenchWorkspaceSettings from '../WorkbenchWorkspaceSettings'
+import { createGraphicTarget, graphicKindOfPath } from '../../../../../shared/utils/graphicTarget'
+import { routeOpenGraphicTarget } from '../../graphic/graphicRuntime'
 import { AppIcon, type AppIconName } from '../../icons/AppIcon'
 import Modal from '../../ui/Modal'
 import { Button } from '../../ui/FormControls'
@@ -3203,6 +3205,16 @@ function WorkbenchFileTree(props: WorkbenchFileTreeControlledProps): JSX.Element
             </>
           )}
 
+          {workspacePath && contextMenu.node && !contextMenu.node.isDirectory && graphicKindOfPath(contextMenu.node.path) && (
+            <button type="button" className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-left text-body text-fg-primary hover:bg-surface-hover" onClick={() => {
+              const target = createGraphicTarget(workspacePath, contextMenu.node!.path)
+              setContextMenu(null)
+              if (target) routeOpenGraphicTarget(target)
+            }}>
+              <AppIcon name="diagram_flow_horizontal" size={16} />
+              <span>在图示面板打开</span>
+            </button>
+          )}
           {/* 复制/粘贴：无上下文节点时仅"粘贴"可用；有节点时提供复制与单节点创建副本 */}
           {contextMenu.node && contextMenuPaths.length > 0 ? (
             <>

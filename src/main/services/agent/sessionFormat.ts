@@ -9,6 +9,8 @@ export interface SessionListItem {
   /** 用户手动置顶到历史列表顶部；与运行时会话 pin 无关。 */
   pinned?: boolean
   isRunning?: boolean
+  /** 实际运行起点，未运行或未记录时不显示持续时间。 */
+  runStartedAt?: number
   pendingApprovalCount?: number
   parentSessionId?: string
   parentSessionTitle?: string

@@ -76,6 +76,8 @@ export interface HistoryActiveSessionHandle {
   updatedAt: number
   title?: string
   isRunning?: boolean
+  /** 实际运行起点，未运行或未记录时不显示持续时间。 */
+  runStartedAt?: number
   rawUserInputByEntryId?: Map<string, string>
 }
 
@@ -799,6 +801,7 @@ export class AgentSessionHistoryService {
         cwd: active.cwd,
         model: this.deps.readNextMessageModel(id)?.modelId ?? active.modelId,
         isRunning: active.isRunning ?? false,
+        runStartedAt: active.isRunning ? active.runStartedAt : undefined,
         ...(pendingApprovalCount > 0 ? { pendingApprovalCount } : {}),
         ...(isFork
           ? {

@@ -1,3 +1,4 @@
+import { applyAgentTaskRunningEvent, updateAgentTaskTitle } from './agentTaskCenter'
 import type { PiEventPayload } from './agentSessionTypes'
 import type { AgentModelConnectivityResult } from '../../types/agent'
 import type { WorkerChangedPayload, WorkerEventAttribution } from '../../../../shared/types/subagent'
@@ -51,7 +52,9 @@ export function ensureAgentDispatcher(): void {
                 payload.type === 'agent_settled'
               ? false
               : null
+        if (payload.type === 'session_info_changed' && typeof payload.name === 'string') updateAgentTaskTitle(sessionId, payload.name)
         if (runningDelta !== null) {
+          applyAgentTaskRunningEvent(sessionId, runningDelta)
           const targetSet = new Set(targets)
           for (const store of registeredAgentSessionStores()) {
             if (targetSet.has(store)) continue

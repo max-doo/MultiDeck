@@ -5,6 +5,7 @@ import type {
   KbSecondaryState, KbSidebarSlot, KbSidebarSlotsSnapshot, KbSlotId, KbTerminalSlotSnapshot
 } from './kbPanelLayout'
 import type { WorkbenchStoreState } from './workbenchTypes'
+import { sanitizeGraphicTarget } from '../../../../shared/utils/graphicTarget'
 
 interface KbPanelPreferences {
   savedKbPanels: KbPanelsSnapshot | null
@@ -150,6 +151,8 @@ export function restoreKbPanelPreferences({
           typeof (raw as KbPanelInstance).agentSessionKey === 'string'
             ? (raw as KbPanelInstance).agentSessionKey
             : undefined,
+        graphicTarget:
+          kind === 'mindmap' ? sanitizeGraphicTarget((raw as KbPanelInstance).graphicTarget) : undefined,
         createdAt: typeof (raw as KbPanelInstance).createdAt === 'number' ? (raw as KbPanelInstance).createdAt : Date.now(),
         lastActiveAt:
           typeof (raw as KbPanelInstance).lastActiveAt === 'number' ? (raw as KbPanelInstance).lastActiveAt : Date.now()

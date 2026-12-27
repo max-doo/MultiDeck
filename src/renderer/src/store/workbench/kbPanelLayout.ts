@@ -24,6 +24,8 @@ export interface KbPanelInstance {
   platform?: string
   /** 仅 kind='agent'：Agent 会话实例键 */
   agentSessionKey?: string
+  /** 仅 kind='mindmap'（图示槽位）：当前固定的图示文件目标（不随 activeFilePath 自动替换）。 */
+  graphicTarget?: import('../../../../shared/utils/graphicTarget').GraphicTarget | null
   createdAt: number
   /** 最近一次被激活/换位/路由命中的时间：Agent 多实例路由取最新者 */
   lastActiveAt: number

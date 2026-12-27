@@ -4,6 +4,7 @@ import path from 'path'
 import { rename, stat } from 'fs/promises'
 import { shell } from 'electron'
 import { appendGitignorePatterns, DEFAULT_GITIGNORE_PATTERNS } from './gitignoreService'
+import { createGitPushProgressParser, stripGitPushProgress } from './gitPushProgress'
 import type {
   GitActionResult,
   GitBaselineResult,
@@ -11,6 +12,7 @@ import type {
   GitCommitFile,
   GitFileChange,
   GitHistoryItem,
+  GitPushProgress,
   GitRemoteInfo,
   GitStatus
 } from '../../shared/types/workbench'
@@ -90,7 +92,8 @@ function runGit(
   workspaceRoot: string,
   args: string[],
   input?: string,
-  timeoutMs: number = GIT_TIMEOUT_MS
+  timeoutMs: number = GIT_TIMEOUT_MS,
+  onStderr?: (chunk: string) => void
 ): Promise<GitRunResult> {
   return new Promise(resolve => {
     const child = spawn(
@@ -104,7 +107,8 @@ function runGit(
           // 禁止 Git 弹出凭据输入对话框：没有凭据时立即失败，交由界面提示
           GIT_TERMINAL_PROMPT: '0',
           GIT_EDITOR: 'true',
-          GIT_MERGE_AUTOEDIT: 'no'
+          GIT_MERGE_AUTOEDIT: 'no',
+          ...(onStderr ? { LC_ALL: 'C' } : {})
         }
       }
     )
@@ -134,7 +138,9 @@ function runGit(
       if (stdout.length < 16 * 1024 * 1024) stdout += chunk.toString('utf8')
     })
     child.stderr?.on('data', (chunk: Buffer) => {
-      if (stderr.length < 4 * 1024 * 1024) stderr += chunk.toString('utf8')
+      const data = chunk.toString('utf8')
+      if (stderr.length < 4 * 1024 * 1024) stderr += data
+      onStderr?.(data)
     })
     child.on('error', (error: NodeJS.ErrnoException) => {
       if (error.code === 'ENOENT') spawnError = error
@@ -1239,8 +1245,13 @@ export async function abortMerge(workspaceRoot: string): Promise<GitActionResult
   })
 }
 
-export async function push(workspaceRoot: string, setUpstream: boolean): Promise<GitActionResult> {
+export async function push(
+  workspaceRoot: string,
+  setUpstream: boolean,
+  onProgress?: (progress: GitPushProgress) => void
+): Promise<GitActionResult> {
   return serializeWrite(workspaceRoot, async () => {
+    onProgress?.({ stage: 'checking' })
     let status = await readStatus(workspaceRoot)
     let blocked = blockedByState(status)
     if (blocked) return blocked
@@ -1298,11 +1309,13 @@ export async function push(workspaceRoot: string, setUpstream: boolean): Promise
     }
 
     const remoteName = status.remoteName ?? 'origin'
-    const args = status.upstream ? ['push'] : ['push', '-u', remoteName, 'HEAD']
-    const result = await runGit(workspaceRoot, args)
+    const args = status.upstream ? ['push', '--progress'] : ['push', '--progress', '-u', remoteName, 'HEAD']
+    onProgress?.({ stage: 'preparing' })
+    const result = await runGit(workspaceRoot, args, undefined, GIT_TIMEOUT_MS,
+      onProgress ? createGitPushProgressParser(onProgress) : undefined)
     if (result.ok) return { success: true }
 
-    const text = result.stderr || result.stdout
+    const text = stripGitPushProgress(result.stderr) || result.stdout
     if (/non-fast-forward|fetch first|Updates were rejected/i.test(text)) {
       return {
         success: false,

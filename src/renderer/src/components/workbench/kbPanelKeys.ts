@@ -43,7 +43,7 @@ export function kbPanelLabel(panel: KbPanelInstance, opts?: { platformName?: str
     case 'terminal':
       return '终端'
     case 'mindmap':
-      return '思维导图'
+      return '图示'
   }
 }
 

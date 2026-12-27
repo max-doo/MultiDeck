@@ -10,7 +10,8 @@ export default defineConfig({
       'src/renderer/src/utils/diff*.test.ts',
       'src/renderer/src/utils/workbenchLayoutWidth.test.ts',
       'src/main/services/**/*.test.ts',
-      'src/renderer/src/store/**/*.test.ts'
+      'src/renderer/src/store/**/*.test.ts',
+      'src/shared/utils/graphicTarget.test.ts'
     ],
     environment: 'node',
     testTimeout: 30000

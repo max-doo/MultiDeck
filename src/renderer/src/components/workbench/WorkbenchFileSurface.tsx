@@ -236,9 +236,11 @@ const DiffReviewSourcePillHost = memo(function DiffReviewSourcePillHost({
 
 interface WorkbenchFileSurfaceProps {
   isActive?: boolean
+  /** 每标签独立 store 的图示宿主传 true：隐藏导图标签仍可在自身 store 上触发冲刷保存。 */
+  keepSaveHandlerActive?: boolean
 }
 
-function WorkbenchFileSurface({ isActive = true }: WorkbenchFileSurfaceProps): JSX.Element {
+function WorkbenchFileSurface({ isActive = true, keepSaveHandlerActive = false }: WorkbenchFileSurfaceProps): JSX.Element {
   const wbStoreApi = useWorkbenchPaneStoreApi()
   const activeFilePath = useWorkbenchStore((s) => s.activeFilePath)
   const activeFileCategory = useWorkbenchStore((s) => s.activeFileCategory)
@@ -442,7 +444,7 @@ function WorkbenchFileSurface({ isActive = true }: WorkbenchFileSurfaceProps): J
           data-reader-theme={mindmapReaderTheme.mode}
           data-reader-canvas={mindmapReaderTheme.surface}
         >
-          <WorkbenchMindmapFileEditor isActive={listenersActive} />
+          <WorkbenchMindmapFileEditor isActive={listenersActive} keepSaveHandlerActive={keepSaveHandlerActive} />
         </div>
       </ReaderCanvasProvider>
     )

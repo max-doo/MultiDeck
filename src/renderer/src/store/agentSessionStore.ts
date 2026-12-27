@@ -1,3 +1,4 @@
+import { applyAgentTaskSnapshot, beginAgentTaskSnapshot } from './agent/agentTaskCenter'
 import { createStore, useStore } from 'zustand'
 import type { StoreApi } from 'zustand'
 import { createContext, createElement, useContext, useMemo } from 'react'
@@ -465,11 +466,13 @@ function createAgentSessionStore(
     try {
       const api = getAgentApi()
       const requestedAt = Date.now()
+      const taskSnapshotRevision = beginAgentTaskSnapshot()
       const [res, unreadRes] = await Promise.all([
         api.agentListSessions(),
         api.agentListUnreadSessions?.().catch(() => null) ?? Promise.resolve(null)
       ])
       if (res.success && res.data) {
+        applyAgentTaskSnapshot(res.data, taskSnapshotRevision)
         const rawUnread = new Set(unreadRes?.success && Array.isArray(unreadRes.data) ? unreadRes.data : [])
         const unread = reconcileUnreadSnapshot(rawUnread, requestedAt)
         // isRunning 取后端快照与本地 runningSessionIds 的并集：
@@ -2146,6 +2149,7 @@ async function openSessionInFreeHost(sessionId: string, cwd: string | null): Pro
   const ownerKey = sessionOwnerKey(sessionId)
   const agentPanes = Object.values(free.panes).filter((pane) => pane.type === 'agent')
   let pane =
+    agentPanes.find(candidate => candidate.sessionId === sessionId) ??
     (ownerKey && free.panes[ownerKey]?.type === 'agent' ? free.panes[ownerKey] : undefined) ??
     agentPanes.find((candidate) => cwd && candidate.vaultPath && normalizePath(candidate.vaultPath) === normalizePath(cwd)) ??
     agentPanes[0]
@@ -2155,16 +2159,22 @@ async function openSessionInFreeHost(sessionId: string, cwd: string | null): Pro
     pane = Object.values(after.panes).filter((candidate) => candidate.type === 'agent').slice(-1)[0]
     if (!pane) return false
   }
+  if (free.maximizedPaneId && free.maximizedPaneId !== pane.id) free.toggleMaximize(free.maximizedPaneId)
   free.setFocusedPane(pane.id)
-  // 面板 vault 与会话 cwd 不符时重绑：深链意图是"在这个工作区里继续这条会话"。
-  if (cwd && (!pane.vaultPath || normalizePath(pane.vaultPath) !== normalizePath(cwd))) {
-    free.updateAgentPane(pane.id, { vaultPath: cwd })
-  }
   const store = getAgentSessionStore(pane.id as AgentInstanceKey, {
     boundWorkspacePath: pane.vaultPath ?? cwd ?? null,
     pinSessions: true
   })
-  return store.getState().resumeSession(sessionId)
+  // A pane already displaying this exact session is ready; don't reload its
+  // live token stream. Otherwise restore first, and bind its actual returned cwd.
+  const ok = store.getState().currentSessionId === sessionId || await store.getState().resumeSession(sessionId)
+  if (!ok) return false
+  const actualCwd = store.getState().currentCwd || cwd
+  if (actualCwd && (!pane.vaultPath || normalizePath(pane.vaultPath) !== normalizePath(actualCwd))) {
+    store.getState().setBoundWorkspacePath(actualCwd)
+    useFreeWorkbenchStore.getState().updateAgentPane(pane.id, { vaultPath: actualCwd, sessionId })
+  }
+  return true
 }
 
 /**
@@ -2185,7 +2195,7 @@ async function openSessionInLegacyHost(sessionId: string, cwd: string | null): P
     ? state.boundWorkspacePath
     : useWorkbenchStore.getState().workspacePath
   // 同工作区（或查不到 cwd 的退化场景）直接恢复。
-  if (!cwd || !workspacePath || normalizePath(cwd) === normalizePath(workspacePath)) {
+  if (!cwd || normalizePath(cwd) === normalizePath(workspacePath)) {
     return state.resumeSession(sessionId)
   }
   // 跨工作区：先切换工作台到会话工作区，再恢复。
@@ -2203,11 +2213,11 @@ async function openSessionInLegacyHost(sessionId: string, cwd: string | null): P
   return state.resumeSession(sessionId)
 }
 
-async function openSessionFromNotification(sessionId: string): Promise<void> {
+export async function openAgentTaskSession(sessionId: string, knownCwd?: string): Promise<void> {
   if (!sessionId) return
   // 已有实例正在展示该会话（可能在被遮挡的面板里）：经宿主路由揭示即可，
   // 恢复幂等——resumeSession 会把最新消息与工作区状态重新拉齐。
-  const cwd = await resolveSessionCwd(sessionId)
+  const cwd = knownCwd || await resolveSessionCwd(sessionId)
   const productMode = useAppStore.getState().productMode
   try {
     if (productMode === 'free_workbench') {
@@ -2234,7 +2244,7 @@ function ensureOpenSessionListener(): void {
   const api = getAgentApi()
   if (typeof api.onAgentOpenSession === 'function') {
     api.onAgentOpenSession(({ sessionId }) => {
-      void openSessionFromNotification(sessionId)
+      void openAgentTaskSession(sessionId)
     })
   }
 }

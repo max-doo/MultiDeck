@@ -27,7 +27,7 @@ const ADD_PANE_TYPE_LABELS: Record<Exclude<FreePaneType, 'empty'>, string> = {
   agent: '本地 Agent',
   file: '文件面板',
   web: '浏览器面板',
-  mindmap: '思维导图',
+  mindmap: '图示面板',
   terminal: '终端'
 }
 

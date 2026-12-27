@@ -33,7 +33,14 @@ import type { WorkbenchFileNode } from '../../../../shared/types/workbench'
  * - 订阅 notes:changed：外部软件/其他面板改动文件时，非编辑态自动重载画布，
  *   编辑态（画布有未同步编辑）不动，交给画布的版本戳/正文比对冲突出口。
  */
-export default function WorkbenchMindmapFileEditor({ isActive = true }: { isActive?: boolean }): JSX.Element {
+export default function WorkbenchMindmapFileEditor({
+  isActive = true,
+  keepSaveHandlerActive = false
+}: {
+  isActive?: boolean
+  /** 每标签独立 store 的图示宿主传 true：隐藏标签仍保留本 store 的保存句柄，便于关标签/退出兜底落盘。 */
+  keepSaveHandlerActive?: boolean
+}): JSX.Element {
   const workspacePath = useWorkbenchStore(state => state.workspacePath)
   const activeFilePath = useWorkbenchStore(state => state.activeFilePath)
   const activeFileContent = useWorkbenchStore(state => state.activeFileContent)
@@ -111,6 +118,7 @@ export default function WorkbenchMindmapFileEditor({ isActive = true }: { isActi
     force: boolean
   ): Promise<{ success: boolean; data?: ConversationMindmap; error?: string; conflict?: 'file-changed' }> => {
     if (!workspacePath || !activeFilePath) return { success: false, error: '导图文件不可用' }
+    if (wbStoreApi.getState().activeFileReadOnly) return { success: false, error: '其他面板持有编辑权限，请先接管编辑' }
     // 导图库成员资格由 frontmatter id 决定（不再限定 mindmaps/ 目录）：
     // 已有合法 id 的文件与导图面板/库面板共用同一条按 id 寻址管线。
     if (isMindmapId(frontmatter.id)) {
@@ -149,11 +157,11 @@ export default function WorkbenchMindmapFileEditor({ isActive = true }: { isActi
       }
     }
     return { success: false, error: result.error, conflict: result.conflict }
-  }, [workspacePath, activeFilePath, frontmatter])
+  }, [workspacePath, activeFilePath, frontmatter, wbStoreApi])
 
   // 类别级保存接管：Ctrl+S / 切标签自动保存命中时冲刷画布防抖，走导图管线。
   useEffect(() => {
-    if (!isActive || activeFileOversized) return
+    if ((!isActive && !keepSaveHandlerActive) || activeFileOversized) return
     const handler = async (): Promise<SaveActiveFileResult> => {
       try {
         await editorRef.current?.saveSnapshot()
@@ -168,7 +176,7 @@ export default function WorkbenchMindmapFileEditor({ isActive = true }: { isActi
         wbStoreApi.getState().setMindmapSaveHandler(null)
       }
     }
-  }, [isActive, activeFileOversized, wbStoreApi])
+  }, [isActive, keepSaveHandlerActive, activeFileOversized, wbStoreApi])
 
   // 「载入文件」一步闭环：编辑态下 props 被 M3 刻意保持陈旧（保护用户编辑），
   // 只靠 props 采纳拿不到外部磁盘版本——必须重读磁盘写入 store 再强制重挂载，

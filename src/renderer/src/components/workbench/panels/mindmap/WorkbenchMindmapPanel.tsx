@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { NoteConversation } from '../../../../../../shared/types/notes'
 import { MARKDOWN_EXTENSIONS } from '../../../../../../shared/types/workbench'
+import { createGraphicTarget, type GraphicTarget } from '../../../../../../shared/utils/graphicTarget'
 import { mindmapFileKindOfPath } from '../../../../../../shared/utils/mindmap'
 import { useWorkbenchStore } from '../../../../store/workbenchStore'
 import { AppIcon } from '../../../icons/AppIcon'
@@ -21,13 +22,14 @@ function documentText(content: string): string {
 
 interface WorkbenchMindmapPanelProps {
   isVisible?: boolean
+  onOpenGraphicTarget?: (target: GraphicTarget) => void
   /** 头部最左侧注入区（槽位化 redesign：类型徽章注入位） */
   headerLeading?: React.ReactNode
   /** 头部右侧操作注入区（槽位化 redesign：分栏/关闭按钮注入位） */
   headerActions?: React.ReactNode
 }
 
-function WorkbenchMindmapPanel({ isVisible = true, headerLeading, headerActions }: WorkbenchMindmapPanelProps): JSX.Element {
+function WorkbenchMindmapPanel({ isVisible = true, headerLeading, headerActions, onOpenGraphicTarget }: WorkbenchMindmapPanelProps): JSX.Element {
   const wbStoreApi = useWorkbenchPaneStoreApi()
   const models = useAppStore((s) => s.models)
   const workspacePath = useWorkbenchStore((s) => s.workspacePath)
@@ -185,12 +187,16 @@ function WorkbenchMindmapPanel({ isVisible = true, headerLeading, headerActions 
         const result = await window.api.workbench.mindmapFileStatus(workspacePath, activeFilePath)
         return result.success ? result.data! : null
       },
+      openGraphicTarget: onOpenGraphicTarget ? (relativePath) => {
+        const target = createGraphicTarget(workspacePath, relativePath)
+        if (target) onOpenGraphicTarget(target)
+      } : undefined,
       revealFile: async (mindmapId) => {
         const result = await window.api.workbench.mindmapFileReveal(workspacePath, activeFilePath, mindmapId)
         return !!result.success
       }
     }
-  }, [workspacePath, activeFilePath])
+  }, [workspacePath, activeFilePath, onOpenGraphicTarget])
 
   // 切换文档时丢弃旧选区，避免把上一段的选中内容带到下一篇。
   // 必须用 ref 比较真实变化而非依赖数组语义：依赖 effect 在组件每次挂载（含

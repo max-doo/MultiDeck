@@ -4,7 +4,7 @@ import type { WorkbenchHtmlContextMenuData } from '../../shared/types/contextMen
 import type { DiffReviewChangedPayload, DiffReviewRecord, DiffReviewRecordSummary } from '../../shared/types/diffReview'
 import type { EpubDraftStageInput, EpubOpenResult, EpubPickImageResult, EpubSavePatch, EpubSaveResult, EpubSearchMatch } from '../../shared/types/epub'
 import type { MindmapFileReason, MindmapFileState, NoteConversation } from '../../shared/types/notes'
-import type { GitActionResult, GitBaselineResult, GitCommitDetail, GitHistoryItem, GitRemoteInfo, GitStatus, GitignoreCategory, GitignoreSnapshot, WorkbenchArchiveExtractMode, WorkbenchArchiveExtractResult, WorkbenchArchiveListResult, WorkbenchArchiveReadEntryResult, WorkbenchFileInfo, WorkbenchFileNode, WorkbenchNodeType, WorkbenchReadDirectoryResult, WorkbenchReadTreeOptions, WorkbenchSearchResult, WorkbenchSelectFolderResult, WorkbenchWriteResult, WorkspaceLinkEntry, WorkspaceTagInfo, WorkspaceUnreferencedImagesSummary, FileReferenceEntry } from '../../shared/types/workbench'
+import type { GitPushProgressEvent, GitActionResult, GitBaselineResult, GitCommitDetail, GitHistoryItem, GitRemoteInfo, GitStatus, GitignoreCategory, GitignoreSnapshot, WorkbenchArchiveExtractMode, WorkbenchArchiveExtractResult, WorkbenchArchiveListResult, WorkbenchArchiveReadEntryResult, WorkbenchFileInfo, WorkbenchFileNode, WorkbenchNodeType, WorkbenchReadDirectoryResult, WorkbenchReadTreeOptions, WorkbenchSearchResult, WorkbenchSelectFolderResult, WorkbenchWriteResult, WorkspaceLinkEntry, WorkspaceTagInfo, WorkspaceUnreferencedImagesSummary, FileReferenceEntry } from '../../shared/types/workbench'
 import type { CanvasAiModality, CanvasReadResult, CanvasRunProgressEvent, CanvasRunRequest, CanvasRunSnapshot, CanvasSaveAssetPayload, CanvasSaveAssetResult, CanvasSaveResult, CanvasTargetOption } from '../../shared/types/canvas'
 import type { WorkbenchWorkspaceRegistrationInfo, WorkspaceActivateResult, WorkspaceReleaseResult } from '../../shared/types/workspaceScope'
 
@@ -222,8 +222,13 @@ export const workbenchApi = {
       ipcRenderer.invoke('workbench:git-merge-upstream', { workspaceRoot }),
     gitAbortMerge: (workspaceRoot: string): Promise<{ success: boolean; data?: GitActionResult; error?: string }> =>
       ipcRenderer.invoke('workbench:git-abort-merge', { workspaceRoot }),
-    gitPush: (workspaceRoot: string, setUpstream?: boolean): Promise<{ success: boolean; data?: GitActionResult; error?: string }> =>
-      ipcRenderer.invoke('workbench:git-push', { workspaceRoot, setUpstream }),
+    gitPush: (workspaceRoot: string, setUpstream?: boolean, operationId?: string): Promise<{ success: boolean; data?: GitActionResult; error?: string }> =>
+      ipcRenderer.invoke('workbench:git-push', { workspaceRoot, setUpstream, operationId }),
+    onGitPushProgress: (cb: (progress: GitPushProgressEvent) => void): (() => void) => {
+      const listener = (_event: Electron.IpcRendererEvent, payload: GitPushProgressEvent): void => cb(payload)
+      ipcRenderer.on('workbench:git-push-progress', listener)
+      return () => { ipcRenderer.removeListener('workbench:git-push-progress', listener) }
+    },
     gitInit: (workspaceRoot: string): Promise<{ success: boolean; data?: GitActionResult; error?: string }> =>
       ipcRenderer.invoke('workbench:git-init', { workspaceRoot }),
     gitRemotes: (workspaceRoot: string): Promise<{ success: boolean; data?: GitRemoteInfo[]; error?: string }> =>

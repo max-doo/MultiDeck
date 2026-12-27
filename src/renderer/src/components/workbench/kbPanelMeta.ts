@@ -27,7 +27,7 @@ export const KB_PANEL_KIND_META: Record<KbPanelKind, KbPanelKindMeta> = {
     iconColorClass: 'text-accent-cyan'
   },
   mindmap: {
-    label: '思维导图',
+    label: '图示',
     icon: 'diagram_flow_horizontal',
     iconColorClass: 'text-accent-indigo'
   },

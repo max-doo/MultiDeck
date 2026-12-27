@@ -13,7 +13,7 @@ const SINGLETON_KINDS: Array<{ kind: KbPanelKind; suffix?: string }> = [
   { kind: 'agent', suffix: '新会话' },
   { kind: 'browser' },
   { kind: 'terminal' },
-  { kind: 'mindmap' }
+  { kind: 'mindmap', suffix: '思维导图 / 画布 / 流程图' }
 ]
 
 export function renderKbNewPanelMenu(close: () => void): JSX.Element {

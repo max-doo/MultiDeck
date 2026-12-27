@@ -1,8 +1,9 @@
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react'
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { AppIcon } from '../../icons/AppIcon'
 import { AgentPopover } from './AgentPopover'
 import type { AgentApprovalRequest, AgentSessionSummary } from '../../../types/agent'
+import { buildAgentTaskRows, formatAgentTaskElapsed, useGlobalAgentTaskStore, type AgentTaskRow } from '../../../store/agent/agentTaskCenter'
 import { baseName, formatHistoryTime, normalizePath } from './agentRenderUtils'
 
 interface AgentHistoryTarget {
@@ -21,14 +22,13 @@ interface AgentHistoryMenuProps {
   isViewingCurrentSession: boolean
   pendingApprovalsBySession: ReadonlyMap<string, AgentApprovalRequest[]>
   branchNumberById: ReadonlyMap<string, number>
-  backgroundApprovalSessionCount: number
-  backgroundRunningSessionCount: number
   hasUnreadSessions: boolean
   fetchSessions: () => Promise<void>
   setSessionPinned: (sessionId: string, pinned: boolean) => Promise<boolean>
   copyText: (text: string) => Promise<boolean>
   onNewSession: () => void
   onSelectSession: (sessionId: string) => void
+  onSelectActiveTask: (task: AgentTaskRow) => void
   setRenameTarget: (target: AgentHistoryTarget) => void
   setDeleteTarget: (target: AgentHistoryTarget) => void
 }
@@ -41,18 +41,27 @@ export const AgentHistoryMenu = forwardRef<AgentHistoryMenuHandle, AgentHistoryM
   isViewingCurrentSession,
   pendingApprovalsBySession,
   branchNumberById,
-  backgroundApprovalSessionCount,
-  backgroundRunningSessionCount,
   hasUnreadSessions,
   fetchSessions,
   setSessionPinned,
   copyText,
   onNewSession,
   onSelectSession,
+  onSelectActiveTask,
   setRenameTarget,
   setDeleteTarget
 }: AgentHistoryMenuProps, ref): JSX.Element {
   const [historyMenuOpen, setHistoryMenuOpen] = useState(false)
+  const globalTasks = useGlobalAgentTaskStore(s => s.entries)
+  const tasks = useMemo(() => buildAgentTaskRows(globalTasks, sessions, pendingApprovalsBySession), [globalTasks, sessions, pendingApprovalsBySession])
+  const activeTaskIds = useMemo(() => new Set(tasks.map(task => task.id)), [tasks])
+  const [now, setNow] = useState(Date.now())
+  useEffect(() => {
+    if (!historyMenuOpen || tasks.length === 0) return
+    setNow(Date.now())
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [historyMenuOpen, tasks.length])
   const [foreignHistoryOpen, setForeignHistoryOpen] = useState(false)
   const [historySearchQuery, setHistorySearchQuery] = useState('')
   /** 历史行操作菜单："更多"按钮锚定触发按钮坐标，右键（cursor 模式）锚定鼠标坐标。 */
@@ -164,19 +173,9 @@ export const AgentHistoryMenu = forwardRef<AgentHistoryMenuHandle, AgentHistoryM
     [onSelectSession]
   )
 
-  const hasBackgroundRunning = backgroundRunningSessionCount > 0
-  const historyStatusParts: string[] = []
-  if (backgroundApprovalSessionCount > 0) {
-    historyStatusParts.push(`${backgroundApprovalSessionCount} 个后台对话等待确认`)
-  }
-  if (hasBackgroundRunning) {
-    historyStatusParts.push(`${backgroundRunningSessionCount} 个后台对话运行中`)
-  }
-  if (backgroundApprovalSessionCount === 0 && hasUnreadSessions) {
-    historyStatusParts.push('有已完成未查看的后台对话')
-  }
-  const historyButtonTitle =
-    historyStatusParts.length > 0 ? `对话历史（${historyStatusParts.join(' · ')}）` : '对话历史'
+  const hasBackgroundRunning = tasks.some(task => task.state === 'running')
+  const hasPendingApproval = tasks.some(task => task.state === 'approval')
+  const historyButtonTitle = tasks.length > 0 ? `任务与对话 · ${tasks.length} 个活跃任务` : '任务与对话'
 
   return (
     <>
@@ -200,7 +199,8 @@ export const AgentHistoryMenu = forwardRef<AgentHistoryMenuHandle, AgentHistoryM
                       : 'text-fg-muted hover:text-fg-primary hover:bg-surface-hover'
                 }`}
                 title={historyButtonTitle}
-                aria-label="对话历史"
+                aria-label={historyButtonTitle}
+                aria-expanded={historyMenuOpen}
               >
                 {hasBackgroundRunning && (
                   <svg
@@ -220,9 +220,9 @@ export const AgentHistoryMenu = forwardRef<AgentHistoryMenuHandle, AgentHistoryM
                   </svg>
                 )}
                 <AppIcon name="history" size={20} />
-                {backgroundApprovalSessionCount > 0 ? (
-                  <span className="pointer-events-none absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-warning-fill text-on-warning-fill text-tiny font-semibold flex items-center justify-center shadow-sm ring-1 ring-border-subtle">
-                    {backgroundApprovalSessionCount > 9 ? '9+' : backgroundApprovalSessionCount}
+                {tasks.length > 0 ? (
+                  <span data-agent-active-count={tasks.length} className={`pointer-events-none absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full text-tiny font-semibold flex items-center justify-center shadow-sm ring-1 ring-border-subtle ${hasPendingApproval ? 'bg-warning-fill text-on-warning-fill' : 'bg-primary-fill text-on-fill'}`}>
+                    {tasks.length > 9 ? '9+' : tasks.length}
                   </span>
                 ) : hasUnreadSessions ? (
                   <span className="pointer-events-none absolute top-0 right-0 w-1.5 h-1.5 rounded-full bg-primary-fill ring-1 ring-border-subtle" />
@@ -238,7 +238,7 @@ export const AgentHistoryMenu = forwardRef<AgentHistoryMenuHandle, AgentHistoryM
               >
                     <div className="px-3.5 py-2.5 flex items-center justify-between border-b border-border-subtle shrink-0">
                       <span className="text-body font-semibold text-fg-primary tracking-tight">
-                        对话历史
+                        任务与对话
                       </span>
                       <button
                         type="button"
@@ -257,7 +257,8 @@ export const AgentHistoryMenu = forwardRef<AgentHistoryMenuHandle, AgentHistoryM
                           type="text"
                           value={historySearchQuery}
                           onChange={(e) => setHistorySearchQuery(e.target.value)}
-                          placeholder="搜索历史对话..."
+                          placeholder="搜索任务或历史对话…"
+                          aria-label="搜索任务或历史对话"
                           className="w-full bg-transparent text-label text-fg-primary placeholder:text-fg-muted/50 focus:outline-none"
                         />
                         {historySearchQuery && (
@@ -271,6 +272,51 @@ export const AgentHistoryMenu = forwardRef<AgentHistoryMenuHandle, AgentHistoryM
                         )}
                       </div>
                     </div>
+
+                    {historyMenuOpen && tasks.length > 0 && (() => {
+                      const query = historySearchQuery.trim().toLowerCase()
+                      const filtered = tasks.filter(task => !query || [task.title, task.cwd || '', task.state === 'approval' ? '待审批' : '运行中'].some(text => text.toLowerCase().includes(query)))
+                      if (!filtered.length) return null
+                      return <div data-agent-active-list className="max-h-[240px] overflow-y-auto px-1.5 pt-2.5 pb-1.5 border-b border-border-subtle shrink-0">
+                        <div className="mx-2 mb-1 flex items-center gap-1.5 text-label font-semibold">
+                          <span>进行中</span>
+                          <span className="rounded bg-primary-fill/10 text-primary px-1.5 text-caption tabular-nums">{filtered.length}</span>
+                          <span className="ml-auto font-normal text-caption text-fg-muted">全部工作区</span>
+                        </div>
+                        {filtered.map(task => {
+                          const approving = task.state === 'approval'
+                          const current = task.id === currentSessionId && isViewingCurrentSession
+                          const elapsed = formatAgentTaskElapsed(task.startedAt, now)
+                          const item = sessions.find(s => s.id === task.id)
+                          return <div key={task.id} className="group relative"><button type="button" data-agent-task-id={task.id} data-agent-task-state={task.state}
+                            title={[task.cwd, task.title, approving ? '待审批' : '运行中'].filter(Boolean).join(' · ')}
+                            onClick={() => { setHistoryMenuOpen(false); onSelectActiveTask(task) }}
+                            onContextMenu={event => {
+                              if (!item) return
+                              event.preventDefault(); event.stopPropagation()
+                              setHistoryMoreMenu({ id: task.id, x: event.clientX, y: event.clientY, yUp: event.clientY, cursor: true, name: item.name, title: item.title, pinned: item.pinned })
+                            }}
+                            className={`w-full min-h-[52px] rounded-lg grid grid-cols-[20px_minmax(0,1fr)_auto] items-center gap-2 px-2.5 py-2 text-left transition-colors ${current ? 'bg-primary-fill/10' : 'hover:bg-surface-hover'}`}>
+                            <span className={`flex items-center justify-center ${approving ? 'text-warning' : 'text-primary'}`}><AppIcon name={approving ? 'warning' : 'progress_activity'} size={19} className={approving ? '' : 'animate-spin'} /></span>
+                            <span className="min-w-0">
+                              <span className="block truncate text-body font-medium text-fg-primary">{task.title}</span>
+                              <span className="block truncate text-caption mt-0.5 text-fg-muted tabular-nums">{[task.cwd && baseName(task.cwd), elapsed].filter(Boolean).join(' · ') || '工作区未载入'}</span>
+                            </span>
+                            <span className={`flex items-center gap-1 whitespace-nowrap text-caption font-medium ${approving ? 'bg-warning-fill/10 text-warning rounded px-1.5 py-0.5' : 'text-primary'}`}>
+                              {!approving && <span className="w-1 h-1 rounded-full bg-current" />}
+                              {approving ? '待审批' : '运行中'}
+                            </span>
+                          </button>
+                          {item && <button type="button" data-history-more-trigger title="更多" aria-label={'更多：' + task.title}
+                            className="absolute right-1 top-1 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 bg-surface-solid rounded p-0.5 text-fg-muted hover:text-primary shadow-sm"
+                            onClick={event => {
+                              const rect = event.currentTarget.getBoundingClientRect()
+                              setHistoryMoreMenu({ id: task.id, x: rect.right, y: rect.bottom + 4, yUp: rect.top - 4, name: item.name, title: item.title, pinned: item.pinned })
+                            }}><AppIcon name="more_horiz" size={15}/></button>}
+                          </div>
+                        })}
+                      </div>
+                    })()}
 
                     {historyMenuOpen && (() => {
                       const query = historySearchQuery.trim().toLowerCase()
@@ -293,11 +339,13 @@ export const AgentHistoryMenu = forwardRef<AgentHistoryMenuHandle, AgentHistoryM
                       }
 
                       const currentWorkspaceSessions = sessions
+                        .filter(item => !activeTaskIds.has(item.id))
                         .filter(
                           (item) => !item.cwd || normalizePath(item.cwd) === normalizePath(workspacePath)
                         )
                         .filter(matchesQuery)
                       const foreignWorkspaceSessions = sessions
+                        .filter(item => !activeTaskIds.has(item.id))
                         .filter(
                           (item) => item.cwd && normalizePath(item.cwd) !== normalizePath(workspacePath)
                         )
@@ -642,7 +690,8 @@ export const AgentHistoryMenu = forwardRef<AgentHistoryMenuHandle, AgentHistoryM
 
                       return (
                         <>
-                          <div className="max-h-[380px] overflow-y-auto py-1">
+                          <div className="min-h-0 max-h-[380px] overflow-y-auto py-1">
+                            {currentRows.length > 0 && <div className="px-3.5 pt-1.5 pb-1 text-caption font-medium text-fg-muted">当前工作区</div>}
                             {currentRows.length === 0 ? (
                               <div className="px-3 py-4 text-center text-fg-muted text-caption">
                                 {query ? '无匹配对话' : '暂无历史对话'}

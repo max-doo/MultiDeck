@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useWorkbenchStore } from '../../store/workbenchStore'
-import type { GitFileChange, GitHistoryItem, GitStatus } from '../../../../shared/types/workbench'
+import type { GitFileChange, GitHistoryItem, GitStatus, GitPushStage } from '../../../../shared/types/workbench'
 import type { GitCommitDetail, GitCommitFile } from '../../../../shared/types/workbench'
 import { buildGitGraphLayout } from '../../utils/gitGraphLayout'
 import {
@@ -15,6 +15,16 @@ import { AppIcon } from '../icons/AppIcon'
 import GitHistoryGraph from './GitHistoryGraph'
 import WorkbenchFooterPopover, { WorkbenchFooterPopoverHeader } from './WorkbenchFooterPopover'
 import { useWorkbenchPaneStoreApi } from '../../store/workbenchPaneContext'
+
+const PUSH_STAGE_LABEL: Record<GitPushStage, string> = {
+  preparing: '准备推送',
+  checking: '检查远端',
+  counting: '整理对象',
+  compressing: '压缩',
+  uploading: '上传',
+  remote: '远端处理',
+  confirming: '确认远端'
+}
 
 function pad(value: number): string {
   return String(value).padStart(2, '0')
@@ -116,6 +126,10 @@ export default function WorkbenchGitPanel({
   const workspacePath = useWorkbenchStore((s) => s.workspacePath)
   const gitStatus = useWorkbenchStore((s) => s.gitStatus)
   const isGitBusy = useWorkbenchStore((s) => s.isGitBusy)
+  const pushProgress = useWorkbenchStore((s) => s.gitPushProgress)
+  const pushLabel = pushProgress
+    ? `${PUSH_STAGE_LABEL[pushProgress.stage]}${pushProgress.percent === undefined ? '…' : ` ${pushProgress.percent}%`}`
+    : '推送'
   const isGitLoading = useWorkbenchStore((s) => s.isGitLoading)
   const gitNotice = useWorkbenchStore((s) => s.gitNotice)
   const refreshGitStatus = useWorkbenchStore((s) => s.refreshGitStatus)
@@ -1199,9 +1213,12 @@ export default function WorkbenchGitPanel({
                       type="button"
                       onClick={() => void handlePush()}
                       disabled={isGitBusy || isSyncing || status.detached || status.unborn || (!status.hasRemote && !status.upstream)}
-                      className="flex h-8 flex-1 items-center justify-center gap-1 rounded-md border border-border-subtle text-label text-fg-primary hover:bg-surface-subtle disabled:cursor-not-allowed disabled:opacity-40"
+                      aria-busy={Boolean(pushProgress)}
+                      className={`relative flex h-8 min-w-0 flex-1 items-center justify-center gap-1 overflow-hidden rounded-md border text-label tabular-nums ${pushProgress
+                        ? 'cursor-wait border-primary/30 text-primary'
+                        : 'border-border-subtle text-fg-primary hover:bg-surface-subtle disabled:cursor-not-allowed disabled:opacity-40'}`}
                       title={
-                        !status.hasRemote && !status.upstream
+                        pushProgress ? `${pushLabel}（当前阶段）` : !status.hasRemote && !status.upstream
                           ? '尚未配置远程仓库，可在工作区设置中填写地址'
                           : status.detached
                             ? '当前不在任何分支上'
@@ -1212,8 +1229,15 @@ export default function WorkbenchGitPanel({
                                 : '已是最新'
                       }
                     >
-                      <AppIcon name="cloud_upload" size={15} />
-                      <span>推送</span>
+                      {pushProgress?.percent !== undefined && (
+                        <span
+                          aria-hidden="true"
+                          className="pointer-events-none absolute inset-y-0 left-0 bg-primary-fill/10 transition-[width] duration-150 motion-reduce:transition-none"
+                          style={{ width: `${pushProgress.percent}%` }}
+                        />
+                      )}
+                      <AppIcon name={pushProgress ? 'refresh' : 'cloud_upload'} size={15} className={pushProgress ? 'relative shrink-0 animate-spin motion-reduce:animate-none' : 'shrink-0'} />
+                      <span className="relative truncate whitespace-nowrap">{pushLabel}</span>
                     </button>
                   </div>
                   {!status.hasRemote && !status.upstream && (

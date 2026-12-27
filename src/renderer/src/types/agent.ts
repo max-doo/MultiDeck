@@ -152,6 +152,8 @@ export interface AgentSessionSummary {
   /** 用户手动置顶到历史列表顶部；与面板运行时会话 pin 无关。 */
   pinned?: boolean
   isRunning?: boolean
+  /** 实际运行起点，未运行或未记录时不显示持续时间。 */
+  runStartedAt?: number
   /** 后台完成但尚未查看（蓝点标记）；窗口聚焦且会话正在展示时由渲染层回报清除。 */
   unread?: boolean
   pendingApprovalCount?: number

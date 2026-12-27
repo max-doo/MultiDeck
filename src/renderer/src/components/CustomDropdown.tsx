@@ -23,6 +23,7 @@ interface CustomDropdownProps<T = string> {
   dropdownWidth?: string
   direction?: 'down' | 'up'
   buttonClassName?: string
+  buttonAriaLabel?: string
   /** 提供时忽略 options；参数用于关闭菜单。 */
   renderContent?: (onClose: () => void) => React.ReactNode
   renderOption?: (option: DropdownOption<T>, isSelected: boolean, onSelect: () => void) => React.ReactNode
@@ -44,6 +45,7 @@ function CustomDropdown<T = string>({
   dropdownWidth = 'w-full',
   direction = 'down',
   buttonClassName = '',
+  buttonAriaLabel,
   renderContent,
   renderOption,
   displayText: customDisplayText,
@@ -213,6 +215,8 @@ function CustomDropdown<T = string>({
         type="button"
         onClick={() => !disabled && setIsOpen(!isOpen)}
         disabled={disabled}
+        aria-label={buttonAriaLabel}
+        aria-expanded={isOpen}
         className={buttonClassName || defaultButtonClass}
       >
         {renderButton ? (

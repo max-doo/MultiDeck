@@ -1,6 +1,6 @@
 import type {
   WorkbenchFileNode, WorkbenchFileCategory, WorkbenchSearchResult, WorkspaceTagInfo,
-  WorkspaceLinkEntry, WorkspaceUnreferencedImagesSummary, GitStatus, GitActionResult,
+  WorkspaceLinkEntry, WorkspaceUnreferencedImagesSummary, GitStatus, GitActionResult, GitPushProgress,
   GitBaselineStatus, WorkbenchCreateFileKind
 } from '../../../../shared/types/workbench'
 import type { GeminiCanvasExtractedData } from '../../../../shared/types/geminiCanvas'
@@ -198,6 +198,7 @@ export interface WorkbenchStoreState {
   gitStatus: GitStatus | null
   isGitLoading: boolean
   isGitBusy: boolean
+  gitPushProgress: GitPushProgress | null
   gitNotice: { tone: 'success' | 'info' | 'warning' | 'error'; message: string } | null
 
   // 编辑器行内/块级标记的 Git 基准（仅当前活动文件单份缓存）
@@ -371,6 +372,8 @@ export interface WorkbenchStoreActions {
   setPanelBrowser: (panelId: string, snapshot: { tabs: KbBrowserTabSnapshot[]; activeTabId: string }, persist?: boolean) => void
   /** 终端面板标签快照写入（panelId 键控，防抖持久化） */
   setPanelTerminal: (panelId: string, snapshot: KbTerminalSlotSnapshot, persist?: boolean) => void
+  /** 图示槽位当前固定的文件目标写入（panelId 键控，防抖持久化） */
+  updateKbPanelGraphic: (panelId: string, target: import('../../../../shared/utils/graphicTarget').GraphicTarget | null) => void
   /** 文档工作台外链内开：已有浏览器实例则新开标签，否则按路由矩阵落位；无可用落点时返回 false */
   openExternalInBrowserSlot: (url: string) => boolean
   /**

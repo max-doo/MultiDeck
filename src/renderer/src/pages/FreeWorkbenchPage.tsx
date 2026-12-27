@@ -1,3 +1,4 @@
+import { flushGraphicTabStore, graphicTabStoreKey } from '../components/graphic/graphicRuntime'
 // 自由工作台页面：零重载渲染池 + Zen 快捷键 + 关闭确认收口
 // 顶部胶囊在 Layout.tsx 标题栏中央挂载（free_workbench 模式），本页只承载主画布。
 import { useEffect } from 'react'
@@ -307,6 +308,8 @@ function FreeWorkbenchPage({ isActive }: FreeWorkbenchPageProps): JSX.Element {
             disposeFilePaneStore(pane.id)
           } else if (pane.type === 'agent') {
             closeAgentPaneStore(pane.id)
+          } else if (pane.type === 'mindmap') {
+            for (const target of pane.graphicTabs || []) await flushGraphicTabStore(graphicTabStoreKey(pane.id, target.key), target)
           }
           useFreeWorkbenchStore.getState().closePane(confirmRequest.id)
         }
@@ -335,6 +338,8 @@ function FreeWorkbenchPage({ isActive }: FreeWorkbenchPageProps): JSX.Element {
             disposeFilePaneStore(pane.id)
           } else if (pane.type === 'agent') {
             closeAgentPaneStore(pane.id)
+          } else if (pane.type === 'mindmap') {
+            for (const target of pane.graphicTabs || []) await flushGraphicTabStore(graphicTabStoreKey(pane.id, target.key), target)
           }
           void useFreeWorkbenchStore.getState().changePaneType(confirmRequest.id, targetType)
         }

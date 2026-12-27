@@ -10,13 +10,21 @@
 //   浏览器面板的已打开标签按 store 元数据汇总，生成时复用 webclip 抓取为 TXT；
 // - 打开来源：文档优先同 vault 的 file 面板打开（无匹配面板时给瞬态提示）；
 //   会话 URL 优先加载进平台匹配的 ai 面板，否则系统浏览器兜底。
-import { memo, useCallback, useEffect, useMemo, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import MindmapWorkspace, { type MindmapWebSource } from '../../MindmapWorkspace'
 import type { FreeMindmapPaneState } from '../../../../../shared/types/freeWorkbench'
 import { useFreeWorkbenchStore, selectOrderedPanes } from '../../../store/freeWorkbenchStore'
 import { useAppStore } from '../../../store/appStore'
 import { getOrCreateFilePaneStore } from '../../../store/workbenchStore'
 import { activateWorkspaceOwnerAdapter, releaseWorkspaceOwnerAdapter } from '../workspaceOwnerAdapter'
+import { sanitizeGraphicTargets, createGraphicTarget, GRAPHIC_COMPOSER_TAB_KEY, GRAPHIC_KINDS, graphicKindMenuMeta, graphicTargetFileStem, type GraphicKind, type GraphicTarget } from '../../../../../shared/utils/graphicTarget'
+import { createGraphicFile, flushGraphicTabStore, graphicTabStoreKey, openGraphicInFileLabel } from '../../graphic/graphicRuntime'
+import GraphicFileTabSurface from '../../graphic/GraphicFileTabSurface'
+import GraphicLibraryPanel from '../../graphic/GraphicLibraryPanel'
+import GraphicKindIcon from '../../graphic/GraphicKindIcon'
+import { useGraphicLibraryData } from '../../graphic/useGraphicLibraryData'
+import { AppIcon } from '../../icons/AppIcon'
+import CustomDropdown from '../../CustomDropdown'
 import { openConversationInLayout } from '../openConversationInLayout'
 
 export interface FreeMindmapPaneContentProps {
@@ -141,13 +149,114 @@ function FreeMindmapPaneContent({ pane, onPaneStatePatch, onDragPointerDown }: F
     onPaneStatePatch?.(pane.id, { activeMindmapId: id })
   }, [pane.id, pane.activeMindmapId, onPaneStatePatch])
 
+  const library = useGraphicLibraryData(pane.id, [...(vaultReady ? [vaultReady] : []), ...extraVaultRoots])
+  const tabs = useMemo(() => sanitizeGraphicTargets(pane.graphicTabs), [pane.graphicTabs])
+  const activeKey = tabs.some(tab => tab.key === pane.activeGraphicKey) ? pane.activeGraphicKey! : GRAPHIC_COMPOSER_TAB_KEY
+  const activeTarget = tabs.find(tab => tab.key === activeKey)
+  const [creating, setCreating] = useState(false)
+  const pendingRef = useRef(false)
+  const actual = () => useFreeWorkbenchStore.getState().panes[pane.id] as FreeMindmapPaneState | undefined
+  const switchTo = async (target: GraphicTarget | null): Promise<void> => {
+    if (pendingRef.current) return
+    pendingRef.current = true
+    try {
+      const latest = actual()
+      if (!latest) return
+      const previous = latest.graphicTabs?.find(tab => tab.key === latest.activeGraphicKey)
+      if (previous && previous.key !== target?.key) await flushGraphicTabStore(graphicTabStoreKey(pane.id, previous.key), previous)
+      const current = actual()
+      if (!current) return
+      const next = sanitizeGraphicTargets(current.graphicTabs)
+      if (target && !next.some(tab => tab.key === target.key)) next.push(target)
+      onPaneStatePatch?.(pane.id, { graphicTabs: next, activeGraphicKey: target?.key ?? GRAPHIC_COMPOSER_TAB_KEY, ...(target ? { activeMindmapId: null } : {}) })
+    } finally { pendingRef.current = false }
+  }
+  const closeTab = async (target: GraphicTarget): Promise<void> => {
+    if (pendingRef.current) return
+    pendingRef.current = true
+    try {
+      if (!await flushGraphicTabStore(graphicTabStoreKey(pane.id, target.key), target)) {
+        showHint('图示尚未保存，请处理保存失败或冲突后再关闭')
+        return
+      }
+      const current = actual()
+      if (!current) return
+      const before = sanitizeGraphicTargets(current.graphicTabs)
+      const index = before.findIndex(tab => tab.key === target.key)
+      const next = before.filter(tab => tab.key !== target.key)
+      onPaneStatePatch?.(pane.id, { graphicTabs: next, activeGraphicKey: current.activeGraphicKey === target.key ? next[Math.min(index, next.length - 1)]?.key || GRAPHIC_COMPOSER_TAB_KEY : current.activeGraphicKey })
+    } finally { pendingRef.current = false }
+  }
+  const newFile = async (kind: GraphicKind): Promise<void> => {
+    const root = vaultReady || library.defaultVaultRoot
+    if (!root || creating) { if (!root) showHint('请先绑定工作区'); return }
+    setCreating(true)
+    try {
+      const result = await createGraphicFile(root, kind)
+      if (result.target) { await switchTo(result.target); void library.refresh() }
+      else showHint(result.error || '新建失败')
+    } catch (err) { showHint(String(err)) }
+    finally { setCreating(false) }
+  }
+  // 旧布局只有导图库 id：保留原生成上下文，并在文件列表可用时迁移为路径标签。
+  useEffect(() => {
+    if (pane.graphicTabs !== undefined || !pane.activeMindmapId) return
+    const entry = library.allMindmaps.find(item => item.id === pane.activeMindmapId)
+    if (!entry) return
+    const target = createGraphicTarget(entry.vaultRoot || library.defaultVaultRoot, entry.relativePath)
+    if (target) onPaneStatePatch?.(pane.id, { graphicTabs: [target], activeGraphicKey: target.key, activeMindmapId: null })
+  }, [pane.graphicTabs, pane.activeMindmapId, pane.id, library.allMindmaps, library.defaultVaultRoot, onPaneStatePatch])
+  // 外部右键路由在 store 中直接切换 activeGraphicKey，也需要冲刷旧标签。
+  const previousTarget = useRef<GraphicTarget | undefined>(undefined)
+  useEffect(() => {
+    const previous = previousTarget.current
+    if (previous && previous.key !== activeTarget?.key) void flushGraphicTabStore(graphicTabStoreKey(pane.id, previous.key), previous)
+    previousTarget.current = activeTarget
+  }, [pane.id, activeTarget])
+
   return (
-    <div className="flex-1 min-h-0 flex flex-col">
+    <div className="flex-1 min-h-0 min-w-0 flex flex-col" data-graphic-full={pane.id}>
       {hint ? (
         <div className="px-3 py-1 border-b border-warning bg-warning-tint/10 text-caption text-warning shrink-0">
           {hint}
         </div>
       ) : null}
+      <div className="flex min-h-0 flex-1">
+        {pane.libraryOpen && <>
+          <div className="min-h-0 shrink-0 overflow-hidden" style={{ width: pane.libraryWidth }}>
+            <GraphicLibraryPanel data={library} onDeleteMindmap={entry => {
+              // Deleting a library member is destructive; keep the existing explicit confirmation flow.
+              if (window.confirm('删除思维导图「' + entry.title + '」？')) {
+                void window.api.mindmapsDelete(entry.id).then(() => library.refresh())
+              }
+            }} activeKey={activeKey} onOpenTarget={target => void switchTo(target)} onClose={() => onPaneStatePatch?.(pane.id, { libraryOpen: false })} />
+          </div>
+          <div title="拖拽调整图形库宽度" className="w-1 shrink-0 cursor-col-resize bg-border-subtle hover:bg-primary/50" onPointerDown={event => {
+            const startX = event.clientX
+            const startWidth = pane.libraryWidth
+            const move = (e: PointerEvent) => onPaneStatePatch?.(pane.id, { libraryWidth: Math.max(160, Math.min(420, startWidth + e.clientX - startX)) })
+            const end = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', end); window.removeEventListener('pointercancel', end) }
+            window.addEventListener('pointermove', move); window.addEventListener('pointerup', end); window.addEventListener('pointercancel', end)
+          }} />
+        </>}
+        <div className="flex-1 min-w-0 min-h-0 flex flex-col">
+          <div className="h-9 flex items-center shrink-0 border-b border-border-subtle bg-surface-subtle gap-1 pl-1">
+            <div role="tablist" className="flex items-center gap-0.5 flex-1 overflow-x-auto h-full min-w-0">
+              <button role="tab" aria-selected={activeKey === GRAPHIC_COMPOSER_TAB_KEY} type="button" onClick={() => void switchTo(null)}
+                className={`flex shrink-0 items-center gap-1 h-full px-2 text-caption ${activeKey === GRAPHIC_COMPOSER_TAB_KEY ? 'text-primary bg-surface-solid' : 'text-fg-muted hover:bg-surface-hover'}`}>
+                <AppIcon name="auto_awesome" size={15} /> AI 创作
+              </button>
+              {tabs.map(target => <div key={target.key} className={`flex shrink-0 min-w-0 max-w-[180px] h-full items-center rounded-sm ${activeKey === target.key ? 'bg-surface-solid text-primary' : 'text-fg-muted hover:bg-surface-hover'}`}>
+                <button role="tab" aria-selected={activeKey === target.key} title={target.rootPath + '/' + target.relativePath} type="button" onAuxClick={event => { if (event.button === 1) { event.preventDefault(); void closeTab(target) } }} onClick={() => void switchTo(target)} className="min-w-0 flex items-center gap-1 px-2 h-full text-caption">
+                  <GraphicKindIcon kind={target.kind} size={15} /><span className="truncate">{graphicTargetFileStem(target)}</span>
+                </button>
+                <button type="button" aria-label={'关闭 ' + graphicTargetFileStem(target)} title="关闭标签" onClick={() => void closeTab(target)} className="w-6 h-6 rounded shrink-0 hover:bg-surface-hover flex items-center justify-center"><AppIcon name="close" size={13} /></button>
+              </div>)}
+            </div>
+            {activeTarget && <button type="button" title="在文件标签打开" aria-label="在文件标签打开" onClick={() => void openGraphicInFileLabel(activeTarget)} className="w-7 h-7 shrink-0 rounded hover:bg-surface-hover flex items-center justify-center text-fg-muted"><AppIcon name="open_in_new" size={15}/></button>}
+            <CustomDropdown buttonAriaLabel="新建图示文件" value={null} onChange={kind => void newFile(kind as GraphicKind)} disabled={creating} options={GRAPHIC_KINDS.map(kind => ({ value: kind, label: graphicKindMenuMeta(kind).menuLabel }))} dropdownWidth="w-40" hideArrow renderButton={() => <AppIcon name="add" size={17}/>} buttonClassName="w-7 h-7 mr-1 shrink-0 rounded hover:bg-surface-hover flex items-center justify-center text-fg-muted" />
+          </div>
+          <div className="flex-1 min-h-0 min-w-0 flex flex-col" style={{ display: activeKey === GRAPHIC_COMPOSER_TAB_KEY ? 'flex' : 'none' }}>
       <MindmapWorkspace
         paneId={pane.id}
         onDragPointerDown={onDragPointerDown}
@@ -159,10 +268,32 @@ function FreeMindmapPaneContent({ pane, onPaneStatePatch, onDragPointerDown }: F
         onOpenDocument={onOpenDocument}
         activeMindmapId={pane.activeMindmapId}
         onActiveMindmapChange={onActiveMindmapChange}
-        libraryOpen={pane.libraryOpen}
-        libraryWidth={pane.libraryWidth}
-        onLibraryWidthChange={(width) => onPaneStatePatch?.(pane.id, { libraryWidth: width })}
+        libraryOpen={false}
+        isVisible={activeKey === GRAPHIC_COMPOSER_TAB_KEY}
+        onOpenGraphicTarget={target => void switchTo(target)}
+        onGeneratedGraphic={id => {
+          void window.api.mindmapLibraryResolve(id).then(result => {
+            const resolved = result.data
+            const path = resolved?.entry.fileSync?.relativePath
+            if (!result.success || !resolved || !path) {
+              onPaneStatePatch?.(pane.id, { activeMindmapId: id })
+              return
+            }
+            const target = createGraphicTarget(resolved.root, path)
+            const current = actual()
+            if (!target || !current) return
+            const next = sanitizeGraphicTargets(current.graphicTabs)
+            if (!next.some(tab => tab.key === target.key)) next.push(target)
+            // A user who has switched to a fixed document must not be pulled out of it.
+            const composing = !current.activeGraphicKey || current.activeGraphicKey === GRAPHIC_COMPOSER_TAB_KEY
+            onPaneStatePatch?.(pane.id, { graphicTabs: next, activeGraphicKey: composing ? target.key : current.activeGraphicKey, activeMindmapId: null })
+          }).catch(() => onPaneStatePatch?.(pane.id, { activeMindmapId: id }))
+        }}
       />
+          </div>
+          {tabs.map(target => <GraphicFileTabSurface key={target.key} hostKey={pane.id} target={target} isActive={target.key === activeKey} filePaneId={pane.id}/>)}
+        </div>
+      </div>
     </div>
   )
 }

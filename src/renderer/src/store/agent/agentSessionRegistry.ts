@@ -1,3 +1,4 @@
+import { applyAgentTaskRunningEvent, updateAgentTaskTitle } from './agentTaskCenter'
 import { create } from 'zustand'
 import type { StoreApi } from 'zustand'
 import type { AgentInstanceKey, AgentSessionState, AgentSessionStoreInitOptions } from './agentSessionTypes'
@@ -31,6 +32,8 @@ const agentMutationListeners = new Set<(event: AgentMutationEvent) => void>()
  * 操作在对侧栏永远不可见。事件同时回放到发起方（处理均幂等，属无害冗余）。
  */
 export function emitAgentMutation(event: AgentMutationEvent): void {
+  if (event.kind === 'session-deleted') applyAgentTaskRunningEvent(event.sessionId, false)
+  if (event.kind === 'session-renamed') updateAgentTaskTitle(event.sessionId, event.name)
   for (const listener of agentMutationListeners) listener(event)
 }
 
