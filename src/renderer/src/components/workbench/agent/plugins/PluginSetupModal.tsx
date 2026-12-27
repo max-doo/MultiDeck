@@ -825,7 +825,7 @@ export function PluginSetupModal({
     const steps = cliStepsFor(plugin)
     const needsLogin = cliNeedsLogin(plugin)
     const hasInit = Boolean(runtime?.initCmd?.length)
-    const binaryName = runtime?.binaryName || '官方 CLI'
+    const binaryName = runtime?.binaryName || 'CLI'
     const gridClass = CLI_GRID_CLASS_BY_COUNT[steps.length] ?? 'grid-cols-3'
     const currentIndex = cliStep === 'done' ? steps.length : steps.findIndex((step) => step.id === cliStep)
     const activeStep = cliStep === 'done' ? null : cliStep

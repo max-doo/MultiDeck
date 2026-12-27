@@ -33,7 +33,7 @@ export const PLUGIN_STATUS_META: Record<PluginStatus, { label: string; className
 
 export const PLUGIN_CARRIER_LABELS: Record<PluginCarrier, string> = {
   mcp: '远程 MCP',
-  cli: '官方 CLI'
+  cli: 'CLI'
 }
 
 export interface PluginOwnership {

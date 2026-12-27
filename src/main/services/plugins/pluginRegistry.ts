@@ -55,7 +55,7 @@ const PLUGINS: PluginManifest[] = [
     name: 'Google Flow',
     vendor: 'Google Labs',
     category: 'media',
-    description: '调用 Google Flow（Veo 3.1 / Omni / Nano Banana）生成与编辑视频、图片、语音、角色与多镜头影片；按需下载便携运行时。',
+    description: '通过第三方工具 gflow 生成和编辑图片、视频、语音及多镜头影片。',
     icon: 'flow',
     carrier: 'cli',
     cliRuntime: {
@@ -87,8 +87,8 @@ const PLUGINS: PluginManifest[] = [
       injectSystemProxy: true,
       proxyProbeUrl: 'https://flow.google.com',
       proxyEnvNames: ['HTTPS_PROXY', 'HTTP_PROXY', 'GFLOW_CLI_BROWSER_PROXY'],
-      setupHint: '首次登录需使用本机 Google Chrome 完成 Google 账号登录并进入 Flow 编辑器（无需下载 Playwright Chromium）。非官方工具受 Google Labs 服务条款约束。',
-      bypassWarning: 'gflow 视频（video）、影片（movie）、音频/语音（audio/voice）、场景合成（scene create）与退出登录（auth logout）在 bypass 模式下仍会弹出人工确认；其余命令会自动放行，请留意每日配额。',
+      setupHint: '首次使用需在本机 Chrome 登录并进入 Flow 编辑器。第三方工具受 Google Labs 服务条款约束。',
+      bypassWarning: 'bypass 模式下，视频生成、多镜头影片、音频与语音、场景合成及退出登录仍需确认。图片生成可直接执行，可能消耗配额或积分。',
       loginLabel: '打开 Chrome 登录 Google Flow'
     },
     skills: ['flow-cli'],
