@@ -77,7 +77,14 @@ function setup(initialGateways: AgentCustomGatewaySpec[] = []) {
     getModels: vi.fn(() => []),
     getRegisteredProviderConfig: vi.fn(() => ({ models: [model('cached')] })),
     getAuth: vi.fn(async () => undefined),
-    login: vi.fn(async (_providerId: string, _type: string, _interaction: AuthInteraction): Promise<unknown> => undefined),
+    login: vi.fn(
+      async (
+        _providerId: string,
+        _type: string,
+        _interaction: AuthInteraction,
+        _options?: { getDeviceId?: () => string }
+      ): Promise<unknown> => undefined
+    ),
     logout: vi.fn(async (_providerId: string) => undefined),
     refresh: vi.fn(async (_options: unknown) => ({ errors: new Map<string, Error>() }))
   }
@@ -96,6 +103,7 @@ function setup(initialGateways: AgentCustomGatewaySpec[] = []) {
     catalog,
     defaultBaseUrls: new Map<string, string>(),
     getRuntimeSnapshot: vi.fn(() => snapshot),
+    getDeviceId: vi.fn(() => '11111111-1111-4111-8111-111111111111'),
     refreshActiveSessionModels: vi.fn(),
     clearConnectivityResults: vi.fn(),
     onRuntimeChanged: vi.fn(),
@@ -109,6 +117,27 @@ function setup(initialGateways: AgentCustomGatewaySpec[] = []) {
 }
 
 describe('供应商生命周期', () => {
+  it('OAuth 登录向内核透传安装级设备 ID', async () => {
+    const { service, runtime } = setup()
+    const seen = deferred<unknown>()
+    runtime.login.mockImplementationOnce(async (_providerId, _type, _interaction, options) => {
+      seen.resolve(options)
+      return { type: 'oauth', access: 'fake-access', refresh: 'fake-refresh', expires: Date.now() + 60_000 }
+    })
+    const operation = service.startProviderLogin('builtin', 'oauth')
+    const options = (await seen.promise) as { getDeviceId?: () => string } | undefined
+    expect(options?.getDeviceId?.()).toBe('11111111-1111-4111-8111-111111111111')
+    await vi.waitFor(() =>
+      expect(service.listAuthOperations().find((item) => item.id === operation.id)?.status).toBe('success')
+    )
+    expect(runtime.login).toHaveBeenCalledWith(
+      'builtin',
+      'oauth',
+      expect.anything(),
+      expect.objectContaining({ getDeviceId: expect.any(Function) })
+    )
+  })
+
   it('直接保存 Key 会取消旧授权，修剪输入并在刷新后广播', async () => {
     const { service, runtime, deps } = setup()
     const pending = deferred<unknown>()

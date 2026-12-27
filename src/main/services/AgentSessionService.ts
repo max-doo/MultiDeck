@@ -330,6 +330,7 @@ export class AgentSessionService {
   private pi: PiModule | null = null
   private modelRuntime: ModelRuntimeType | null = null
   private modelRegistry: ModelRegistryType | null = null
+  private deviceSettingsManager: SettingsManagerType | null = null
   private activeSessions = new Map<string, ActiveSessionEntry>()
   private modelMutationChains = new Map<string, Promise<void>>()
   /** 模型失效自动回退的一次性提示：按作用域暂存，由下一次带作用域的快照/状态读取交付给 UI。 */
@@ -1075,6 +1076,7 @@ export class AgentSessionService {
       refreshActiveSessionModels: (providerId, skipRunning) => this.refreshActiveSessionModels(providerId, skipRunning),
       clearConnectivityResults: (providerId) => this.connectivityService.clearResults(providerId),
       getRuntimeSnapshot: () => this.getRuntimeSnapshot(),
+      getDeviceId: () => this.getOrCreateDeviceId(),
       onRuntimeChanged: (reason) => this.sendRuntimeChanged(reason),
       onAuthOperation: (operation) => this.sendAuthOperation(operation),
       onQuotaUpdated: (quota) => this.sendProviderQuotaUpdated(quota),
@@ -1504,6 +1506,13 @@ export class AgentSessionService {
     this.modelRegistry = new ModelRegistry(this.modelRuntime)
 
     await this.providers.initialize()
+  }
+
+  /** 安装级稳定设备 ID（pi 内核要求 UUID）；持久化到 agentDir/settings.json 的全局 deviceId 字段。 */
+  private getOrCreateDeviceId(): string {
+    if (!this.pi) throw new Error('Agent 运行时尚未初始化')
+    this.deviceSettingsManager ??= this.pi.SettingsManager.create(this.agentDir, this.agentDir)
+    return this.deviceSettingsManager.getOrCreateDeviceId()
   }
 
   public listCustomGateways(): CustomGatewaySpec[] {

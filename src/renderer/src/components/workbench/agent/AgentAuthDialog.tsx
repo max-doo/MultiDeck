@@ -39,7 +39,10 @@ export function AgentAuthDialog({
   if (!operation) return null
 
   const isActive = operation.status === 'running' || operation.status === 'waiting'
-  const canSubmit = Boolean(operation.prompt) && value.trim().length > 0 && !submitting
+  // text 提示允许空输入提交（如 GitHub Copilot 的「企业域名留空 = github.com」）；
+  // 其余类型留空没有有效语义，继续禁用提交。
+  const canSubmit =
+    Boolean(operation.prompt) && !submitting && (value.trim().length > 0 || operation.prompt?.type === 'text')
 
   const handleSubmit = async (): Promise<void> => {
     if (!operation.prompt || !canSubmit) return

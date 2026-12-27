@@ -1,5 +1,20 @@
 
 
+## 2026-12-27
+
+### 12:13 | claude-code
+
+- done: 修复 OpenAI ChatGPT 订阅登录失败（ProviderAuthController 调用 runtime.login 时未透传 LoginOptions.getDeviceId，导致 pi-ai openai-chatgpt 登录必抛 requires a device ID）；同时修复 GitHub Copilot 订阅登录的 text 提示空输入被前端禁用的问题，并补单测
+- context: 截图报错来源为 pi-ai dist/auth/oauth/openai-chatgpt.js 的 agentHostId()；审计全部 7 个内置订阅供应商（anthropic/github-copilot/kimi-coding/meta/openai/openai-codex/xai）与 WorkBuddy，仅 openai 需要 getDeviceId，仅 github-copilot 需要空文本提交
+- decision: 设备 ID 复用 pi SettingsManager.getOrCreateDeviceId() 持久化在 agentDir/settings.json，与内核/CLI 行为一致；由 AgentSessionService 通过 ProviderDeps.getDeviceId 注入 ProviderAuthController；UI 仅对 prompt.type === 'text' 放行空提交
+- modified:
+  - `src/main/services/ProviderAuthController.ts`
+  - `src/main/services/agent/AgentProviderService.ts`
+  - `src/main/services/AgentSessionService.ts`
+  - `src/renderer/src/components/workbench/agent/AgentAuthDialog.tsx`
+  - `src/main/services/agent/AgentProviderService.test.ts`
+- lesson(promoted): pi-ai 1.6 的 OpenAI Sign in with ChatGPT 登录要求 runtime.login 第 4 参 LoginOptions.getDeviceId() 返回稳定 UUID（SettingsManager.getOrCreateDeviceId 落盘 agentDir/settings.json），不传会立即报 requires a device ID (UUID)；新增/升级内核后要核对 provider oauth login 对 LoginOptions 的消费。原生 AuthPrompt type=text 允许空串（GitHub Copilot 企业域留空=github.com），前端不得一律用非空校验禁用提交
+
 ## 2026-12-26
 
 ### 21:56 | Antigravity

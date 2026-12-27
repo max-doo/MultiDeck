@@ -41,6 +41,7 @@ interface ProviderDeps {
   refreshActiveSessionModels: (providerId: string, skipRunning?: boolean) => void
   clearConnectivityResults: (providerId: string) => void
   getRuntimeSnapshot: () => AgentRuntimeSnapshot
+  getDeviceId: () => string
   onRuntimeChanged: (reason: 'login' | 'logout' | 'refresh') => void
   onAuthOperation: (operation: AgentAuthOperation) => void
   onQuotaUpdated: (quota: AgentProviderQuota) => void
@@ -59,6 +60,7 @@ export class AgentProviderService {
     this.authController = new ProviderAuthController(
       deps.getRuntime,
       (operation) => this.handleAuthOperationChanged(operation),
+      deps.getDeviceId,
       deps.openExternalUrl
     )
     this.catalogEnricher = new ModelCatalogEnricher(deps.agentDir)

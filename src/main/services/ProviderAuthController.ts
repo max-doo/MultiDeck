@@ -57,6 +57,9 @@ export class ProviderAuthController {
   constructor(
     private getRuntime: () => ModelRuntime | null,
     private onChange: (operation: AgentAuthOperation) => void,
+    // 安装级稳定设备 ID：pi-ai 的「Sign in with ChatGPT」等登录流要求透传；
+    // 由宿主从持久化设置读取/生成，缺失时登录会直接被内核拒绝。
+    private getDeviceId: () => string,
     // 打开系统浏览器的注入点（默认 shell.openExternal，测试可替换）；
     // 只承诺尽力而为，失败不阻断授权流程——事件里的链接仍是用户兜底入口。
     private openExternalUrl?: (url: string) => Promise<unknown>
@@ -174,7 +177,9 @@ export class ProviderAuthController {
         prompt: (prompt) => this.requestPrompt(operation, prompt),
         notify: (event) => this.notify(operation, event)
       }
-      const credential = await runtime.login(operation.providerId, operation.type as AuthType, interaction)
+      const credential = await runtime.login(operation.providerId, operation.type as AuthType, interaction, {
+        getDeviceId: this.getDeviceId
+      })
       this.rememberCredential(credential)
       operation.controller.signal.throwIfAborted()
       operation.status = 'success'

@@ -1233,6 +1233,8 @@ ormalizeFiles 会把对象条目（{from,to}）后连续的字符串条目折叠
 
 - **模型切换按连续 Agent run 边界冻结**：`active.session.model` 只代表当前连续运行实际绑定的模型；运行中用户预选必须另存为 `nextMessageModel`（含 `nextMessageThinkingLevel`），在显式新消息、steer、暂停后继续或显式错误重试启动新 run 前才应用。工具续请求、自动压缩、compaction 补发与自动重试不得因普通切模改变模型；运行中切回当前模型只清除待选项，不能再次调用底层 `setModel()`。应用模型与设置思考强度要通过按 session 串行的 `modelMutationChains`，否则等待凭据校验的窗口会被并发切模覆盖；压缩补发队列存在待生效模型时也不能降级为旧 run 的 `followUp`，应等 `agent_settled` 后从空闲态重放。
 
+- **OAuth 订阅登录的 LoginOptions 与空文本提示（2026-12-27 实证）**：pi-ai 1.6 的 OpenAI「Sign in with ChatGPT」（provider `openai` 的 oauth）在 `openai-chatgpt.js` 的 `agentHostId()` 强制要求 `runtime.login` 第 4 参 `LoginOptions.getDeviceId()` 返回合法 UUID，缺失直接抛 `Sign in with ChatGPT requires a device ID (UUID) for this installation`；宿主必须传入稳定持久化的安装级 ID（复用 `SettingsManager.getOrCreateDeviceId()` 落盘 `agentDir/settings.json` 的 `deviceId` 字段）。7 个内置订阅供应商中仅 `openai` 消费 `getDeviceId`（`openai-codex` 的 `agentName` 可选）；原生 `AuthPrompt` 的 `type: "text"` 允许空串语义（GitHub Copilot 企业域留空表示 github.com），认证对话框不能对所有提示一概禁用空输入提交，仅 `select`/`secret`/`manual_code` 需要非空校验。
+
 ### 本地 Agent 压缩时序（pi 内核契约）
 
 改动任何压缩触发、排队或与 run 生命周期交互的代码前必须核对本节内核事实（pi-coding-agent v1.6 fork，`dist/core/agent-session.js`）：
