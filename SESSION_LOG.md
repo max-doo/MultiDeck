@@ -1,5 +1,65 @@
 
 
+## 2026-12-28
+
+### 10:58 | Antigravity
+
+- done: 完成 MultiDeck 1.4.0 发版前收尾：新增首次安装 Onboarding 无限画布引导页与跳过按钮（含暗色对比度优化）、自由组合「无限画布（Canvas）」内置预设与布局模板（复用统一图示面板并补单测）、审核并更新 CHANGELOG/README/TODO 与 MultiChat-LP 分页下载统计；通过全量 lint、双端 tsc、markdown(1831)/ota(37)/verify-dmg(8)/preview-extensions 离线签名及隔离打包版 E2E（Onboarding、Canvas 预设、1.3.10->1.4.0 升级兼容、Agent 技能与 Flow 实验性标识）
+- added:
+  - `src/renderer/src/store/freeWorkbenchCanvasPreset.ts`
+  - `src/renderer/src/store/freeWorkbenchCanvasPreset.test.ts`
+- modified:
+  - `src/renderer/src/components/VersionOnboardingModal.tsx`
+  - `src/renderer/src/components/VersionOnboardingModal.css`
+  - `src/shared/types/freeWorkbench.ts`
+  - `src/renderer/src/store/freeWorkbenchStore.ts`
+  - `src/renderer/src/components/free-workbench/chrome/FreeTopPill.tsx`
+  - `src/renderer/src/components/free-workbench/content/FreeMindmapPaneContent.tsx`
+  - `src/renderer/src/components/graphic/GraphicLibraryPanel.tsx`
+  - `src/renderer/src/components/graphic/useGraphicLibraryData.ts`
+  - `CHANGELOG.md`
+  - `README.md`
+  - `TODO.md`
+- lesson: FreePanePool 退休面板与 live 面板同层渲染（z-index:0、opacity:0.02、pointer-events:none），DOM 探针筛选活跃面板需按 z-index>=1 与 opacity>0.5 判定；vitest.config.vendor.ts 的 include 包含 scratch/**/*.test.ts，常规复跑应排除 scratch/**
+- unresolved: 待确认推送 v1.4.0 tag 发布 Latest、同步更新 preview-extensions 资源 Release、手动触发 Update Download Badge 工作流、提交部署 MultiChat-LP；macOS 真机安装、Windows 实机覆盖安装与 Flow 真实账号计费链路未验
+
+### 10:02 | Codex
+
+- done: 无限画布一期发布收尾：实现内部复制粘贴（嵌套分组、边与 AI 输入 ID 重映射、同工作区文件引用校验）、复杂连线端点/箭头/标签/颜色/线型编辑、移动预览只重渲染移动卡片；完成 Windows 双宿主复制、共同撤销、真实 Obsidian 往返和 100/500 卡拖动、保存、10 次开关、3 次渲染重载验收；1828 项全量测试、lint、双端 TSC、生产构建通过。
+- context: 1.4.0 发布前，使用独立实例和 scratch/canvas-release-20261228 下测试样本；未提交、推送、安装或发版。
+- added:
+  - `src/shared/utils/canvasClipboard.ts`
+  - `src/renderer/src/store/canvasClipboard.test.ts`
+- modified:
+  - `src/shared/types/canvas.ts`
+  - `src/shared/utils/canvasFile.ts`
+  - `src/renderer/src/components/workbench/canvas/CanvasEdges.tsx`
+  - `src/renderer/src/components/workbench/canvas/CanvasModals.tsx`
+  - `src/renderer/src/components/workbench/canvas/WorkbenchCanvasEditor.tsx`
+- unresolved: 非 Windows 文件系统、原生资源管理器系统拖放、多轮操作系统全冷启动、复杂外部目录与 AI 迁移的更多实际样本待补；500 卡拖动帧间隔 P95 43.1–45.5ms，仍有优化空间；本次三轮渲染重载不等于 OS 冷启动。
+
+### 09:45 | Daisy
+
+- done: 完成 Google Flow 1.4.0 发布前安全验收：真实发布 Windows ZIP SHA-256 与 GitHub API、内置注册表、Ed25519 签名索引一致；隔离 PluginService 使用原件通过下载流校验、安装、版本/一开始未登录状态、停用/启用、卸载；35项相关回归通过。
+- decision: 真实账号与计费链路尚待用户授权，市场和安装向导标记实验性；不修改固定摘要，不发布，不改生产账号。
+- added:
+  - `docs/workbench/flow-release-acceptance-20261228.md`
+- modified:
+  - `src/main/services/plugins/pluginRegistry.ts`
+- unresolved: 真实账号登录、授权过期、服务端错误、生成扣费、远端取消；本机 GitHub CDN 直连失败，真实线上下载仍未验。
+
+### 00:51 | Codex
+
+- done: 逐项对照 TODO、近期提交、真实验收报告，移除已完成并通过真实端到端验收的统一图示入口子项；其他六类待办和画布剩余五项尚未全部完成，保留。
+- modified:
+  - `TODO.md`
+
+### 00:47 | Codex
+
+- done: 记录首次安装 Onboarding 新增 Canvas 功能引导页待办，仅更新待办，不改实现。
+- modified:
+  - `TODO.md`
+
 ## 2026-12-27
 
 ### 23:56 | Daisy

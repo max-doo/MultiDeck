@@ -7,7 +7,7 @@
   <a href="https://github.com/max-doo/MultiDeck/releases"><img src="https://img.shields.io/github/v/release/max-doo/MultiDeck?style=flat-square&color=3b82f6" alt="Latest release" /></a>
   <a href="https://github.com/max-doo/MultiDeck/releases"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fmax-doo%2FMultiDeck%2Fbadges%2Fdownloads.json&amp;style=flat-square&amp;color=22c55e" alt="Downloads" /></a>
   <a href="https://github.com/max-doo/MultiDeck/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-64748b?style=flat-square" alt="Apache 2.0 license" /></a>
-  <a href="https://www.electronjs.org/"><img src="https://img.shields.io/badge/Electron-42-47848F?style=flat-square&logo=electron" alt="Electron 42" /></a>
+  <a href="https://www.electronjs.org/"><img src="https://img.shields.io/badge/Electron-45-47848F?style=flat-square&logo=electron" alt="Electron 45" /></a>
 </p>
 
 <p align="center">
@@ -253,7 +253,7 @@ multideck platforms
 
 ### 技术栈
 
-- Electron 42、React 18、TypeScript、Zustand
+- Electron 45、React 18、TypeScript、Zustand
 - Tailwind CSS、electron-vite、electron-builder
 - 主进程负责窗口、Session、IPC、持久化、Agent 与自动化服务；渲染进程负责界面、状态和 Webview 交互；preload 只暴露安全桥接。
 
