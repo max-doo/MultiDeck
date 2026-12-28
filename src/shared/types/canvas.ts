@@ -12,6 +12,7 @@ export const CANVAS_OUTPUT_DIR = '画布输出'
 
 export type CanvasSide = 'top' | 'right' | 'bottom' | 'left'
 export type CanvasEnd = 'none' | 'arrow'
+export type CanvasLineStyle = 'dashed' | 'solid' | 'dotted'
 export type CanvasColor = '1' | '2' | '3' | '4' | '5' | '6' | string
 
 export type CanvasAiModality = 'text' | 'image' | 'video'
@@ -129,6 +130,8 @@ export interface CanvasGroupNode extends CanvasNodeBase {
 export type CanvasNode = CanvasTextNode | CanvasFileNode | CanvasLinkNode | CanvasGroupNode
 
 export interface CanvasEdgeMultideck {
+  /** 普通连线线型；缺省保持现有虚线视觉，通用副本不包含扩展字段。 */
+  lineStyle?: CanvasLineStyle
   inputId?: string
   role?: CanvasInputRole
 }

@@ -2,22 +2,48 @@
  * 画布轻量浮层与弹窗：连线标注编辑、运行记录 Popover。
  */
 import { useEffect, useState } from 'react'
-import type { CanvasEdge, CanvasRunSnapshot } from '../../../../../shared/types/canvas'
+import type { CanvasEdge, CanvasEnd, CanvasLineStyle, CanvasRunSnapshot, CanvasSide } from '../../../../../shared/types/canvas'
 import { AppIcon } from '../../icons/AppIcon'
+
+export type CanvasEdgeEdit = Pick<CanvasEdge, 'label' | 'fromSide' | 'toSide' | 'fromEnd' | 'toEnd' | 'color'> & {
+  lineStyle: CanvasLineStyle
+}
 
 interface CanvasEdgeModalProps {
   edge: CanvasEdge | null
   onClose: () => void
-  onSave: (edgeId: string, label: string) => void
+  onSave: (edgeId: string, edit: CanvasEdgeEdit) => void
 }
 
+const SIDE_OPTIONS = [
+  ['', '自动'], ['top', '上'], ['right', '右'], ['bottom', '下'], ['left', '左']
+] as const
+const EDGE_COLORS = [
+  ['1', '红色', '#ef6666'], ['2', '橙色', '#f59d55'], ['3', '黄色', '#eab308'],
+  ['4', '绿色', '#22c55e'], ['5', '蓝色', '#3b82f6'], ['6', '紫色', '#8b5cf6']
+] as const
+const FIELD_CLASS = 'h-9 w-full min-w-0 px-2 rounded-lg border border-border-subtle bg-surface-subtle text-label text-fg-primary outline-none focus:border-primary'
+
 export function CanvasEdgeModal({ edge, onClose, onSave }: CanvasEdgeModalProps): JSX.Element | null {
-  const [label, setLabel] = useState(edge?.label ?? '')
+  const [label, setLabel] = useState('')
+  const [fromSide, setFromSide] = useState<CanvasSide | ''>('')
+  const [toSide, setToSide] = useState<CanvasSide | ''>('')
+  const [fromEnd, setFromEnd] = useState<CanvasEnd>('none')
+  const [toEnd, setToEnd] = useState<CanvasEnd>('arrow')
+  const [color, setColor] = useState('')
+  const [lineStyle, setLineStyle] = useState<CanvasLineStyle>('dashed')
   useEffect(() => {
     setLabel(edge?.label ?? '')
-  }, [edge?.id, edge?.label])
+    setFromSide(edge?.fromSide ?? '')
+    setToSide(edge?.toSide ?? '')
+    setFromEnd(edge?.fromEnd ?? 'none')
+    setToEnd(edge?.toEnd ?? 'arrow')
+    setColor(edge?.color ?? '')
+    setLineStyle(edge?.multideck?.lineStyle ?? 'dashed')
+  }, [edge])
   if (!edge) return null
 
+  const swatch = EDGE_COLORS.find(([id]) => id === color)?.[2] ?? (/^#[0-9a-f]{6}$/i.test(color) ? color : '#8294ae')
   return (
     <div
       className="fixed inset-0 z-modal flex items-center justify-center bg-black/20"
@@ -25,32 +51,95 @@ export function CanvasEdgeModal({ edge, onClose, onSave }: CanvasEdgeModalProps)
         if (e.target === e.currentTarget) onClose()
       }}
     >
-      <div
+      <form
+        role="dialog"
+        aria-modal="true"
+        aria-label="编辑连线"
         data-canvas-no-zoom
-        className="w-[min(420px,90vw)] bg-surface-solid border border-border-subtle rounded-2xl p-4 flex flex-col gap-3 shadow-2xl"
+        className="w-[min(420px,90vw)] max-h-[90vh] overflow-y-auto bg-surface-solid border border-border-subtle rounded-2xl p-4 flex flex-col gap-3 shadow-2xl"
+        onSubmit={(e) => {
+          e.preventDefault()
+          onSave(edge.id, {
+            label: label.trim() || undefined,
+            fromSide: fromSide || undefined,
+            toSide: toSide || undefined,
+            fromEnd,
+            toEnd,
+            color: color || undefined,
+            lineStyle
+          })
+        }}
+        onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing) return
+          if (e.key === 'Escape') { e.stopPropagation(); onClose() }
+        }}
       >
         <div className="flex items-center justify-between">
-          <h3 className="text-body font-semibold text-fg-primary">编辑连线标注</h3>
+          <h3 className="text-body font-semibold text-fg-primary">编辑连线</h3>
           <button
             type="button"
+            aria-label="关闭"
             onClick={onClose}
             className="w-7 h-7 flex items-center justify-center rounded-md text-fg-muted hover:bg-surface-hover"
           >
             <AppIcon name="close" size={15} />
           </button>
         </div>
-        <input
-          autoFocus
-          value={label}
-          onChange={(e) => setLabel(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.nativeEvent.isComposing) return
-            if (e.key === 'Enter') onSave(edge.id, label.trim())
-            if (e.key === 'Escape') onClose()
-          }}
-          placeholder="例如：支持 / 矛盾 / 补充 / 细化…"
-          className="h-9 px-3 rounded-lg border border-border-subtle bg-surface-subtle text-label text-fg-primary outline-none focus:border-primary"
-        />
+        <label className="flex flex-col gap-1 text-label text-fg-secondary">
+          标签
+          <input
+            autoFocus
+            value={label}
+            onChange={(e) => setLabel(e.target.value)}
+            placeholder="例如：支持 / 矛盾 / 补充 / 细化…"
+            className={FIELD_CLASS}
+          />
+        </label>
+        <div className="grid grid-cols-2 gap-2">
+          <label className="flex flex-col gap-1 text-label text-fg-secondary">
+            起点位置
+            <select className={FIELD_CLASS} value={fromSide} onChange={(e) => setFromSide(e.target.value as CanvasSide | '')}>
+              {SIDE_OPTIONS.map(([value, text]) => <option key={value} value={value}>{text}</option>)}
+            </select>
+          </label>
+          <label className="flex flex-col gap-1 text-label text-fg-secondary">
+            终点位置
+            <select className={FIELD_CLASS} value={toSide} onChange={(e) => setToSide(e.target.value as CanvasSide | '')}>
+              {SIDE_OPTIONS.map(([value, text]) => <option key={value} value={value}>{text}</option>)}
+            </select>
+          </label>
+          <label className="flex flex-col gap-1 text-label text-fg-secondary">
+            起点箭头
+            <select className={FIELD_CLASS} value={fromEnd} onChange={(e) => setFromEnd(e.target.value as CanvasEnd)}>
+              <option value="none">无</option><option value="arrow">箭头</option>
+            </select>
+          </label>
+          <label className="flex flex-col gap-1 text-label text-fg-secondary">
+            终点箭头
+            <select className={FIELD_CLASS} value={toEnd} onChange={(e) => setToEnd(e.target.value as CanvasEnd)}>
+              <option value="none">无</option><option value="arrow">箭头</option>
+            </select>
+          </label>
+          <label className="flex flex-col gap-1 text-label text-fg-secondary">
+            线型
+            <select className={FIELD_CLASS} value={lineStyle} onChange={(e) => setLineStyle(e.target.value as CanvasLineStyle)}>
+              <option value="dashed">虚线</option>
+              <option value="solid">实线</option>
+              <option value="dotted">点线</option>
+            </select>
+          </label>
+          <label className="flex flex-col gap-1 text-label text-fg-secondary">
+            颜色
+            <div className="flex gap-1">
+              <select className={FIELD_CLASS} value={color} onChange={(e) => setColor(e.target.value)}>
+                <option value="">默认</option>
+                {EDGE_COLORS.map(([id, text]) => <option key={id} value={id}>{text}</option>)}
+                {color && !EDGE_COLORS.some(([id]) => id === color) && <option value={color}>自定义</option>}
+              </select>
+              <input aria-label="自定义连线颜色" type="color" value={swatch} onChange={(e) => setColor(e.target.value)} className="w-9 h-9 shrink-0 rounded-lg bg-surface-subtle border border-border-subtle p-1 cursor-pointer" />
+            </div>
+          </label>
+        </div>
         <div className="flex justify-end gap-2">
           <button
             type="button"
@@ -60,14 +149,13 @@ export function CanvasEdgeModal({ edge, onClose, onSave }: CanvasEdgeModalProps)
             取消
           </button>
           <button
-            type="button"
-            onClick={() => onSave(edge.id, label.trim())}
+            type="submit"
             className="h-8 px-3 rounded-lg bg-primary-fill text-on-fill text-label font-medium"
           >
             保存
           </button>
         </div>
-      </div>
+      </form>
     </div>
   )
 }

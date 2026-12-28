@@ -430,10 +430,13 @@ export function parseCanvasDocument(raw: string): CanvasParseResult {
         typeof item.multideck.role === 'string' && VALID_ROLES.has(item.multideck.role as CanvasInputRole)
           ? (item.multideck.role as CanvasInputRole)
           : undefined
-      if (inputId || role) {
+      const lineStyle = item.multideck.lineStyle
+      const validLineStyle = lineStyle === 'dashed' || lineStyle === 'solid' || lineStyle === 'dotted'
+      if (inputId || role || validLineStyle) {
         edgeMd = {
           ...(inputId ? { inputId } : {}),
-          ...(role ? { role } : {})
+          ...(role ? { role } : {}),
+          ...(validLineStyle ? { lineStyle } : {})
         }
       }
     }

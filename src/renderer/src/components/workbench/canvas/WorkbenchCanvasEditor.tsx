@@ -10,6 +10,7 @@
  * - 顶栏生成记录 Popover、分区大纲与打包为子画布、JSON v3 / 通用副本导出
  */
 import {
+  cloneElement,
   useCallback,
   useEffect,
   useMemo,
@@ -52,6 +53,12 @@ import {
   serializeCanvasDocument,
   wouldCreateAiCycle
 } from '../../../../../shared/utils/canvasFile'
+import {
+  cloneCanvasClipboard,
+  decodeCanvasClipboard,
+  encodeCanvasClipboard,
+  expandCanvasSelection
+} from '../../../../../shared/utils/canvasClipboard'
 import { useWorkbenchStore } from '../../../store/workbenchStore'
 import { useAppStore } from '../../../store/appStore'
 import { useFilePaneId, useSurfaceActive, useWorkbenchPaneStoreApi } from '../../../store/workbenchPaneContext'
@@ -89,6 +96,20 @@ function makeId(prefix = 'n'): string {
     ? crypto.randomUUID().replace(/-/g, '').slice(0, 12)
     : `${Date.now().toString(16)}${Math.random().toString(16).slice(2, 6)}`
   return `${prefix}_${rand}`
+}
+
+// Same-workspace tokens are intentionally process-local: clipboard text never
+// exposes an absolute workspace path and cannot misbind references in another vault.
+const clipboardWorkspaceTokens = new Map<string, string>()
+const EMPTY_NODES: CanvasNode[] = []
+function clipboardWorkspaceToken(workspacePath: string): string {
+  const key = canvasPathKey(workspacePath, window.api.platform)
+  let token = clipboardWorkspaceTokens.get(key)
+  if (!token) {
+    token = makeId('clip')
+    clipboardWorkspaceTokens.set(key, token)
+  }
+  return token
 }
 
 function baseName(p: string): string {
@@ -273,6 +294,7 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
     setSelectedIds(new Set())
     setSelectedEdgeId(null)
     setEditingInlineId(null)
+    setEditingEdge(null)
     setWireCreateMenu(null)
     setAddInputMenu(null)
     setSectionsOpen(false)
@@ -428,13 +450,14 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
     if (latest?.type !== 'text' || latest.text !== pending.original) recoverTextDraft()
   }, [doc, docKey, recoverTextDraft])
   // 手势预览只影响此视口，松开时才合入共享文档，避免自动保存半途坐标。
+  const committedNodes = doc?.nodes ?? EMPTY_NODES
   const nodes = useMemo(() => {
-    if (!dragPreview) return doc?.nodes ?? []
-    return doc?.nodes.map((node) => {
+    if (!dragPreview) return committedNodes
+    return committedNodes.map((node) => {
       const patch = dragPreview.get(node.id)
       return patch ? { ...node, ...patch } : node
-    }) ?? []
-  }, [doc, dragPreview])
+    })
+  }, [committedNodes, dragPreview])
   const edges = doc?.edges ?? []
 
   // 按需读取画布内引用的文件内容 / 图片 URL / 子画布摘要
@@ -843,7 +866,8 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
   const packGroupToSubCanvas = useCallback(
     async (groupNode: CanvasNode) => {
       if (!workspacePath || !activeCanvasPath || !doc || groupNode.type !== 'group') return
-      const members = doc.nodes.filter((n) => n.type !== 'group' && groupContainsNode(groupNode, n))
+      const contained = expandCanvasSelection(doc.nodes, new Set([groupNode.id]))
+      const members = doc.nodes.filter((n) => n.id !== groupNode.id && contained.has(n.id))
       if (members.length === 0) {
         showToast('分组内暂无节点可打包')
         return
@@ -852,7 +876,7 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
       const crossesBoundary = doc.nodes.some((node) => {
         const md = node.multideck
         if (!md || !('kind' in md) || md.kind !== 'ai-node') return false
-        return [md.current, md.draft].some((cfg) => cfg?.inputs.some((input) =>
+        return [md.current, md.draft, ...md.history].some((cfg) => cfg?.inputs.some((input) =>
           input.nodeId === groupNode.id || memberIds.has(node.id) !== memberIds.has(input.nodeId)))
       })
       if (crossesBoundary || members.some((m) => docEntry?.activeRunByNode[m.id])) {
@@ -862,11 +886,15 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
       const safeLabel = (groupNode.label || '子画布').replace(/[<>:"/\\|?*]/g, '-')
       const relPath = `子画布/${safeLabel}-${makeId('sub').slice(-4)}.canvas`
       const subDoc: CanvasDocument = {
-        nodes: members.map((m) => ({
-          ...JSON.parse(JSON.stringify(m)),
-          x: Math.round(m.x - groupNode.x + 24),
-          y: Math.round(m.y - groupNode.y + 24)
-        })) as CanvasNode[],
+        nodes: members.map((m) => {
+          const copy = JSON.parse(JSON.stringify(m)) as CanvasNode
+          if (copy.multideck?.groupId && !memberIds.has(copy.multideck.groupId)) {
+            delete copy.multideck.groupId
+          }
+          copy.x = Math.round(m.x - groupNode.x + 24)
+          copy.y = Math.round(m.y - groupNode.y + 24)
+          return copy
+        }),
         edges: doc.edges
           .filter((e) => memberIds.has(e.fromNode) && memberIds.has(e.toNode))
           .map((e) => JSON.parse(JSON.stringify(e)) as CanvasEdge),
@@ -1168,6 +1196,53 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
     [workspacePath, activeCanvasPath, applyMutation]
   )
 
+  // ---------------- 画布内部复制 / 粘贴 ----------------
+  const copySelection = useCallback(() => {
+    const current = useCanvasDocStore.getState().entries[docKey]?.doc
+    if (!current || !workspacePath || !selectedIds.size) return
+    try {
+      const payload = encodeCanvasClipboard(current, selectedIds, clipboardWorkspaceToken(workspacePath))
+      if (!payload) return
+      void window.api.writeClipboardText(payload).then((result) => {
+        showToast(result.success ? '已复制画布卡片及内部连线' : (result.error || '复制失败'))
+      }).catch(() => showToast('复制失败'))
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '复制失败')
+    }
+  }, [docKey, workspacePath, selectedIds, showToast])
+
+  const pasteCanvasSelection = useCallback((text: string): boolean => {
+    if (!workspacePath || !activeCanvasPath) return false
+    try {
+      const decoded = decodeCanvasClipboard(text)
+      if (!decoded) return false
+      const current = useCanvasDocStore.getState().entries[docKey]?.doc
+      if (!current) return true
+      const rect = containerRef.current?.getBoundingClientRect()
+      const center = rect
+        ? worldFromClient(rect.left + rect.width / 2, rect.top + rect.height / 2)
+        : { x: 0, y: 0 }
+      const bounds = computeNodesBounds(decoded.graph.nodes)
+      const cloned = cloneCanvasClipboard(decoded, current, clipboardWorkspaceToken(workspacePath), {
+        x: center.x - bounds.width / 2,
+        y: center.y - bounds.height / 2
+      }, makeId)
+      applyMutation(workspacePath, activeCanvasPath, (draft) => {
+        draft.nodes.push(...cloned.nodes)
+        draft.edges.push(...cloned.edges)
+      })
+      setSelectedIds(new Set(cloned.nodes.map((node) => node.id)))
+      setSelectedEdgeId(null)
+      fitNodes(cloned.nodes)
+      showToast(cloned.droppedReferences
+        ? '已粘贴卡片，未选中的外部 AI 引用已忽略'
+        : `已粘贴 ${cloned.nodes.length} 张卡片`)
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '画布粘贴失败')
+    }
+    return true
+  }, [workspacePath, activeCanvasPath, docKey, worldFromClient, applyMutation, fitNodes, showToast])
+
   // ---------------- 剪贴板粘贴（截图优先）与外部拖放 ----------------
   const saveAndInsertImage = useCallback(
     async (payload: { dataUrl?: string; bytes?: Uint8Array; fileNamePrefix?: string; ext?: string }, dropWorld?: { x: number; y: number }) => {
@@ -1223,7 +1298,12 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
           return
         }
       }
-      const text = e.clipboardData?.getData('text/plain')?.trim()
+      const plainText = e.clipboardData?.getData('text/plain') ?? ''
+      if (pasteCanvasSelection(plainText)) {
+        e.preventDefault()
+        return
+      }
+      const text = plainText.trim()
       if (!text) return
       e.preventDefault()
       if (/^https?:\/\/\S+$/i.test(text)) {
@@ -1244,7 +1324,7 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
     }
     window.addEventListener('paste', onPaste)
     return () => window.removeEventListener('paste', onPaste)
-  }, [isActive, editable, editingEdge, lightboxIndex, workspacePath, activeCanvasPath, applyMutation, saveAndInsertImage])
+  }, [isActive, editable, editingEdge, lightboxIndex, workspacePath, activeCanvasPath, applyMutation, saveAndInsertImage, pasteCanvasSelection])
 
   const handleDrop = useCallback(
     (e: DragEvent<HTMLDivElement>) => {
@@ -1331,9 +1411,9 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
         setSelectedIds(nextSel)
         setSelectedEdgeId(null)
 
-        const groups = doc.nodes.filter((n) => n.type === 'group' && nextSel.has(n.id))
+        const movedIds = expandCanvasSelection(doc.nodes, nextSel)
         const items = doc.nodes
-          .filter((n) => nextSel.has(n.id) || groups.some((g) => groupContainsNode(g, n)))
+          .filter((n) => movedIds.has(n.id))
           .map((n) => ({ id: n.id, x: n.x, y: n.y }))
 
         dragRef.current = {
@@ -1592,7 +1672,10 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
       }
       const mod = e.ctrlKey || e.metaKey
       const k = e.key.toLowerCase()
-      if (mod && k === 's') {
+      if (mod && k === 'c' && selectedIds.size && !window.getSelection()?.toString()) {
+        e.preventDefault()
+        copySelection()
+      } else if (mod && k === 's') {
         e.preventDefault()
         void flushSave(workspacePath, activeCanvasPath).then((ok) => showToast(ok ? '已保存画布' : '保存失败'))
       } else if (mod && k === 'z') {
@@ -1628,6 +1711,8 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
     createTextNode,
     fitNodes,
     deleteSelection,
+    copySelection,
+    selectedIds,
     showToast
   ])
 
@@ -1707,7 +1792,7 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
   const groupNodes = useMemo(() => nodes.filter((n) => n.type === 'group') as CanvasGroupNode[], [nodes])
   const imageItems = useMemo<LightboxImageItem[]>(() => {
     const out: LightboxImageItem[] = []
-    for (const n of nodes) {
+    for (const n of committedNodes) {
       if (n.type !== 'file' || getFileCategory(n.file) !== 'image') continue
       const url = fileCache[n.file]?.imageUrl
       if (!url) continue
@@ -1719,27 +1804,27 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
       })
     }
     return out
-  }, [nodes, fileCache])
+  }, [committedNodes, fileCache])
   const openImageLightbox = useCallback(
     (relativePath: string) => {
       const idx = imageItems.findIndex((it) => {
-        const hit = nodes.find((n) => n.id === it.nodeKey)
+        const hit = committedNodes.find((n) => n.id === it.nodeKey)
         return hit?.type === 'file' && hit.file === relativePath
       })
       if (idx >= 0) setLightboxIndex(idx)
     },
-    [imageItems, nodes]
+    [imageItems, committedNodes]
   )
 
   // 平移和缩放只更新视口变换。节点层以文档和交互状态为依赖，事件按触发时的视口换算坐标。
-  const cards = useMemo(() => {
+  const baseCards = useMemo(() => {
     if (!workspacePath || !docEntry?.loaded || docEntry.loadError) return null
-    const byId = new Map(nodes.map((node) => [node.id, node]))
-    return nodes.map((node, index) => (
+    const byId = new Map(committedNodes.map((node) => [node.id, node]))
+    return committedNodes.map((node, index) => (
       <CanvasNodeCard
         key={node.id}
         node={node}
-        allNodes={nodes}
+        allNodes={committedNodes}
         byId={byId}
         zIndex={node.type === 'group' ? 0 : index + 1}
         selected={selectedIds.has(node.id)}
@@ -1757,7 +1842,7 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
             ? docEntry.runs[docEntry.activeRunByNode[node.id]]
             : undefined
         }
-        staleState={computeNodeStaleState(node, nodes, resolveNodeContent)}
+        staleState={computeNodeStaleState(node, committedNodes, resolveNodeContent)}
         availableTargets={availableTargets}
         editingInline={editingInlineId === node.id}
         isDark={isDark}
@@ -1899,7 +1984,7 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
           })
         }}
         onLocateNode={(nodeId) => {
-          const target = nodes.find((n) => n.id === nodeId)
+          const target = committedNodes.find((n) => n.id === nodeId)
           if (target) {
             setSelectedIds(new Set([nodeId]))
             focusNode(target)
@@ -1910,12 +1995,26 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
       />
     ))
   }, [
-    workspacePath, docEntry, nodes, selectedIds, wireTargetId, fileCache, subCanvasCache, missingFiles,
+    workspacePath, docEntry, committedNodes, selectedIds, wireTargetId, fileCache, subCanvasCache, missingFiles,
     resolveNodeContent, availableTargets, editingInlineId, isDark, startNodeInteraction,
     navigateCanvas, openImageLightbox, openFile, fitNodes, docKey, showToast, applyMutation,
     activeCanvasPath, handleRunAiNode, handleCancelRun, createAiTextNode, focusNode,
     handleConvertTextToDoc, handlePickAiOutputDir, saveReferencedFile, recoverTextDraft
   ])
+
+  // During a geometry gesture, leave untouched card elements and handlers stable.
+  // Only cards with preview coordinates need a new React element.
+  const cards = useMemo(() => {
+    if (!dragPreview) return baseCards
+    return baseCards?.map((card, index) => {
+      const base = committedNodes[index]
+      const patch = dragPreview.get(base.id)
+      return patch ? cloneElement(card, {
+        node: { ...base, ...patch },
+        ...(base.type === 'group' ? { allNodes: nodes } : {})
+      }) : card
+    }) ?? null
+  }, [baseCards, committedNodes, dragPreview, nodes])
 
   // ---------------- 诊断与空态 ----------------
   if (!workspacePath || !activeCanvasPath) {
@@ -2219,7 +2318,7 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
                 className="h-7 px-2.5 rounded-lg hover:bg-surface-hover text-caption text-fg-primary flex items-center gap-1"
               >
                 <AppIcon name="edit" size={13} />
-                <span>标注</span>
+                <span>编辑连线</span>
               </button>
             ) : singleSelected?.type === 'group' ? (
               <>
@@ -2275,6 +2374,17 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
                   <AppIcon name="inventory_2" size={13} />
                 </button>
               </>
+            )}
+            {!selectedEdgeId && (
+              <button
+                type="button"
+                onClick={copySelection}
+                className="h-7 px-2 rounded-lg hover:bg-surface-hover text-caption text-fg-primary flex items-center gap-1"
+                title="复制选中卡片 (Ctrl/Cmd+C)"
+                aria-label="复制选中卡片"
+              >
+                <AppIcon name="content_copy" size={13} />
+              </button>
             )}
             <button
               type="button"
@@ -2528,11 +2638,14 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
       <CanvasEdgeModal
         edge={editingEdge}
         onClose={() => setEditingEdge(null)}
-        onSave={(edgeId, label) => {
+        onSave={(edgeId, edit) => {
           setEditingEdge(null)
+          const { lineStyle, ...fields } = edit
           applyMutation(workspacePath, activeCanvasPath, (draft) => {
             const e = draft.edges.find((x) => x.id === edgeId)
-            if (e) e.label = label || undefined
+            if (!e || e.multideck?.inputId) return
+            Object.assign(e, fields)
+            e.multideck = { ...e.multideck, lineStyle }
           })
         }}
       />

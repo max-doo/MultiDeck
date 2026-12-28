@@ -55,7 +55,7 @@ const PLUGINS: PluginManifest[] = [
     name: 'Google Flow',
     vendor: 'Google Labs',
     category: 'media',
-    description: '通过第三方工具 gflow 生成和编辑图片、视频、语音及多镜头影片。',
+    description: '实验性：通过第三方工具 gflow 生成和编辑图片、视频、语音及多镜头影片。',
     icon: 'flow',
     carrier: 'cli',
     cliRuntime: {
@@ -87,7 +87,7 @@ const PLUGINS: PluginManifest[] = [
       injectSystemProxy: true,
       proxyProbeUrl: 'https://flow.google.com',
       proxyEnvNames: ['HTTPS_PROXY', 'HTTP_PROXY', 'GFLOW_CLI_BROWSER_PROXY'],
-      setupHint: '首次使用需在本机 Chrome 登录并进入 Flow 编辑器。第三方工具受 Google Labs 服务条款约束。',
+      setupHint: '实验性功能：安装包已校验，真实账号生成链路仍待验收。首次使用需在本机 Chrome 登录并进入 Flow 编辑器；第三方工具受 Google Labs 服务条款约束。',
       bypassWarning: 'bypass 模式下，视频生成、多镜头影片、音频与语音、场景合成及退出登录仍需确认。图片生成可直接执行，可能消耗配额或积分。',
       loginLabel: '打开 Chrome 登录 Google Flow'
     },

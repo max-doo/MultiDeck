@@ -1,8 +1,9 @@
 /**
  * 画布连线 SVG 渲染层：
- * - 普通边：虚线，支持选中、标注编辑与删除
+ * - 普通边：支持选中、端点、箭头、线型、颜色与标签编辑
  * - AI 引用边：实线强调色（从 AI 节点显式 inputs 实时派生）
  */
+import { useId } from 'react'
 import type { CanvasEdge, CanvasNode, CanvasSide } from '../../../../../shared/types/canvas'
 
 interface CanvasEdgesProps {
@@ -85,6 +86,7 @@ export function CanvasEdges({
   onSelectEdge,
   onDoubleClickEdge
 }: CanvasEdgesProps): JSX.Element {
+  const markerId = `mc-canvas-arrow-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`
   const byId = new Map(nodes.map((n) => [n.id, n]))
 
   const derivedAiEdges: Array<{
@@ -127,7 +129,7 @@ export function CanvasEdges({
     >
       <defs>
         <marker
-          id="mc-canvas-arrow"
+          id={markerId}
           markerWidth="7"
           markerHeight="7"
           refX="6"
@@ -158,6 +160,12 @@ export function CanvasEdges({
               ? 'rgb(var(--color-primary-rgb))'
               : resolveColor('color' in edge ? edge.color : undefined, 'rgba(130, 148, 174, 0.78)')
           const label = !isRef ? edge.label : hasRole ? edge.role : undefined
+          const lineStyle = !isRef ? edge.multideck?.lineStyle : undefined
+          const dash = isRef || lineStyle === 'solid' ? undefined : lineStyle === 'dotted' ? '1.5 4' : '5 4'
+          // A cubic curve's midpoint includes both outward-facing control points.
+          const t = Math.min(180, Math.max(40, Math.hypot(start.x - end.x, start.y - end.y) * 0.42))
+          const labelX = (start.x + end.x) / 2 + (3 / 8) * t * (start.dx + end.dx)
+          const labelY = (start.y + end.y) / 2 + (3 / 8) * t * (start.dy + end.dy) + 4
 
           return (
             <g
@@ -165,7 +173,7 @@ export function CanvasEdges({
               data-canvas-edge-id={edge.id}
               className="pointer-events-auto"
               onPointerDown={(ev) => {
-                if (isRef) return
+                if (isRef || ev.button !== 0) return
                 ev.stopPropagation()
                 onSelectEdge(edge.id)
               }}
@@ -181,6 +189,7 @@ export function CanvasEdges({
                   fill="none"
                   stroke="transparent"
                   strokeWidth={14}
+                  vectorEffect="non-scaling-stroke"
                   style={{ cursor: 'pointer', pointerEvents: 'stroke' }}
                 />
               )}
@@ -189,15 +198,16 @@ export function CanvasEdges({
                 fill="none"
                 stroke={stroke}
                 strokeWidth={isSelected ? 2.4 : isRef ? 1.9 : 1.6}
-                strokeDasharray={isRef ? undefined : '5 4'}
+                strokeDasharray={dash}
+                strokeLinecap={lineStyle === 'dotted' ? 'round' : undefined}
                 pointerEvents="none"
-                markerEnd={!isRef && edge.toEnd === 'none' ? undefined : 'url(#mc-canvas-arrow)'}
-                markerStart={!isRef && edge.fromEnd === 'arrow' ? 'url(#mc-canvas-arrow)' : undefined}
+                markerEnd={!isRef && edge.toEnd === 'none' ? undefined : `url(#${markerId})`}
+                markerStart={!isRef && edge.fromEnd === 'arrow' ? `url(#${markerId})` : undefined}
               />
               {label && (
                 <text
-                  x={(start.x + end.x) / 2}
-                  y={(start.y + end.y) / 2 + 4}
+                  x={labelX}
+                  y={labelY}
                   textAnchor="middle"
                   fontSize="11"
                   fill="rgb(var(--color-fg-secondary-rgb))"
