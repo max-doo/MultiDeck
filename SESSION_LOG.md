@@ -2,6 +2,120 @@
 
 ## 2026-12-28
 
+### 18:28 | Daisy
+
+- done: 核实 AntiGravity 最新画布优化任务已结束；补齐 1.4.0 变更日志；全量 lint、双端 TypeScript、Markdown/Agent 1831 项、OTA 37 项、DMG 校验器 8 项及生产构建通过
+- decision: 正式 Release 等同一 commit 的 Windows/macOS 三包和原 OTA 签名全部到齐后再公开；保留 Gemini 非阻塞待办，Mac 真机和真实 OTA 验收尚需实际验证。
+- modified:
+  - `CHANGELOG.md`
+- unresolved: 最终 Windows 安装包端到端回归与新导图交互实机测试、macOS CI 构建及签名资产上传。
+
+### 18:08 | Antigravity
+
+- done: 为画布思维导图卡片实现模式 2 显式交互模式：支持从顶部工具栏或卡片右上角进入/退出内部缩放与平移，配备右下角迷你控制条与 Esc/失选退出，非交互态不拦截外层画布手势
+- modified:
+  - `src/renderer/src/components/workbench/canvas/CanvasMindmapPreview.tsx`
+  - `src/renderer/src/components/workbench/canvas/CanvasNodeCard.tsx`
+  - `src/renderer/src/components/workbench/canvas/WorkbenchCanvasEditor.tsx`
+
+### 18:05 | Antigravity
+
+- done: 修复画布 AI 输入面板定位与自适应尺寸（紧贴卡片下方、不遮挡卡片和工具栏）、修复导图闪烁及误报「输入已更新」（stale-while-revalidate + clientWidth/clientHeight 拟合）、限制画布最小缩放为 25%
+- modified:
+  - `src/renderer/src/components/workbench/canvas/CanvasAiPromptPanel.tsx`
+  - `src/renderer/src/components/workbench/canvas/CanvasMindmapPreview.tsx`
+  - `src/renderer/src/components/workbench/canvas/CanvasViewport.tsx`
+  - `src/renderer/src/components/workbench/canvas/WorkbenchCanvasEditor.tsx`
+- lesson: onFsChanged 无差别清空 fileCache 会导致导图卡片卸载重挂载并让 resolveNodeContent 回退到假字符串触发误报「输入已更新」；应在原位复核且仅在内容变化时更新缓存，并用 container.clientWidth/clientHeight 计算 markmap 拟合避免外层 CSS scale 干扰
+
+### 17:57 | Antigravity
+
+- done: 修复画布连线无法取消/断开问题（含 AI 引用边可选中删除与 draft 优先派生、弹窗删除按钮），并将画布思维导图节点升级为轻量化真实 Markmap 渲染且扩大 map 生成默认尺寸
+- decision: CanvasMindmapPreview 采用 offsetWidth/offsetHeight 计算正交折线端点，并禁用内部缩放监听以彻底避免与外层无限画布缩放/平移冲突
+- added:
+  - `src/renderer/src/components/workbench/canvas/CanvasMindmapPreview.tsx`
+- modified:
+  - `src/renderer/src/components/workbench/canvas/CanvasEdges.tsx`
+  - `src/renderer/src/components/workbench/canvas/CanvasModals.tsx`
+  - `src/renderer/src/components/workbench/canvas/CanvasNodeCard.tsx`
+  - `src/renderer/src/components/workbench/canvas/canvasDocStore.ts`
+  - `src/renderer/src/components/workbench/canvas/WorkbenchCanvasEditor.tsx`
+- lesson: 画布 AI 引用边此前不仅禁止点击/缺少透明命中区，还优先读 current 而非 draft，导致已完成节点增删引用后连线不刷新；改为 draft ?? current 并开放命中选中与 Delete/断开引用闭环
+
+### 17:49 | Antigravity
+
+- done: 修复画布纯文本节点连线锚点并参照 infinite-canvas 重构 AI 文字卡片交互（输入区与模型选择拆至选中卡片正下方悬浮面板，卡片本体精简为内容/空白态）
+- decision: 悬浮输入区挂在缩放层外以保持 1:1 清晰度并避免 Zoom 触发全卡重渲染；保留 schema 中 editing/tweakOpen 字段兼容旧文件与单测
+- added:
+  - `src/renderer/src/components/workbench/canvas/CanvasAiPromptPanel.tsx`
+- modified:
+  - `src/renderer/src/components/workbench/canvas/CanvasEdges.tsx`
+  - `src/renderer/src/components/workbench/canvas/CanvasNodeCard.tsx`
+  - `src/renderer/src/components/workbench/canvas/WorkbenchCanvasEditor.tsx`
+- lesson: nearestSide 若按 node.width/height 归一化，扁平紧凑卡片（宽远大于高）会把两侧大片区域误吸附到上下锚点，应直接比较未归一化像素偏移 |dx|>=|dy|
+
+### 17:41 | agent
+
+- done: 画布纯文本节点默认单行紧凑显示、最小宽高下调且可拖拽调整，并将转为文档入口移到顶部选中工具栏
+- modified:
+  - `src/renderer/src/components/workbench/canvas/CanvasNodeCard.tsx`
+  - `src/renderer/src/components/workbench/canvas/WorkbenchCanvasEditor.tsx`
+  - `src/shared/utils/canvasFile.ts`
+- lesson: 纯文本节点最小宽高用 min-width/min-height: min-content 兜底单行文字，配合 resize 最小 48x30 与释放时回写 DOM 实际尺寸，既不改用户已拖大的尺寸也保证连线锚点对齐
+
+### 17:32 | agent
+
+- done: 修复图示面板文件树 hover 黑圆与空导图引导层无关闭入口：去掉误用 alpha 修饰符，新增右上角关闭按钮、Esc 关闭与次级「跳过，直接手画」按钮
+- modified:
+  - `src/renderer/src/components/graphic/GraphicLibraryPanel.tsx`
+  - `src/renderer/src/components/workbench/WorkbenchMindmapFileEditor.tsx`
+- lesson: tailwind.config.js 中 surface-hover 用 var(--color-surface-hover-alpha) 而非 <alpha-value>，写 bg-surface-hover/80 会把 alpha 直接替换成 0.8 出现近黑实心底；需用不带斜杠的 bg-surface-hover 或 bg-surface-active
+
+### 17:25 | Antigravity
+
+- done: 修复新建空白思维导图不显示居中AI生成引导卡的问题：fileMutations 创建 .mindmap.md 即写入 UUID，导致旧逻辑默认 mode='modify' 使 effectiveMode 误判为修改态
+- modified:
+  - `src/renderer/src/components/workbench/WorkbenchMindmapFileEditor.tsx`
+- lesson: fileMutations.ts 新建 .mindmap.md 时即预分配 frontmatter id(randomUUID)，不能用 realId 是否存在推断导图是否为空白/首次生成，需结合 isBlankMindmapContent(body) && !frontmatter.source 判定默认模式
+
+### 17:17 | agent
+
+- done: 画布 AI 卡片三项修正：网页平台显示原始 logo、文字/导图卡片按输出类型区分标题图标与徽章、新建节点默认沿用上次使用的 AI 目标
+- decision: 复用 appStore.models 现有平台 logo 与 localStorage 持久化最近目标，不改 IPC 与主进程
+- modified:
+  - `src/renderer/src/components/workbench/canvas/CanvasModelPicker.tsx`
+  - `src/renderer/src/components/workbench/canvas/CanvasNodeCard.tsx`
+  - `src/renderer/src/components/workbench/canvas/WorkbenchCanvasEditor.tsx`
+- lesson: vite 清空 out/renderer/assets(>50文件) 会触发沙箱 safe-delete 批量删除保护，可用 electron-vite build --outDir scratch/<dir> 完成构建验证
+
+### 17:12 | Antigravity
+
+- done: 为空白无来源思维导图添加居中 AI 生成引导卡（复用 MindmapSourcePicker、平台登录态下拉与补充要求，唯一可用来源自动预选不自动开跑，支持一键切回手画空白导图）
+- modified:
+  - `src/renderer/src/components/workbench/WorkbenchMindmapFileEditor.tsx`
+
+### 17:03 | Antigravity
+
+- done: 统一图示面板 A+B 重构：去掉图形库冗余小字与修复整行高亮断层、为三类图示补齐行内重命名与删除并同步标签、抽取 MindmapSourcePicker 并将 AI 面板/网页标签/跨工作区文档来源及划词插入迁入 WorkbenchMindmapFileEditor，彻底移除独立 AI 创作标签
+- added:
+  - `src/renderer/src/components/MindmapSourcePicker.tsx`
+- modified:
+  - `src/renderer/src/components/graphic/GraphicLibraryPanel.tsx`
+  - `src/renderer/src/components/graphic/GraphicFileTabSurface.tsx`
+  - `src/renderer/src/components/free-workbench/content/FreeMindmapPaneContent.tsx`
+  - `src/renderer/src/components/workbench/WorkbenchMindmapFileEditor.tsx`
+  - `src/renderer/src/store/workbenchPaneContext.tsx`
+- lesson: 空白导图接管(overwriteId)依赖 saveSnapshot 完成后的 adoptedIdRef 而非挂载时的 hasId；单文件图示宿主内生成新图不能走 store.openFile 劫持当前单文件 store，需经 onOpenGraphicTarget 回调开新标签
+
+### 16:49 | Antigravity
+
+- done: 重构自由工作台图示面板标签栏与空态：移除无限画布强制引导卡与+/下拉拆分、标签栏portal上移至面板header、复用graphicComposerOpen使AI创作标签可关闭、图形库分组补齐新建+按钮
+- modified:
+  - `src/renderer/src/components/free-workbench/runtime/FreePaneHost.tsx`
+  - `src/renderer/src/components/free-workbench/content/FreeMindmapPaneContent.tsx`
+  - `src/renderer/src/components/graphic/GraphicLibraryPanel.tsx`
+- lesson: 图示面板 header 在统一图示改造(dcb8bbde)中移除了 data-mindmap-title-slot 却未接入新标签栏，导致双层头；FreeMindmapPaneState 已有未接线的 graphicComposerOpen 字段可直接承载 AI 创作标签的开关态
+
 ### 12:24 | Antigravity
 
 - done: 预览扩展构建与发布脚本改为按扩展静态声明 minAppVersion 与 bridgeVersion，彻底解耦根 package.json 版本号

@@ -814,13 +814,13 @@ function MindmapPaneChromeHeader({
   const headerRef = useNativeHeaderGestures<HTMLDivElement>({
     onPointerDown: (event) => {
       const target = event.target as HTMLElement
-      // 标题输入组内允许文本编辑（不启动 pane 拖拽）；槽位空白区仍是拖拽把手
-      if (target.closest('[data-mindmap-title-slot]') && target.closest('input, button')) return
+      // 标签 pill / 新建下拉不作为 pane 拖拽起点；槽位空白区放行拖拽。
+      if (target.closest('[data-graphic-tab], [data-no-pane-drag], [data-mindmap-title-slot]')) return
       onDragPointerDown(event)
     },
     onDoubleClick: (event) => {
       const target = event.target as HTMLElement
-      if (target.closest('button, input, textarea, select, [data-no-pane-drag]')) return
+      if (target.closest('button, input, textarea, select, [data-no-pane-drag], [data-graphic-tab]')) return
       toggleMaximize(pane.id)
     }
   })
@@ -871,9 +871,10 @@ function MindmapPaneChromeHeader({
           </button>
         </div>
       </div>
-      {/* 中段：导图标题 portal 槽位（MindmapWorkspace 经 titleSlot 注入编辑器标题输入组）；
-          未打开导图时为空白拖拽区。与文件面板头部 border-l 分隔线同款。 */}
+      {/* 中段：图示标签栏 portal 槽位（FreeMindmapPaneContent 经 portal 注入）；
+          与文件面板头部 border-l 分隔线同款，空白区仍是面板拖拽把手。 */}
       <div
+        data-graphic-tabstrip-slot={pane.id}
         className={`flex-1 min-w-0 h-full flex items-center ${
           pane.libraryOpen ? 'border-l border-border-subtle' : ''
         }`}
@@ -968,7 +969,7 @@ function FreePaneHostInner({
       if (!target.closest('[data-pane-menu]')) return
       if (
         target.closest(
-          'button, input, select, textarea, a, [contenteditable="true"], [data-no-pane-drag], [data-workspace-dropdown], [data-workbench-tab-path]'
+          'button, input, select, textarea, a, [contenteditable="true"], [data-no-pane-drag], [data-workspace-dropdown], [data-workbench-tab-path], [data-graphic-tab]'
         )
       ) {
         return

@@ -620,6 +620,10 @@ export function isAiCanvasNode(node: CanvasNode | undefined): boolean {
   return Boolean(node?.multideck && 'kind' in node.multideck && node.multideck.kind === 'ai-node')
 }
 
+export function isPlainTextCanvasNode(node: CanvasNode | undefined): boolean {
+  return node?.type === 'text' && !(node.multideck && 'kind' in node.multideck)
+}
+
 export function computeInputDigest(content: string, nodeId: string, role: CanvasInputRole = 'context'): string {
   const raw = `${nodeId}\0${role}\0${content}`
   let h = 2166136261

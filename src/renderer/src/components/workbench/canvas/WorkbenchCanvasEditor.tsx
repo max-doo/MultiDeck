@@ -16,6 +16,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type DragEvent,
   type MouseEvent,
   type PointerEvent,
@@ -48,6 +49,7 @@ import {
   findNonOverlappingPosition,
   groupContainsNode,
   isAiCanvasNode,
+  isPlainTextCanvasNode,
   parseCanvasDocument,
   rectsOverlap,
   serializeCanvasDocument,
@@ -67,11 +69,13 @@ import { sendSelectionToWorkbenchAgent } from '../agentSelection'
 import { MC_MARKDOWN_BLOCK_MIME, endMarkdownBlockDrag, peekMarkdownBlockDrag } from '../markdown/blockDragState'
 import { useIsMarkdownDarkCanvas } from '../markdown/darkCanvasContext'
 import WorkbenchImageLightbox, { type LightboxImageItem } from '../WorkbenchImageLightbox'
-import { CanvasEdges, anchorOf, nearestSide, nodeMid } from './CanvasEdges'
+import { CanvasEdges, anchorOf, findDerivedAiInput, nearestSide, nodeMid } from './CanvasEdges'
 import { CanvasEdgeModal, CanvasRunsPopover } from './CanvasModals'
 import CanvasFolderPickerModal from './CanvasFolderPickerModal'
+import CanvasFilePickerModal from './CanvasFilePickerModal'
+import { CanvasAiPromptPanel } from './CanvasAiPromptPanel'
 import { CanvasNodeCard } from './CanvasNodeCard'
-import { CanvasViewport, zoomAt, type CanvasViewportState } from './CanvasViewport'
+import { CanvasViewport, MIN_CANVAS_ZOOM, zoomAt, type CanvasViewportState } from './CanvasViewport'
 import { registerCanvasHandle, touchCanvasHandle } from './canvasCaptureBus'
 import { canvasDocKeyOf, useCanvasDocStore } from './canvasDocStore'
 
@@ -116,6 +120,23 @@ function baseName(p: string): string {
   return p.split('/').pop() || p
 }
 
+let plainTextProbe: HTMLDivElement | null = null
+
+/** 纯文本节点默认单行不折行：按文字实测贴合尺寸（含内边距与描边） */
+function measurePlainTextNodeSize(text: string): { width: number; height: number } {
+  if (typeof document === 'undefined') return { width: 160, height: 30 }
+  if (!plainTextProbe) {
+    plainTextProbe = document.createElement('div')
+    plainTextProbe.className = 'text-body'
+    plainTextProbe.style.cssText =
+      'position:fixed;left:-9999px;top:-9999px;visibility:hidden;white-space:pre;width:max-content;padding:4px 10px;border:1px solid;line-height:21px'
+    document.body.appendChild(plainTextProbe)
+  }
+  plainTextProbe.textContent = text || '双击编辑文本卡片…'
+  const rect = plainTextProbe.getBoundingClientRect()
+  return { width: Math.max(96, Math.ceil(rect.width)), height: Math.max(30, Math.ceil(rect.height)) }
+}
+
 type CanvasFolderPickerState =
   | { kind: 'convert'; nodeId: string; dir: string; fileName: string }
   | { kind: 'ai-output'; nodeId: string; dir: string }
@@ -136,6 +157,43 @@ function rememberOutputDir(workspacePath: string, dir: string): void {
   } catch {
     // 本地存储不可用时仅放弃记忆，不影响本次保存
   }
+}
+
+const LAST_CANVAS_TARGET_KEY = 'multideck.canvas.lastAiTarget'
+
+function readLastCanvasTarget(): CanvasAiTarget | null {
+  try {
+    const raw = localStorage.getItem(LAST_CANVAS_TARGET_KEY)
+    if (!raw) return null
+    const parsed: unknown = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object') return null
+    const t = parsed as Record<string, unknown>
+    const label = typeof t.label === 'string' ? { label: t.label } : {}
+    if (t.kind === 'api' && typeof t.providerId === 'string' && typeof t.modelId === 'string') {
+      return { kind: 'api' as const, providerId: t.providerId, modelId: t.modelId, ...label }
+    }
+    if (t.kind === 'web' && typeof t.platformId === 'string') {
+      return { kind: 'web' as const, platformId: t.platformId, ...label }
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+function rememberCanvasTarget(target: CanvasAiTarget): void {
+  try {
+    localStorage.setItem(LAST_CANVAS_TARGET_KEY, JSON.stringify(target))
+  } catch {
+    // 本地存储不可用时仅放弃记忆，不影响本次使用
+  }
+}
+
+function isSameCanvasTarget(a: CanvasAiTarget, b: CanvasAiTarget): boolean {
+  if (a.kind !== b.kind) return false
+  if (a.kind === 'api' && b.kind === 'api') return a.providerId === b.providerId && a.modelId === b.modelId
+  if (a.kind === 'web' && b.kind === 'web') return a.platformId === b.platformId
+  return false
 }
 
 function sanitizeDocFileName(raw: string): string {
@@ -228,6 +286,11 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
   }, [selectedIds])
   const textDraft = useRef<{ key: string; id: string; text: string; original: string } | null>(null)
   const [editingInlineId, setEditingInlineId] = useState<string | null>(null)
+  const [interactiveNodeId, setInteractiveNodeId] = useState<string | null>(null)
+  const [promptAutoFocusId, setPromptAutoFocusId] = useState<string | null>(null)
+  useEffect(() => {
+    if (interactiveNodeId && !selectedIds.has(interactiveNodeId)) setInteractiveNodeId(null)
+  }, [interactiveNodeId, selectedIds])
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
   const [sectionsOpen, setSectionsOpen] = useState(false)
   const [runsOpen, setRunsOpen] = useState(false)
@@ -252,6 +315,7 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
   const [missingFiles, setMissingFiles] = useState<Record<string, true>>({})
   const [fsTick, setFsTick] = useState(0)
   const [folderPicker, setFolderPicker] = useState<CanvasFolderPickerState | null>(null)
+  const [filePickerOpen, setFilePickerOpen] = useState(false)
 
   const containerRef = useRef<HTMLDivElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -259,7 +323,7 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const handleInstanceIdRef = useRef(makeId('cnv_inst'))
   const fittedPathsRef = useRef<Set<string>>(new Set())
-  const recentTargetRef = useRef<CanvasAiTarget | null>(null)
+  const recentTargetRef = useRef<CanvasAiTarget | null>(readLastCanvasTarget())
   const attemptedFilesRef = useRef<Set<string>>(new Set())
   // 本次会话中确认过存在的引用文件：用于区分「打开前已缺失」与「使用中被删除」的提示
   const knownPresentRef = useRef<Set<string>>(new Set())
@@ -369,11 +433,18 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
     void window.api.workbench.canvasTargets('text').then((res) => {
       if (!alive || !res.success || !res.data) return
       setAvailableTargets(res.data)
-      if (!recentTargetRef.current) {
+      const preferred = recentTargetRef.current
+      const remembered = preferred && res.data.find(
+        (t) => t.available && isSameCanvasTarget(t.target, preferred)
+      )
+      if (remembered) {
+        recentTargetRef.current = remembered.target
+      } else {
         const firstApi = res.data.find((t) => t.channel === 'api' && t.available)
         const firstAny = res.data.find((t) => t.available)
         recentTargetRef.current = firstApi?.target ?? firstAny?.target ?? null
       }
+      if (recentTargetRef.current) rememberCanvasTarget(recentTargetRef.current)
     }).catch(() => undefined)
     return () => { alive = false }
   }, [isActive])
@@ -418,11 +489,7 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
         return
       }
       void handleExternalChange(workspacePath, activeCanvasPath)
-      // 同时清空引用文件预览缓存以反映最新磁盘内容
-      attemptedFilesRef.current.clear()
-      setFileCache({})
-      setSubCanvasCache({})
-      // 触发引用文件存在性复核（文件可能已被删除/移动）
+      // 仅触发存在性与内容原位复核（stale-while-revalidate），不清空现有预览缓存，避免导图闪烁与误报「输入已更新」
       setFsTick((t) => t + 1)
     })
     return unsub
@@ -436,9 +503,10 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
     textDraft.current = null
     setEditingInlineId(null)
     if (!pending.text.trim() || pending.text === pending.original) return
+    const size = measurePlainTextNodeSize(pending.text)
     applyMutation(workspacePath, activeCanvasPath, (draft) => {
-      const pos = findNonOverlappingPosition(draft.nodes, 256, 132)
-      draft.nodes.push({ id: makeId('txt'), type: 'text', text: pending.text, ...pos, width: 256, height: 132 })
+      const pos = findNonOverlappingPosition(draft.nodes, size.width, size.height)
+      draft.nodes.push({ id: makeId('txt'), type: 'text', text: pending.text, ...pos, ...size })
     })
     showToast('原卡片已更改，草稿已保留为新卡片')
   }, [workspacePath, docKey, editable, applyMutation, activeCanvasPath, showToast])
@@ -541,9 +609,34 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
             delete next[rel]
             return next
           })
-          // 文件恢复存在：清掉「已尝试」标记，让预览读取 effect 重新加载最新内容
+          // 文件恢复存在：清掉「已尝试」标记，并在原位后台刷新预览缓存（仅内容变化时更新 state）
           attemptedFilesRef.current.delete(`file:${rel}`)
           attemptedFilesRef.current.delete(`sub:${rel}`)
+          if (rel.toLowerCase().endsWith('.canvas')) {
+            void window.api.workbench.canvasRead(workspacePath, rel).then((readRes) => {
+              if (!alive || !readRes.success || !readRes.data) return
+              const parsed = parseCanvasDocument(readRes.data.content)
+              if (!parsed.ok) return
+              const nextSummary = {
+                nodes: parsed.doc.nodes.map((n) => ({ x: n.x, y: n.y, width: n.width, height: n.height, type: n.type })),
+                contentCount: parsed.doc.nodes.filter((n) => n.type !== 'group').length,
+                groupCount: parsed.doc.nodes.filter((n) => n.type === 'group').length
+              }
+              const sig = JSON.stringify(nextSummary)
+              setSubCanvasCache((prev) => (prev[rel] && JSON.stringify(prev[rel]) === sig ? prev : { ...prev, [rel]: nextSummary }))
+            }).catch(() => undefined)
+          } else {
+            void window.api.workbench.readFile(workspacePath, rel).then((readRes) => {
+              if (!alive || !readRes.success || !readRes.data) return
+              const nextText = readRes.data.isBinary ? undefined : readRes.data.content
+              const nextUrl = readRes.data.fileUrl || readRes.data.dataUrl
+              setFileCache((prev) => {
+                const cur = prev[rel]
+                if (cur && cur.text === nextText && cur.imageUrl === nextUrl) return prev
+                return { ...prev, [rel]: { text: nextText, imageUrl: nextUrl } }
+              })
+            }).catch(() => undefined)
+          }
         } else {
           markFileMissing(rel, true)
         }
@@ -567,7 +660,7 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
         return
       }
       const b = computeNodesBounds(list)
-      const k = Math.max(0.08, Math.min(1.1, availW / Math.max(120, b.width), availH / Math.max(120, b.height)))
+      const k = Math.max(MIN_CANVAS_ZOOM, Math.min(1.1, availW / Math.max(120, b.width), availH / Math.max(120, b.height)))
       setViewport({
         x: (availW + 72) / 2 - (b.x + b.width / 2) * k,
         y: h / 2 - (b.y + b.height / 2) * k - 4,
@@ -747,8 +840,7 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
     (worldPos?: { x: number; y: number }, wireFrom?: { fromNodeId: string; fromSide: CanvasSide }) => {
       if (!workspacePath || !activeCanvasPath) return
       const id = makeId('txt')
-      const w = 256
-      const h = 132
+      const { width: w, height: h } = measurePlainTextNodeSize('')
       applyMutation(workspacePath, activeCanvasPath, (draft) => {
         const pos = worldPos
           ? { x: Math.round(worldPos.x - w / 2), y: Math.round(worldPos.y - h / 2) }
@@ -800,8 +892,8 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
         scope: 'full'
       }))
       const id = makeId('ai')
-      const w = 356
-      const h = 252
+      const w = 340
+      const h = 200
       let created: CanvasNode | null = null
       applyMutation(workspacePath, activeCanvasPath, (draft) => {
         const preferred = worldPos
@@ -826,7 +918,6 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
             modality: 'text',
             current: null,
             history: [],
-            editing: true,
             draft: {
               target,
               prompt: output === 'map' ? '按主题梳理选中材料，生成三级思维导图。' : '',
@@ -838,6 +929,7 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
         draft.nodes.push(created)
       })
       setSelectedIds(new Set([id]))
+      setPromptAutoFocusId(id)
       if (created) focusNode(created)
     },
     [workspacePath, activeCanvasPath, doc, selectedIds, availableTargets, applyMutation, focusNode]
@@ -948,6 +1040,17 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
     if (!workspacePath || !activeCanvasPath) return
     if (selectedIds.size === 0 && !selectedEdgeId) return
     applyMutation(workspacePath, activeCanvasPath, (draft) => {
+      const refTarget = findDerivedAiInput(draft.nodes, selectedEdgeId)
+      if (refTarget) {
+        const target = draft.nodes.find((n) => n.id === refTarget.nodeId)
+        if (target?.multideck && 'kind' in target.multideck && target.multideck.kind === 'ai-node') {
+          const cfg = target.multideck.draft ?? target.multideck.current
+          if (cfg) {
+            if (!target.multideck.draft) target.multideck.draft = JSON.parse(JSON.stringify(cfg)) as CanvasAiConfig
+            target.multideck.draft.inputs = target.multideck.draft.inputs.filter((i) => i.id !== refTarget.inputId)
+          }
+        }
+      }
       draft.nodes = draft.nodes.filter((n) => !selectedIds.has(n.id))
       draft.edges = draft.edges.filter(
         (e) => e.id !== selectedEdgeId && !selectedIds.has(e.fromNode) && !selectedIds.has(e.toNode)
@@ -1056,6 +1159,7 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
       })
 
       recentTargetRef.current = cfg.target
+      rememberCanvasTarget(cfg.target)
       applyMutation(
         workspacePath,
         activeCanvasPath,
@@ -1316,9 +1420,10 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
         return
       }
       const id = makeId('txt')
+      const size = measurePlainTextNodeSize(text)
       applyMutation(workspacePath, activeCanvasPath, (draft) => {
-        const pos = findNonOverlappingPosition(draft.nodes, 260, 136)
-        draft.nodes.push({ id, type: 'text', text, x: pos.x, y: pos.y, width: 260, height: 136 })
+        const pos = findNonOverlappingPosition(draft.nodes, size.width, size.height)
+        draft.nodes.push({ id, type: 'text', text, x: pos.x, y: pos.y, ...size })
       })
       setSelectedIds(new Set([id]))
     }
@@ -1502,9 +1607,10 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
           const scale = Math.max(160 / width, 88 / height, 1 + (dx * width + dy * height) / (width ** 2 + height ** 2))
           patches.set(node.id, { width: Math.round(width * scale), height: Math.round(height * scale) })
         } else {
+          const plain = isPlainTextCanvasNode(node)
           patches.set(node.id, {
-            width: Math.max(isAiCanvasNode(node) ? 316 : 160, Math.round(width + dx)),
-            height: Math.max(isAiCanvasNode(node) ? 200 : 88, Math.round(height + dy))
+            width: Math.max(plain ? 48 : isAiCanvasNode(node) ? 316 : 160, Math.round(width + dx)),
+            height: Math.max(plain ? 30 : isAiCanvasNode(node) ? 200 : 88, Math.round(height + dy))
           })
         }
       }
@@ -1570,6 +1676,16 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
         setSelectedIds(new Set([d.nodeId]))
       } else if ((d.kind === 'move' || d.kind === 'resize') && d.moved) {
         const patches = geometry(d, ev)
+        if (d.kind === 'resize' && d.nodeId && patches.has(d.nodeId)) {
+          const el = containerRef.current?.querySelector<HTMLElement>(
+            `[data-canvas-node-id="${CSS.escape(d.nodeId)}"]`
+          )
+          if (el && el.offsetWidth > 0 && el.offsetHeight > 0) {
+            const patch = patches.get(d.nodeId)!
+            patch.width = Math.max(patch.width ?? 0, el.offsetWidth)
+            patch.height = Math.max(patch.height ?? 0, el.offsetHeight)
+          }
+        }
         if (patches.size) applyMutation(workspacePath, activeCanvasPath, (draft) => {
           for (const n of draft.nodes) Object.assign(n, patches.get(n.id))
         })
@@ -1603,8 +1719,9 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
               if (!cfg || cfg.inputs.some((i) => i.nodeId === fromNode.id)) return
               if (!target.multideck.draft) target.multideck.draft = JSON.parse(JSON.stringify(cfg)) as CanvasAiConfig
               target.multideck.draft.inputs.push({ id: makeId('in'), nodeId: fromNode.id, role: 'context', scope: 'full' })
-              target.multideck.editing = true
             })
+            setSelectedIds(new Set([toNode.id]))
+            setPromptAutoFocusId(toNode.id)
             showToast('已添加为 AI 引用材料')
           } else {
             const newEdgeId = makeId('edge')
@@ -1665,6 +1782,7 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
         if (addInputMenu) { setAddInputMenu(null); return }
         if (runsOpen) { setRunsOpen(false); return }
         if (sectionsOpen) { setSectionsOpen(false); return }
+        if (interactiveNodeId) { setInteractiveNodeId(null); return }
         if (isFocus) { setIsFocus(false); return }
         setSelectedIds(new Set())
         setSelectedEdgeId(null)
@@ -1703,6 +1821,7 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
     addInputMenu,
     runsOpen,
     sectionsOpen,
+    interactiveNodeId,
     isFocus,
     flushSave,
     undoDoc,
@@ -1789,6 +1908,54 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
     [nodes, selectedIds]
   )
   const singleSelected = selectedNodes.length === 1 ? selectedNodes[0] : null
+  const selectedAiTextNode = useMemo(() => {
+    if (selectedEdgeId || !singleSelected || !isAiCanvasNode(singleSelected)) return null
+    const md = singleSelected.multideck as CanvasAiNodeMultideck
+    return md.modality === 'text' ? singleSelected : null
+  }, [selectedEdgeId, singleSelected])
+  const nodeById = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes])
+  const aiPromptStyle = useMemo<CSSProperties>(() => {
+    if (!selectedAiTextNode) return {}
+    const centerX = (selectedAiTextNode.x + selectedAiTextNode.width / 2) * viewport.k + viewport.x
+    const belowY = (selectedAiTextNode.y + selectedAiTextNode.height) * viewport.k + viewport.y + 12
+    const panelWidth = Math.min(560, Math.max(340, Math.round(selectedAiTextNode.width * viewport.k)))
+    return {
+      left: Math.round(centerX),
+      top: Math.round(belowY),
+      width: panelWidth,
+      transform: 'translateX(-50%)'
+    }
+  }, [selectedAiTextNode, viewport])
+  // 选中工具条锚定在选中节点（或多选包围盒）上方；连线选中时保持顶部居中兜底
+  const selectionToolbarStyle = useMemo<CSSProperties>(() => {
+    if (selectedEdgeId || selectedNodes.length === 0) {
+      return { top: '3.5rem', left: '50%', transform: 'translateX(-50%)' }
+    }
+    const b = computeNodesBounds(selectedNodes)
+    const centerX = (b.x + b.width / 2) * viewport.k + viewport.x
+    const bottomY = b.y * viewport.k + viewport.y - 12
+    const halfGuard = 'min(190px, 50%)'
+    return {
+      left: `clamp(${halfGuard}, ${Math.round(centerX)}px, calc(100% - ${halfGuard}))`,
+      top: `min(calc(100% - 8px), max(56px, ${Math.round(bottomY)}px))`,
+      transform: 'translate(-50%, -100%)'
+    }
+  }, [selectedNodes, selectedEdgeId, viewport])
+
+  const handleAddWorkspaceFiles = useCallback(
+    (picked: WorkbenchFileNode[]) => {
+      const el = containerRef.current
+      const centerWorld = el
+        ? worldFromClient(
+            el.getBoundingClientRect().left + el.clientWidth / 2,
+            el.getBoundingClientRect().top + el.clientHeight / 2
+          )
+        : undefined
+      addFilesOrFolders(picked, centerWorld)
+      void loadFileTree()
+    },
+    [addFilesOrFolders, worldFromClient, loadFileTree]
+  )
   const groupNodes = useMemo(() => nodes.filter((n) => n.type === 'group') as CanvasGroupNode[], [nodes])
   const imageItems = useMemo<LightboxImageItem[]>(() => {
     const out: LightboxImageItem[] = []
@@ -1816,18 +1983,95 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
     [imageItems, committedNodes]
   )
 
+  const handleUpdateAiDraft = useCallback(
+    (
+      nodeId: string,
+      patch: {
+        prompt?: string
+        output?: CanvasAiOutputMode
+        target?: CanvasAiTarget
+        outputDir?: string
+      }
+    ) => {
+      if (!workspacePath || !activeCanvasPath) return
+      if (patch.target) {
+        recentTargetRef.current = patch.target
+        rememberCanvasTarget(patch.target)
+      }
+      applyMutation(
+        workspacePath,
+        activeCanvasPath,
+        (draft) => {
+          const target = draft.nodes.find((n) => n.id === nodeId)
+          if (!target?.multideck || !('kind' in target.multideck) || target.multideck.kind !== 'ai-node') return
+          const md = target.multideck as CanvasAiNodeMultideck
+          if (patch.prompt !== undefined || patch.output !== undefined || patch.target !== undefined || patch.outputDir !== undefined) {
+            const baseCfg = md.draft ?? md.current ?? {
+              target: recentTargetRef.current ?? { kind: 'api', providerId: 'openai', modelId: 'gpt-4.1' },
+              prompt: '',
+              output: 'text' as const,
+              inputs: []
+            }
+            md.draft = {
+              ...(JSON.parse(JSON.stringify(baseCfg)) as CanvasAiConfig),
+              ...(patch.prompt !== undefined ? { prompt: patch.prompt } : {}),
+              ...(patch.output !== undefined ? { output: patch.output } : {}),
+              ...(patch.target !== undefined ? { target: patch.target } : {}),
+              ...(patch.outputDir !== undefined ? { outputDir: patch.outputDir } : {})
+            }
+          }
+        },
+        { recordUndo: false }
+      )
+    },
+    [workspacePath, activeCanvasPath, applyMutation]
+  )
+
+  const handleRemoveAiInput = useCallback(
+    (nodeId: string, inputId: string) => {
+      if (!workspacePath || !activeCanvasPath) return
+      applyMutation(workspacePath, activeCanvasPath, (draft) => {
+        const target = draft.nodes.find((n) => n.id === nodeId)
+        if (!target?.multideck || !('kind' in target.multideck) || target.multideck.kind !== 'ai-node') return
+        const cfg = target.multideck.draft ?? target.multideck.current
+        if (!cfg) return
+        if (!target.multideck.draft) target.multideck.draft = JSON.parse(JSON.stringify(cfg)) as CanvasAiConfig
+        target.multideck.draft.inputs = target.multideck.draft.inputs.filter((i) => i.id !== inputId)
+      })
+    },
+    [workspacePath, activeCanvasPath, applyMutation]
+  )
+
+  const handleAddAiInputClick = useCallback((nodeId: string, el: HTMLElement) => {
+    const rect = el.getBoundingClientRect()
+    const board = containerRef.current?.getBoundingClientRect()
+    if (board) setAddInputMenu({ nodeId, x: rect.left - board.left, y: rect.bottom - board.top + 4 })
+  }, [])
+
+  const handleLocateNode = useCallback(
+    (nodeId: string) => {
+      const target = committedNodes.find((n) => n.id === nodeId)
+      if (target) {
+        setSelectedIds(new Set([nodeId]))
+        focusNode(target)
+      }
+    },
+    [committedNodes, focusNode]
+  )
+
+  const handleClearAutoFocus = useCallback(() => setPromptAutoFocusId(null), [])
+
   // 平移和缩放只更新视口变换。节点层以文档和交互状态为依赖，事件按触发时的视口换算坐标。
   const baseCards = useMemo(() => {
     if (!workspacePath || !docEntry?.loaded || docEntry.loadError) return null
-    const byId = new Map(committedNodes.map((node) => [node.id, node]))
     return committedNodes.map((node, index) => (
       <CanvasNodeCard
         key={node.id}
         node={node}
         allNodes={committedNodes}
-        byId={byId}
         zIndex={node.type === 'group' ? 0 : index + 1}
         selected={selectedIds.has(node.id)}
+        interactive={interactiveNodeId === node.id}
         isWireTarget={wireTargetId === node.id}
         filePreviewText={node.type === 'file' ? fileCache[node.file]?.text : undefined}
         fileImageUrl={node.type === 'file' ? fileCache[node.file]?.imageUrl : undefined}
@@ -1842,8 +2086,19 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
             ? docEntry.runs[docEntry.activeRunByNode[node.id]]
             : undefined
         }
-        staleState={computeNodeStaleState(node, committedNodes, resolveNodeContent)}
-        availableTargets={availableTargets}
+        staleState={
+          (() => {
+            if (isAiCanvasNode(node)) {
+              const cur = (node.multideck as CanvasAiNodeMultideck).current
+              const hasUnloadedFileInput = cur?.inputs.some((inp) => {
+                const src = committedNodes.find((n) => n.id === inp.nodeId)
+                return src?.type === 'file' && getFileCategory(src.file) !== 'image' && !missingFiles[src.file] && !(src.file in fileCache)
+              })
+              if (hasUnloadedFileInput) return 'fresh'
+            }
+            return computeNodeStaleState(node, committedNodes, resolveNodeContent)
+          })()
+        }
         editingInline={editingInlineId === node.id}
         isDark={isDark}
         workspacePath={workspacePath}
@@ -1853,7 +2108,14 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
             showToast('文件不存在，可能已被删除或移动')
             return
           }
-          if (n.type === 'file' && n.file.toLowerCase().endsWith('.canvas')) {
+          if (isAiCanvasNode(n) && (n.multideck as CanvasAiNodeMultideck).modality === 'text') {
+            if (n.type === 'file' && (n.multideck as CanvasAiNodeMultideck).current) {
+              void openFile(n.file)
+            } else {
+              setSelectedIds(new Set([n.id]))
+              setPromptAutoFocusId(n.id)
+            }
+          } else if (n.type === 'file' && n.file.toLowerCase().endsWith('.canvas')) {
             void navigateCanvas(n.file)
           } else if (n.type === 'file' && getFileCategory(n.file) === 'image') {
             openImageLightbox(n.file)
@@ -1884,6 +2146,11 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
                 draft.edges = draft.edges.filter((edge) => edge.fromNode !== nodeId && edge.toNode !== nodeId)
               } else {
                 target.text = nextText
+                if (isPlainTextCanvasNode(target)) {
+                  const size = measurePlainTextNodeSize(nextText)
+                  target.width = Math.max(target.width, size.width)
+                  target.height = Math.max(target.height, size.height)
+                }
               }
             }
           })
@@ -1909,52 +2176,10 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
         }}
         onOpenExternalUrl={(url) => window.open(url, '_blank')}
         onRequestInlineEdit={(id) => setEditingInlineId(id)}
-        onPickOutputDir={handlePickAiOutputDir}
-        onUpdateAiDraft={(nodeId, patch) => {
-          applyMutation(
-            workspacePath,
-            activeCanvasPath,
-            (draft) => {
-              const target = draft.nodes.find((n) => n.id === nodeId)
-              if (!target?.multideck || !('kind' in target.multideck) || target.multideck.kind !== 'ai-node') return
-              const md = target.multideck as CanvasAiNodeMultideck
-              if (patch.editing !== undefined) md.editing = patch.editing
-              if (patch.tweakOpen !== undefined) md.tweakOpen = patch.tweakOpen
-              if (patch.prompt !== undefined || patch.output !== undefined || patch.target !== undefined || patch.outputDir !== undefined) {
-                const baseCfg = md.draft ?? md.current ?? {
-                  target: recentTargetRef.current ?? { kind: 'api', providerId: 'openai', modelId: 'gpt-4.1' },
-                  prompt: '',
-                  output: 'text' as const,
-                  inputs: []
-                }
-                md.draft = {
-                  ...(JSON.parse(JSON.stringify(baseCfg)) as CanvasAiConfig),
-                  ...(patch.prompt !== undefined ? { prompt: patch.prompt } : {}),
-                  ...(patch.output !== undefined ? { output: patch.output } : {}),
-                  ...(patch.target !== undefined ? { target: patch.target } : {}),
-                  ...(patch.outputDir !== undefined ? { outputDir: patch.outputDir } : {})
-                }
-              }
-            },
-            { recordUndo: false }
-          )
-        }}
-        onRunAiNode={(n) => void handleRunAiNode(n)}
         onCancelRun={(id) => void handleCancelRun(id)}
-        onRemoveAiInput={(nodeId, inputId) => {
-          applyMutation(workspacePath, activeCanvasPath, (draft) => {
-            const target = draft.nodes.find((n) => n.id === nodeId)
-            if (!target?.multideck || !('kind' in target.multideck) || target.multideck.kind !== 'ai-node') return
-            const cfg = target.multideck.draft ?? target.multideck.current
-            if (!cfg) return
-            if (!target.multideck.draft) target.multideck.draft = JSON.parse(JSON.stringify(cfg)) as CanvasAiConfig
-            target.multideck.draft.inputs = target.multideck.draft.inputs.filter((i) => i.id !== inputId)
-          })
-        }}
-        onAddAiInputClick={(nodeId, el) => {
-          const rect = el.getBoundingClientRect()
-          const board = containerRef.current?.getBoundingClientRect()
-          if (board) setAddInputMenu({ nodeId, x: rect.left - board.left, y: rect.bottom - board.top + 4 })
+        onToggleInteractive={(nodeId) => {
+          setSelectedIds(new Set([nodeId]))
+          setInteractiveNodeId((cur) => (cur === nodeId ? null : nodeId))
         }}
         onSwitchAiVersion={(nodeId, delta) => {
           applyMutation(workspacePath, activeCanvasPath, (draft) => {
@@ -1975,31 +2200,20 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
             }
           })
         }}
-        onContinueAiNode={(n) => createAiTextNode('text', [n])}
-        onOpenRunsPopover={() => setRunsOpen((v) => !v)}
         onRemoveNode={(nodeId) => {
           applyMutation(workspacePath, activeCanvasPath, (draft) => {
             draft.nodes = draft.nodes.filter((n) => n.id !== nodeId)
             draft.edges = draft.edges.filter((e) => e.fromNode !== nodeId && e.toNode !== nodeId)
           })
         }}
-        onLocateNode={(nodeId) => {
-          const target = committedNodes.find((n) => n.id === nodeId)
-          if (target) {
-            setSelectedIds(new Set([nodeId]))
-            focusNode(target)
-          }
-        }}
-        onConvertTextToDoc={(n) => void handleConvertTextToDoc(n)}
         onSaveFileInline={saveReferencedFile}
       />
     ))
   }, [
-    workspacePath, docEntry, committedNodes, selectedIds, wireTargetId, fileCache, subCanvasCache, missingFiles,
-    resolveNodeContent, availableTargets, editingInlineId, isDark, startNodeInteraction,
+    workspacePath, docEntry, committedNodes, selectedIds, interactiveNodeId, wireTargetId, fileCache, subCanvasCache, missingFiles,
+    resolveNodeContent, editingInlineId, isDark, startNodeInteraction,
     navigateCanvas, openImageLightbox, openFile, fitNodes, docKey, showToast, applyMutation,
-    activeCanvasPath, handleRunAiNode, handleCancelRun, createAiTextNode, focusNode,
-    handleConvertTextToDoc, handlePickAiOutputDir, saveReferencedFile, recoverTextDraft
+    activeCanvasPath, handleCancelRun, saveReferencedFile, recoverTextDraft
   ])
 
   // During a geometry gesture, leave untouched card elements and handlers stable.
@@ -2152,10 +2366,19 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
         {/* 空态引导 */}
         {docEntry?.loaded && nodes.length === 0 && (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center z-dropdown">
-            <div className="text-center text-fg-muted">
-              <div className="text-body font-medium text-fg-secondary mb-1">
-                双击空白处创建卡片，或拖入文件 / 文件夹
+            <div className="pointer-events-auto flex flex-col items-center gap-2.5 text-center">
+              <div className="text-body font-medium text-fg-secondary">画布还是空的</div>
+              <div className="text-caption text-fg-muted">
+                双击空白处新建文字卡片，或直接添加工作区文件 / 文件夹
               </div>
+              <button
+                type="button"
+                onClick={() => setFilePickerOpen(true)}
+                className="mt-1 h-8 px-3 rounded-lg border border-border-subtle bg-surface-solid text-caption text-fg-primary hover:bg-surface-hover flex items-center gap-1.5 shadow-sm"
+              >
+                <AppIcon name="note_add" size={15} />
+                <span>添加工作区文件</span>
+              </button>
             </div>
           </div>
         )}
@@ -2302,24 +2525,48 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
           </button>
         </div>
 
-        {/* 选中悬浮工具栏 */}
+        {/* 选中悬浮工具栏：默认紧贴选中卡片上方 */}
         {(selectedNodes.length > 0 || selectedEdgeId) && (
           <div
             data-canvas-no-zoom
-            className="absolute top-14 max-w-[95%] overflow-x-auto left-1/2 -translate-x-1/2 z-dropdown bg-surface-solid rounded-xl p-1 flex items-center gap-1 whitespace-nowrap shadow-lg border border-primary/40"
+            style={selectionToolbarStyle}
+            className="absolute max-w-[95%] overflow-x-auto z-dropdown bg-surface-solid rounded-xl p-1 flex items-center gap-1 whitespace-nowrap shadow-lg border border-primary/40"
           >
             {selectedEdgeId ? (
-              <button
-                type="button"
-                onClick={() => {
-                  const found = edges.find((e) => e.id === selectedEdgeId)
-                  if (found) setEditingEdge(found)
-                }}
-                className="h-7 px-2.5 rounded-lg hover:bg-surface-hover text-caption text-fg-primary flex items-center gap-1"
-              >
-                <AppIcon name="edit" size={13} />
-                <span>编辑连线</span>
-              </button>
+              findDerivedAiInput(nodes, selectedEdgeId) ? (
+                <button
+                  type="button"
+                  onClick={deleteSelection}
+                  className="h-7 px-2.5 rounded-lg hover:bg-surface-hover text-caption text-danger flex items-center gap-1"
+                  title="断开 AI 引用连线 (Delete)"
+                >
+                  <AppIcon name="link_off" size={13} />
+                  <span>断开引用</span>
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const found = edges.find((e) => e.id === selectedEdgeId)
+                      if (found) setEditingEdge(found)
+                    }}
+                    className="h-7 px-2.5 rounded-lg hover:bg-surface-hover text-caption text-fg-primary flex items-center gap-1"
+                  >
+                    <AppIcon name="edit" size={13} />
+                    <span>编辑连线</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={deleteSelection}
+                    className="h-7 px-2.5 rounded-lg hover:bg-surface-hover text-caption text-danger flex items-center gap-1"
+                    title="取消连线 (Delete)"
+                  >
+                    <AppIcon name="delete" size={13} />
+                    <span>取消连线</span>
+                  </button>
+                </>
+              )
             ) : singleSelected?.type === 'group' ? (
               <>
                 <button
@@ -2365,6 +2612,32 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
                   <AppIcon name="smart_toy" size={13} />
                   <span>发往 Agent</span>
                 </button>
+                {singleSelected && singleSelected.type === 'file' && getFileCategory(singleSelected.file) === 'mindmap' && !missingFiles[singleSelected.file] && (
+                  <button
+                    type="button"
+                    onClick={() => setInteractiveNodeId((cur) => (cur === singleSelected.id ? null : singleSelected.id))}
+                    className={`h-7 px-2.5 rounded-lg text-caption flex items-center gap-1 transition-colors ${
+                      interactiveNodeId === singleSelected.id
+                        ? 'bg-primary-fill/15 text-primary font-medium'
+                        : 'hover:bg-surface-hover text-fg-primary'
+                    }`}
+                    title={interactiveNodeId === singleSelected.id ? '退出导图交互模式 (Esc)' : '进入导图交互（内部缩放与平移）'}
+                  >
+                    <AppIcon name="ads_click" size={13} />
+                    <span>{interactiveNodeId === singleSelected.id ? '退出交互' : '交互导图'}</span>
+                  </button>
+                )}
+                {singleSelected && isPlainTextCanvasNode(singleSelected) && (
+                  <button
+                    type="button"
+                    onClick={() => handleConvertTextToDoc(singleSelected)}
+                    className="h-7 px-2.5 rounded-lg hover:bg-surface-hover text-caption text-fg-primary flex items-center gap-1"
+                    title="将卡片转为独立 Markdown 文档并保留连线"
+                  >
+                    <AppIcon name="description" size={13} />
+                    <span>转为文档</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={createGroupFromSelection}
@@ -2376,45 +2649,82 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
               </>
             )}
             {!selectedEdgeId && (
-              <button
-                type="button"
-                onClick={copySelection}
-                className="h-7 px-2 rounded-lg hover:bg-surface-hover text-caption text-fg-primary flex items-center gap-1"
-                title="复制选中卡片 (Ctrl/Cmd+C)"
-                aria-label="复制选中卡片"
-              >
-                <AppIcon name="content_copy" size={13} />
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={copySelection}
+                  className="h-7 px-2 rounded-lg hover:bg-surface-hover text-caption text-fg-primary flex items-center gap-1"
+                  title="复制选中卡片 (Ctrl/Cmd+C)"
+                  aria-label="复制选中卡片"
+                >
+                  <AppIcon name="content_copy" size={13} />
+                </button>
+                <button
+                  type="button"
+                  onClick={deleteSelection}
+                  className="h-7 px-2 rounded-lg hover:bg-surface-hover text-caption text-danger flex items-center gap-1"
+                  title="移除选中 (Delete)"
+                >
+                  <AppIcon name="delete" size={13} />
+                </button>
+              </>
             )}
-            <button
-              type="button"
-              onClick={deleteSelection}
-              className="h-7 px-2 rounded-lg hover:bg-surface-hover text-caption text-danger flex items-center gap-1"
-              title="移除选中 (Delete)"
-            >
-              <AppIcon name="delete" size={13} />
-            </button>
           </div>
         )}
 
-        {/* 底部工具条（左键直接框选，右键/中键/空格拖动画布） */}
+        {/* 选中 AI 文字节点下方悬浮输入区（参照 infinite-canvas） */}
+        {selectedAiTextNode && !dragPreview && (
+          <CanvasAiPromptPanel
+            node={selectedAiTextNode}
+            byId={nodeById}
+            activeRun={
+              docEntry?.activeRunByNode[selectedAiTextNode.id]
+                ? docEntry.runs[docEntry.activeRunByNode[selectedAiTextNode.id]]
+                : undefined
+            }
+            availableTargets={availableTargets}
+            style={aiPromptStyle}
+            autoFocus={promptAutoFocusId === selectedAiTextNode.id}
+            onAutoFocused={handleClearAutoFocus}
+            onUpdateDraft={handleUpdateAiDraft}
+            onRun={(n) => void handleRunAiNode(n)}
+            onCancelRun={(id) => void handleCancelRun(id)}
+            onRemoveInput={handleRemoveAiInput}
+            onAddInputClick={handleAddAiInputClick}
+            onLocateNode={handleLocateNode}
+            onPickOutputDir={handlePickAiOutputDir}
+            onOpenRunsPopover={() => setRunsOpen((v) => !v)}
+          />
+        )}
+
+        {/* 底部创建工具条：统一「图标 + 文字」的悬浮胶囊（左键框选，右键/中键/空格拖动画布） */}
         <div
           data-canvas-no-zoom
-          className="absolute bottom-3 left-1/2 -translate-x-1/2 z-dropdown bg-surface-solid border border-border-subtle rounded-xl p-1 flex items-center gap-1 whitespace-nowrap shadow-lg"
+          className="absolute bottom-3 left-1/2 -translate-x-1/2 z-dropdown max-w-[calc(100%-32px)] overflow-x-auto bg-surface-solid border border-border-subtle rounded-xl p-1 flex items-center gap-0.5 whitespace-nowrap shadow-lg"
         >
           <button
             type="button"
             onClick={() => createTextNode()}
-            className="w-8 h-8 flex items-center justify-center rounded-lg text-fg-primary hover:bg-surface-hover"
+            className="h-8 px-2.5 flex items-center gap-1.5 rounded-lg text-caption text-fg-primary hover:bg-surface-hover shrink-0"
             title="文字卡片 (T)"
           >
-            <AppIcon name="text_fields" size={16} />
+            <AppIcon name="text_fields" size={15} />
+            <span>文字</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setFilePickerOpen(true)}
+            className="h-8 px-2.5 flex items-center gap-1.5 rounded-lg text-caption text-fg-primary hover:bg-surface-hover shrink-0"
+            title="添加工作区中的文件或文件夹到画布"
+          >
+            <AppIcon name="note_add" size={15} />
+            <span>文件</span>
           </button>
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="h-8 px-2 flex items-center gap-1 rounded-lg text-caption text-fg-primary hover:bg-surface-hover"
-            title="插入图片（Ctrl+V 粘贴截图）"
+            className="h-8 px-2.5 flex items-center gap-1.5 rounded-lg text-caption text-fg-primary hover:bg-surface-hover shrink-0"
+            title="导入本地图片（也可 Ctrl+V 粘贴截图）"
           >
             <AppIcon name="image" size={15} />
             <span>图片</span>
@@ -2422,35 +2732,37 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
           <button
             type="button"
             onClick={createGroupFromSelection}
-            className="w-8 h-8 flex items-center justify-center rounded-lg text-fg-primary hover:bg-surface-hover"
-            title="创建分组 (Ctrl+G)"
+            className="h-8 px-2.5 flex items-center gap-1.5 rounded-lg text-caption text-fg-primary hover:bg-surface-hover shrink-0"
+            title={selectedNodes.length > 0 ? '用分区框住选中卡片 (Ctrl+G)' : '新建空白分组 (Ctrl+G)'}
           >
             <AppIcon name="inventory_2" size={15} />
+            <span>分组</span>
           </button>
-          <div className="w-px h-5 bg-border-subtle mx-0.5" />
+          <div className="w-px h-4 bg-border-subtle mx-1 shrink-0" />
           <button
             type="button"
             onClick={() => createAiTextNode('text')}
-            className="h-8 px-3 flex items-center gap-1 rounded-lg bg-primary-fill text-on-fill text-caption font-medium hover:opacity-90"
+            className="h-8 px-2.5 flex items-center gap-1.5 rounded-lg text-caption text-fg-primary hover:bg-surface-hover shrink-0"
             title="新建 AI 文字提问节点（API 优先 / 网页可选）"
           >
-            <AppIcon name="auto_awesome" size={14} />
+            <AppIcon name="auto_awesome" size={15} className="text-primary" />
             <span>问 AI</span>
           </button>
           <button
             type="button"
             onClick={() => createAiTextNode('map')}
-            className="w-8 h-8 flex items-center justify-center rounded-lg text-success hover:bg-surface-hover"
+            className="h-8 px-2.5 flex items-center gap-1.5 rounded-lg text-caption text-fg-primary hover:bg-surface-hover shrink-0"
             title="基于选中材料生成思维导图"
           >
-            <AppIcon name="diagram_flow_horizontal" size={16} />
+            <AppIcon name="diagram_flow_horizontal" size={15} />
+            <span>导图</span>
           </button>
         </div>
 
         {/* 右下缩放 */}
         <div
           data-canvas-no-zoom
-          className="absolute bottom-3.5 [@container(max-width:520px)]:bottom-16 right-3 z-dropdown bg-surface-solid border border-border-subtle rounded-xl p-0.5 flex items-center gap-0.5 shadow-sm"
+          className="absolute bottom-3.5 [@container(max-width:680px)]:bottom-16 right-3 z-dropdown bg-surface-solid border border-border-subtle rounded-xl p-0.5 flex items-center gap-0.5 shadow-sm"
         >
           <button
             type="button"
@@ -2648,6 +2960,21 @@ export default function WorkbenchCanvasEditor({ isActive = true }: { isActive?: 
             e.multideck = { ...e.multideck, lineStyle }
           })
         }}
+        onDelete={(edgeId) => {
+          setEditingEdge(null)
+          applyMutation(workspacePath, activeCanvasPath, (draft) => {
+            draft.edges = draft.edges.filter((x) => x.id !== edgeId)
+          })
+          setSelectedEdgeId((cur) => (cur === edgeId ? null : cur))
+        }}
+      />
+
+      <CanvasFilePickerModal
+        open={filePickerOpen}
+        workspaceRoot={workspacePath}
+        excludePath={activeCanvasPath}
+        onClose={() => setFilePickerOpen(false)}
+        onConfirm={handleAddWorkspaceFiles}
       />
 
       <CanvasFolderPickerModal

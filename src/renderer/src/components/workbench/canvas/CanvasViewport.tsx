@@ -30,8 +30,11 @@ interface CanvasViewportProps {
 
 const NAVIGATION_BOUNDARY = "[data-canvas-no-zoom],[role='dialog'],[role='alertdialog'],[role='menu'],[role='listbox']"
 
+export const MIN_CANVAS_ZOOM = 0.25
+export const MAX_CANVAS_ZOOM = 4
+
 export function zoomAt(viewport: CanvasViewportState, k: number, x: number, y: number): CanvasViewportState {
-  const scale = Math.min(4, Math.max(0.08, k))
+  const scale = Math.min(MAX_CANVAS_ZOOM, Math.max(MIN_CANVAS_ZOOM, k))
   return {
     x: x - (x - viewport.x) * scale / viewport.k,
     y: y - (y - viewport.y) * scale / viewport.k,

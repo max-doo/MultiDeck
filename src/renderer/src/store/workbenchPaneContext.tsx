@@ -12,6 +12,7 @@ import { createContext, useContext, useMemo, type ReactNode } from 'react'
 import { useStore } from 'zustand'
 import type { StoreApi, UseBoundStore } from 'zustand'
 import type { WorkbenchStore } from './workbenchStore'
+import type { GraphicTarget } from '../../../shared/utils/graphicTarget'
 
 export type WorkbenchPaneStoreApi = UseBoundStore<StoreApi<WorkbenchStore>>
 
@@ -35,17 +36,22 @@ export interface WorkbenchFilePaneProviderProps {
   storeApi: WorkbenchPaneStoreApi
   /** 自由工作台文件面板的 paneId：伴读右键/注入链路据此路由目标工作区 */
   paneId?: string
+  /** 图示单文件宿主回调：生成新导图时打开新标签而非劫持当前单文件 store */
+  onOpenGraphicTarget?: (target: GraphicTarget) => void
   children: ReactNode
 }
 
 const WorkbenchFilePaneIdContext = createContext<string | null>(null)
+const GraphicHostOpenTargetContext = createContext<((target: GraphicTarget) => void) | undefined>(undefined)
 
-export function WorkbenchFilePaneProvider({ storeApi, paneId, children }: WorkbenchFilePaneProviderProps): JSX.Element {
+export function WorkbenchFilePaneProvider({ storeApi, paneId, onOpenGraphicTarget, children }: WorkbenchFilePaneProviderProps): JSX.Element {
   const value = useMemo(() => storeApi, [storeApi])
   return (
     <WorkbenchPaneStoreContext.Provider value={value}>
       <WorkbenchFilePaneIdContext.Provider value={paneId ?? null}>
-        {children}
+        <GraphicHostOpenTargetContext.Provider value={onOpenGraphicTarget}>
+          {children}
+        </GraphicHostOpenTargetContext.Provider>
       </WorkbenchFilePaneIdContext.Provider>
     </WorkbenchPaneStoreContext.Provider>
   )
@@ -54,6 +60,11 @@ export function WorkbenchFilePaneProvider({ storeApi, paneId, children }: Workbe
 /** 当前组件所处的自由工作台文件面板 paneId；legacy 三栏工作台或无 Context 时为 null */
 export function useFilePaneId(): string | null {
   return useContext(WorkbenchFilePaneIdContext)
+}
+
+/** 当前组件是否运行在图示面板单文件宿主内；返回新目标打开回调，非图示宿主返回 undefined */
+export function useGraphicHostOpenTarget(): ((target: GraphicTarget) => void) | undefined {
+  return useContext(GraphicHostOpenTargetContext)
 }
 
 /**

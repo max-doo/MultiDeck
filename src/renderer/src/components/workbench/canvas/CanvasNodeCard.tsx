@@ -4,21 +4,19 @@
 import { memo, useEffect, useRef, useState, type PointerEvent } from 'react'
 import type {
   CanvasAiNodeMultideck,
-  CanvasAiOutputMode,
   CanvasAiTarget,
   CanvasExcerptMultideck,
   CanvasNode,
   CanvasRunSnapshot,
-  CanvasSide,
-  CanvasTargetOption
+  CanvasSide
 } from '../../../../../shared/types/canvas'
-import { CANVAS_OUTPUT_DIR } from '../../../../../shared/types/canvas'
-import { MINDMAPS_DIR } from '../../../../../shared/utils/mindmapFile'
 import { getFileCategory } from '../../../../../shared/types/workbench'
 import { computeNodesBounds, groupContainsNode } from '../../../../../shared/utils/canvasFile'
 import { AppIcon } from '../../icons/AppIcon'
 import { WorkbenchDocumentIcon } from '../FileTypeIcon'
 import { MarkdownRenderer } from '../agent/MarkdownRenderer'
+import { usePlatformLogo } from './CanvasModelPicker'
+import { CanvasMindmapPreview } from './CanvasMindmapPreview'
 
 const COLOR_HEX: Record<string, string> = {
   '1': '#ef6666',
@@ -27,14 +25,6 @@ const COLOR_HEX: Record<string, string> = {
   '4': '#22c55e',
   '5': '#3b82f6',
   '6': '#8b5cf6'
-}
-
-const OUTPUT_LABELS: Record<CanvasAiOutputMode, string> = {
-  text: '文字卡片',
-  file: 'Markdown 文档',
-  map: '思维导图',
-  image: '图片',
-  video: '视频'
 }
 
 function baseName(p: string): string {
@@ -50,11 +40,6 @@ function targetLabelOf(target: CanvasAiTarget): string {
   return target.label || (target.kind === 'web' ? target.platformId : target.modelId)
 }
 
-function formatOutputDir(output: CanvasAiOutputMode, outputDir?: string): string {
-  if (outputDir !== undefined) return outputDir || '工作区根目录'
-  return output === 'map' ? MINDMAPS_DIR : CANVAS_OUTPUT_DIR
-}
-
 interface SubCanvasSummary {
   nodes: Array<{ x: number; y: number; width: number; height: number; type: string }>
   contentCount: number
@@ -64,9 +49,9 @@ interface SubCanvasSummary {
 interface CanvasNodeCardProps {
   node: CanvasNode
   allNodes: readonly CanvasNode[]
-  byId: ReadonlyMap<string, CanvasNode>
   zIndex: number
   selected: boolean
+  interactive?: boolean
   isWireTarget: boolean
   filePreviewText?: string
   fileImageUrl?: string
@@ -75,7 +60,6 @@ interface CanvasNodeCardProps {
   subCanvasSummary?: SubCanvasSummary
   activeRun?: CanvasRunSnapshot
   staleState: 'fresh' | 'stale' | 'missing'
-  availableTargets: readonly CanvasTargetOption[]
   editingInline: boolean
   isDark: boolean
   workspacePath?: string
@@ -89,89 +73,24 @@ interface CanvasNodeCardProps {
   onEnterSubCanvas: (relativePath: string) => void
   onOpenExternalUrl: (url: string) => void
   onRequestInlineEdit: (nodeId: string) => void
-  onUpdateAiDraft: (
-    nodeId: string,
-    patch: {
-      prompt?: string
-      output?: CanvasAiOutputMode
-      target?: CanvasAiTarget
-      outputDir?: string
-      editing?: boolean
-      tweakOpen?: boolean
-    }
-  ) => void
-  onRunAiNode: (node: CanvasNode) => void
   onCancelRun: (runId: string) => void
-  onRemoveAiInput: (nodeId: string, inputId: string) => void
-  onAddAiInputClick: (nodeId: string, anchorEl: HTMLElement) => void
   onSwitchAiVersion: (nodeId: string, delta: -1 | 1) => void
-  onContinueAiNode: (node: CanvasNode) => void
-  onOpenRunsPopover: () => void
+  onToggleInteractive?: (nodeId: string) => void
   onRemoveNode: (nodeId: string) => void
-  onLocateNode: (nodeId: string) => void
-  onConvertTextToDoc: (node: CanvasNode) => void
-  onPickOutputDir?: (nodeId: string, currentDir?: string) => void
   onSaveFileInline?: (relativePath: string, nextContent: string, original: string) => Promise<boolean>
 }
 
-function renderMiniMindmap(md: string): JSX.Element {
-  const clean = md.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, '').trim()
-  const lines = clean.split('\n').filter((l) => l.trim())
-  const root = (lines[0] || '导图').replace(/^[#\s*-]+/, '').slice(0, 8)
-  const branches: Array<{ label: string; items: string[] }> = []
-  for (const l of lines.slice(1)) {
-    if (/^##\s/.test(l)) {
-      branches.push({ label: l.replace(/^##\s*/, '').slice(0, 8), items: [] })
-    } else if (/^\s*-\s/.test(l)) {
-      if (branches.length === 0) branches.push({ label: l.replace(/^\s*-\s*/, '').slice(0, 8), items: [] })
-      else branches[branches.length - 1].items.push(l.replace(/^\s*-\s*/, '').slice(0, 8))
-    }
-  }
-  const shown = branches.slice(0, 5)
-  const h = Math.max(180, shown.length * 64)
-  const colors = ['#3b82f6', '#16a34a', '#8b5cf6', '#d97706', '#0ea5e9']
+function renderMiniMindmap(
+  md: string,
+  interactive?: boolean,
+  onExitInteractive?: () => void
+): JSX.Element {
   return (
-    <div className="flex-1 min-h-0 flex items-center justify-center p-2 overflow-hidden">
-      <svg viewBox={`0 0 320 ${h}`} className="w-full h-full">
-        {shown.map((br, i) => {
-          const y = (h * (i + 0.5)) / Math.max(1, shown.length)
-          const c = colors[i % colors.length]
-          return (
-            <g key={`${br.label}-${i}`}>
-              <path
-                d={`M 86 ${h / 2} C 110 ${h / 2} 102 ${y} 126 ${y} H 196`}
-                fill="none"
-                stroke={c}
-                strokeWidth="1.8"
-              />
-              <text x="160" y={y - 5} fontSize="11.5" fontWeight="600" textAnchor="middle" fill="currentColor">
-                {br.label}
-              </text>
-              {br.items.slice(0, 2).map((it, j) => {
-                const ey = y + (br.items.length === 1 ? 0 : j === 0 ? -13 : 13)
-                return (
-                  <g key={`${it}-${j}`}>
-                    <path
-                      d={`M 196 ${y} C 214 ${y} 208 ${ey} 226 ${ey} H 304`}
-                      fill="none"
-                      stroke={c}
-                      strokeWidth="1.3"
-                    />
-                    <text x="266" y={ey - 4} fontSize="10.5" textAnchor="middle" fill="currentColor" opacity="0.8">
-                      {it}
-                    </text>
-                  </g>
-                )
-              })}
-            </g>
-          )
-        })}
-        <rect x="8" y={h / 2 - 17} width="78" height="34" rx="8" fill="#2563eb" />
-        <text x="47" y={h / 2 + 4} fontSize="11.5" fontWeight="600" textAnchor="middle" fill="#fff">
-          {root}
-        </text>
-      </svg>
-    </div>
+    <CanvasMindmapPreview
+      markdown={md}
+      interactive={interactive}
+      onExitInteractive={onExitInteractive}
+    />
   )
 }
 
@@ -211,9 +130,9 @@ function renderSubCanvasMini(summary?: SubCanvasSummary): JSX.Element {
 export const CanvasNodeCard = memo(function CanvasNodeCard({
   node,
   allNodes,
-  byId,
   zIndex,
   selected,
+  interactive,
   isWireTarget,
   filePreviewText,
   fileImageUrl,
@@ -221,7 +140,6 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
   subCanvasSummary,
   activeRun,
   staleState,
-  availableTargets,
   editingInline,
   isDark,
   workspacePath,
@@ -235,26 +153,18 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
   onEnterSubCanvas,
   onOpenExternalUrl,
   onRequestInlineEdit,
-  onUpdateAiDraft,
-  onRunAiNode,
   onCancelRun,
-  onRemoveAiInput,
-  onAddAiInputClick,
   onSwitchAiVersion,
-  onContinueAiNode,
-  onOpenRunsPopover,
+  onToggleInteractive,
   onRemoveNode,
-  onLocateNode,
-  onConvertTextToDoc,
-  onPickOutputDir,
   onSaveFileInline
 }: CanvasNodeCardProps): JSX.Element {
-  const [modelMenuOpen, setModelMenuOpen] = useState(false)
-  const [outputMenuOpen, setOutputMenuOpen] = useState(false)
+  const platformLogo = usePlatformLogo()
   const [inlineVal, setInlineVal] = useState('')
   const inlineRef = useRef<HTMLTextAreaElement | null>(null)
   const isAi = Boolean(node.multideck && 'kind' in node.multideck && node.multideck.kind === 'ai-node')
   const isExcerpt = Boolean(node.multideck && 'kind' in node.multideck && node.multideck.kind === 'excerpt')
+  const isPlainText = node.type === 'text' && !isAi && !isExcerpt
   const aiMd = isAi ? (node.multideck as CanvasAiNodeMultideck) : null
   const excerptMd = isExcerpt ? (node.multideck as CanvasExcerptMultideck) : null
   const tint = resolveTint(node.color)
@@ -278,12 +188,6 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
   }, [editingInline, node, filePreviewText])
 
   const isRunning = Boolean(activeRun && !['done', 'failed', 'cancelled'].includes(activeRun.phase))
-  const draftCfg =
-    aiMd && aiMd.modality === 'text' && !isRunning && (aiMd.editing || !aiMd.current)
-      ? (aiMd.editing && aiMd.draft ? aiMd.draft : (aiMd.current ?? aiMd.draft))
-      : null
-  const apiTargets = availableTargets.filter((t) => t.channel === 'api')
-  const webTargets = availableTargets.filter((t) => t.channel === 'web')
 
   // 分组节点
   if (node.type === 'group') {
@@ -394,243 +298,121 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
         )
       }
 
-      const cfg = aiMd.editing && aiMd.draft ? aiMd.draft : (aiMd.current ?? aiMd.draft)
+      const cfg = aiMd.current ?? aiMd.draft
       if (isRunning && activeRun) {
         return (
           <>
-            <div className="h-9 shrink-0 px-2.5 flex items-center gap-1.5 border-b border-border-subtle">
-              <AppIcon name="auto_awesome" size={14} className="text-primary" />
-              <span className="text-label font-semibold text-fg-primary truncate">{activeRun.modelLabel}</span>
+            <div className="h-8 shrink-0 px-2.5 flex items-center gap-1.5 border-b border-border-subtle">
+              <AppIcon name="progress_activity" size={13} className="text-primary animate-spin shrink-0" />
+              <span className="text-caption text-fg-secondary truncate">{activeRun.statusText || `${activeRun.modelLabel} 生成中…`}</span>
               <span className="flex-1" />
               <button
                 type="button"
                 onClick={() => onCancelRun(activeRun.runId)}
-                className="h-6 px-2 rounded-md text-caption text-danger hover:bg-surface-hover flex items-center gap-1"
+                className="h-6 px-2 rounded-md text-caption text-danger hover:bg-surface-hover flex items-center gap-1 shrink-0"
               >
-                <AppIcon name="stop" size={12} />
+                <AppIcon name="stop" size={11} />
                 <span>停止</span>
               </button>
             </div>
-            <div className="px-3 pt-2 text-caption text-primary flex items-center gap-1.5 shrink-0">
-              <AppIcon name="progress_activity" size={13} className="animate-spin" />
-              <span className="truncate">{activeRun.statusText || '生成中…'}</span>
-            </div>
-            {renderCardMarkdown(activeRun.preview || cfg?.prompt || '等待首段回复…', true, 'p-3')}
+            {renderCardMarkdown(activeRun.preview || '等待首段回复…', true, 'p-3')}
           </>
         )
       }
 
-      if ((aiMd.editing || !aiMd.current) && cfg) {
-        const curTargetLabel = targetLabelOf(cfg.target)
-        const isWeb = cfg.target.kind === 'web'
+      if (!aiMd.current) {
+        const outputHint =
+          cfg?.output === 'map'
+            ? 'AI 思维导图卡片'
+            : cfg?.output === 'file'
+              ? 'AI 文档卡片'
+              : 'AI 文字卡片'
         return (
-          <>
-            <div className="h-9 shrink-0 px-2.5 flex items-center gap-1.5 border-b border-border-subtle">
-              <AppIcon name="auto_awesome" size={14} className="text-primary" />
-              <span className="text-label font-semibold text-fg-primary">AI 文字提问</span>
-              <span className="flex-1" />
-              {aiMd.current && (
-                <button
-                  type="button"
-                  onClick={() => onUpdateAiDraft(node.id, { editing: false })}
-                  className="h-6 px-2 rounded-md text-caption text-fg-muted hover:bg-surface-hover hover:text-fg-primary"
-                >
-                  返回结果
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => onRemoveNode(node.id)}
-                className="w-6 h-6 flex items-center justify-center rounded text-fg-muted hover:bg-surface-hover hover:text-fg-primary"
-                title="移除节点"
-              >
-                <AppIcon name="close" size={13} />
-              </button>
-            </div>
-
-            <div className="px-2 py-1.5 flex items-center flex-wrap gap-1 border-b border-border-subtle shrink-0" data-canvas-no-zoom data-canvas-no-drag>
-              {cfg.inputs.map((inp) => {
-                const src = byId.get(inp.nodeId)
-                const title = src
-                  ? src.type === 'file'
-                    ? baseName(src.file)
-                    : src.type === 'group'
-                      ? src.label || '分组'
-                      : src.type === 'link'
-                        ? src.url
-                        : src.text.split('\n')[0].replace(/^#+\s*/, '').slice(0, 14) || '文本卡片'
-                  : '引用缺失'
-                return (
-                  <span
-                    key={inp.id}
-                    className={`inline-flex items-center gap-0.5 h-5 pl-1.5 pr-0.5 rounded-md text-tiny border ${
-                      src
-                        ? 'bg-surface-subtle border-border-subtle text-fg-secondary'
-                        : 'bg-surface-subtle border-danger text-danger'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      className="truncate max-w-[100px] hover:underline"
-                      onClick={() => src && onLocateNode(src.id)}
-                      title="定位来源节点"
-                    >
-                      {title}
-                    </button>
-                    <button
-                      type="button"
-                      className="w-4 h-4 flex items-center justify-center rounded hover:bg-surface-hover"
-                      onClick={() => onRemoveAiInput(node.id, inp.id)}
-                      title="移除引用"
-                    >
-                      <AppIcon name="close" size={10} />
-                    </button>
-                  </span>
-                )
-              })}
-              <button
-                type="button"
-                className="h-5 px-1.5 rounded-md border border-dashed border-border-subtle text-tiny text-fg-muted hover:text-primary hover:border-primary flex items-center gap-0.5"
-                onClick={(e) => onAddAiInputClick(node.id, e.currentTarget)}
-              >
-                <AppIcon name="add" size={11} />
-                <span>{cfg.inputs.length ? '' : '引用材料'}</span>
-              </button>
-            </div>
-
-            <textarea
-              data-canvas-no-zoom
-              value={cfg.prompt}
-              onChange={(e) => onUpdateAiDraft(node.id, { prompt: e.target.value })}
-              onKeyDown={(e) => {
-                if (e.nativeEvent.isComposing) return
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault()
-                  e.currentTarget.blur()
-                  onRunAiNode(node)
-                }
-              }}
-              placeholder="输入问题或指令，Enter 运行 / Shift+Enter 换行…"
-              className="flex-1 min-h-[56px] w-full resize-none px-3 py-2 text-label text-fg-primary bg-transparent outline-none select-text leading-relaxed"
+          <div className="flex-1 min-h-0 p-4 flex flex-col items-center justify-center gap-1.5 text-center select-none">
+            <AppIcon
+              name={cfg?.output === 'map' ? 'diagram_flow_horizontal' : cfg?.output === 'file' ? 'note_add' : 'auto_awesome'}
+              size={18}
+              className="text-primary/70"
             />
-
-            {(cfg.output === 'file' || cfg.output === 'map') && (
-              <div
-                className="px-2.5 pb-1 flex items-center gap-1 text-tiny text-fg-muted shrink-0"
-                data-canvas-no-zoom
-                data-canvas-no-drag
-              >
-                <AppIcon name="folder" size={12} className="shrink-0 text-accent-amber" />
-                <span className="truncate" title={formatOutputDir(cfg.output, cfg.outputDir)}>
-                  保存到：{formatOutputDir(cfg.output, cfg.outputDir)}
-                </span>
-                <span className="flex-1" />
-                <button
-                  type="button"
-                  onClick={() => onPickOutputDir?.(node.id, cfg.outputDir)}
-                  className="text-primary hover:underline shrink-0"
-                  title="选择输出文件夹"
-                >
-                  更改
-                </button>
-              </div>
-            )}
-
-            {aiMd.error && (
-              <div className="px-2.5 pb-1 text-tiny text-warning flex items-center gap-1 shrink-0">
-                <AppIcon name="warning" size={12} className="shrink-0" />
-                <span className="truncate">{aiMd.error}</span>
-              </div>
-            )}
-
-            <div className="px-2 py-1.5 border-t border-border-subtle flex items-center gap-1 shrink-0 relative" data-canvas-no-zoom data-canvas-no-drag>
-              <button
-                type="button"
-                onClick={() => {
-                  setOutputMenuOpen(false)
-                  setModelMenuOpen((v) => !v)
-                }}
-                className="h-6 px-1.5 rounded-md hover:bg-surface-hover flex items-center gap-1 text-caption text-fg-primary max-w-[146px]"
-                title="切换 API / 网页 AI"
-              >
-                <AppIcon name={isWeb ? 'public' : 'code'} size={12} className={isWeb ? 'text-success' : 'text-primary'} />
-                <span className="truncate">{curTargetLabel}</span>
-                <span className="text-tiny text-fg-muted shrink-0">{isWeb ? '网页' : 'API'}</span>
-              </button>
-
-              <span className="flex-1" />
-              <button
-                type="button"
-                onClick={() => {
-                  setModelMenuOpen(false)
-                  setOutputMenuOpen((v) => !v)
-                }}
-                className="h-6 px-1.5 rounded-md hover:bg-surface-hover text-caption text-fg-secondary shrink-0"
-              >
-                {OUTPUT_LABELS[cfg.output]}
-              </button>
-              <button
-                type="button"
-                onClick={() => onRunAiNode(node)}
-                className="h-6 px-2.5 rounded-md bg-primary-fill text-on-fill text-caption font-medium hover:opacity-90 flex items-center gap-1 shrink-0"
-              >
-                <AppIcon name="arrow_upward" size={12} />
-                <span>{aiMd.error ? '重试' : '运行'}</span>
-              </button>
+            <div className="text-label font-medium text-fg-secondary">{outputHint}</div>
+            <div className="text-tiny text-fg-muted">
+              {selected ? '在下方输入提问并选择模型' : '点击卡片开始提问'}
             </div>
-          </>
+            {aiMd.error && (
+              <div className="mt-1 max-w-full px-2 py-0.5 rounded-md bg-warning-tint/10 text-tiny text-warning truncate">
+                {aiMd.error}
+              </div>
+            )}
+          </div>
         )
       }
 
-      // 已完成 AI 节点（不遮挡结果 + 底部可折叠微调栏）
-      const cur = aiMd.current!
+      // 已完成 AI 节点：卡片本体专注内容呈现，只保留必要的轻量信息
+      const cur = aiMd.current
       const isMindmapFile = node.type === 'file' && node.file.toLowerCase().endsWith('.mindmap.md')
       const totalVersions = aiMd.history.length + 1
-      const draftPrompt = aiMd.draft?.prompt ?? cur.prompt
+      const finishedLogo = cur.target.kind === 'web' ? platformLogo(cur.target.platformId) : undefined
+      const showHeader = node.type === 'file' || staleState !== 'fresh'
       return (
         <>
-          <div className="h-8 shrink-0 px-2.5 flex items-center gap-1.5 border-b border-border-subtle">
-            <AppIcon
-              name={cur.target.kind === 'web' ? 'public' : 'auto_awesome'}
-              size={13}
-              className={cur.target.kind === 'web' ? 'text-success' : 'text-primary'}
-            />
-            <span className="text-caption font-semibold text-fg-primary truncate">
-              {node.type === 'file' ? baseName(node.file) : targetLabelOf(cur.target)}
-            </span>
-            <span className="text-tiny px-1.5 py-0.5 rounded-full bg-surface-active text-fg-muted shrink-0">
-              {cur.target.kind === 'web' ? '网页' : 'API'}
-            </span>
-            {staleState !== 'fresh' && (
-              <span className="text-tiny px-1.5 py-0.5 rounded-full bg-warning-tint/10 text-warning shrink-0">
-                {staleState === 'missing' ? '引用缺失' : '输入已更新'}
+          {showHeader && (
+            <div className="h-7 shrink-0 px-2.5 flex items-center gap-1.5 border-b border-border-subtle">
+              {node.type === 'file' ? (
+                <WorkbenchDocumentIcon
+                  node={{
+                    id: node.file,
+                    name: baseName(node.file),
+                    path: node.file,
+                    fullPath: node.file,
+                    isDirectory: false,
+                    extension: node.file.slice(node.file.lastIndexOf('.')).toLowerCase(),
+                    category: getFileCategory(node.file)
+                  }}
+                  size={13}
+                />
+              ) : finishedLogo ? (
+                <img src={finishedLogo} alt="" className="w-[13px] h-[13px] rounded object-contain shrink-0" draggable={false} />
+              ) : (
+                <AppIcon name="auto_awesome" size={12} className="text-primary shrink-0" />
+              )}
+              <span className="text-caption font-medium text-fg-secondary truncate">
+                {node.type === 'file' ? baseName(node.file) : targetLabelOf(cur.target)}
               </span>
-            )}
-            {node.type === 'file' && fileMissing && (
-              <span className="text-tiny px-1.5 py-0.5 rounded-full bg-danger/10 text-danger shrink-0">
-                文件已删除
-              </span>
-            )}
-            <span className="flex-1" />
-            {node.type === 'file' && !fileMissing && (
-              <button
-                type="button"
-                className="w-6 h-6 flex items-center justify-center rounded hover:bg-surface-hover text-fg-muted"
-                onClick={() => onOpenFile(node.file)}
-                title="在新标签页打开"
-              >
-                <AppIcon name="open_in_new" size={13} />
-              </button>
-            )}
-            <button
-              type="button"
-              className="w-6 h-6 flex items-center justify-center rounded hover:bg-surface-hover text-fg-muted"
-              onClick={onOpenRunsPopover}
-              title="查看生成记录"
-            >
-              <AppIcon name="history" size={13} />
-            </button>
-          </div>
+              {staleState !== 'fresh' && (
+                <span className="text-tiny px-1.5 py-0.5 rounded-full bg-warning-tint/10 text-warning shrink-0">
+                  {staleState === 'missing' ? '引用缺失' : '输入已更新'}
+                </span>
+              )}
+              {node.type === 'file' && fileMissing && (
+                <span className="text-tiny px-1.5 py-0.5 rounded-full bg-danger/10 text-danger shrink-0">
+                  文件已删除
+                </span>
+              )}
+              <span className="flex-1" />
+              {node.type === 'file' && !fileMissing && isMindmapFile && (
+                <button
+                  type="button"
+                  className={`w-5 h-5 flex items-center justify-center rounded transition-colors ${
+                    interactive ? 'bg-primary-fill/15 text-primary' : 'hover:bg-surface-hover text-fg-muted hover:text-primary'
+                  }`}
+                  onClick={() => onToggleInteractive?.(node.id)}
+                  title={interactive ? '退出导图交互 (Esc)' : '进入导图交互（内部缩放与平移）'}
+                >
+                  <AppIcon name="ads_click" size={12} />
+                </button>
+              )}
+              {node.type === 'file' && !fileMissing && (
+                <button
+                  type="button"
+                  className="w-5 h-5 flex items-center justify-center rounded hover:bg-surface-hover text-fg-muted hover:text-primary"
+                  onClick={() => onOpenFile(node.file)}
+                  title="在新标签页打开"
+                >
+                  <AppIcon name="open_in_new" size={12} />
+                </button>
+              )}
+            </div>
+          )}
 
           {node.type === 'file' && fileMissing ? (
             <div
@@ -644,7 +426,7 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
               <div className="text-tiny text-fg-muted break-all">{node.file}</div>
             </div>
           ) : isMindmapFile && filePreviewText ? (
-            renderMiniMindmap(filePreviewText)
+            renderMiniMindmap(filePreviewText, interactive, () => onToggleInteractive?.(node.id))
           ) : (
             renderCardMarkdown(
               node.type === 'file' ? filePreviewText || `文件：${node.file}` : node.type === 'text' ? node.text : node.url,
@@ -653,74 +435,27 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
             )
           )}
 
-          {aiMd.tweakOpen && (
-            <div className="px-2 py-1.5 border-t border-border-subtle bg-surface-subtle shrink-0 flex flex-col gap-1" data-canvas-no-zoom data-canvas-no-drag>
-              <textarea
-                value={draftPrompt}
-                onChange={(e) => onUpdateAiDraft(node.id, { prompt: e.target.value })}
-                placeholder="微调指令（不遮挡上方结果）…"
-                className="w-full min-h-[38px] max-h-[76px] resize-none rounded-md border border-border-subtle bg-surface-solid px-2 py-1 text-caption text-fg-primary outline-none select-text"
-              />
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => onUpdateAiDraft(node.id, { tweakOpen: false })}
-                  className="h-5 px-1.5 rounded text-tiny text-fg-muted hover:bg-surface-hover"
-                >
-                  收起
-                </button>
-                <span className="flex-1" />
-                <button
-                  type="button"
-                  onClick={() => onRunAiNode(node)}
-                  className="h-5 px-2 rounded bg-primary-fill text-on-fill text-tiny font-medium hover:opacity-90"
-                >
-                  重跑
-                </button>
-              </div>
+          {totalVersions > 1 && (
+            <div className="h-6 shrink-0 px-2 border-t border-border-subtle flex items-center justify-end gap-0.5 text-tiny text-fg-muted">
+              <button
+                type="button"
+                className="w-4 h-4 flex items-center justify-center rounded hover:bg-surface-hover"
+                onClick={() => onSwitchAiVersion(node.id, -1)}
+                title="上一版本"
+              >
+                <AppIcon name="chevron_left" size={11} />
+              </button>
+              <span className="tabular-nums">{totalVersions}版</span>
+              <button
+                type="button"
+                className="w-4 h-4 flex items-center justify-center rounded hover:bg-surface-hover"
+                onClick={() => onSwitchAiVersion(node.id, 1)}
+                title="下一版本"
+              >
+                <AppIcon name="chevron_right" size={11} />
+              </button>
             </div>
           )}
-
-          <div className="h-8 shrink-0 px-2 border-t border-border-subtle bg-surface-subtle flex items-center gap-1 text-caption text-fg-muted">
-            {totalVersions > 1 && (
-              <div className="flex items-center gap-0.5">
-                <button
-                  type="button"
-                  className="w-5 h-5 flex items-center justify-center rounded hover:bg-surface-hover"
-                  onClick={() => onSwitchAiVersion(node.id, -1)}
-                  title="上一版本"
-                >
-                  <AppIcon name="chevron_left" size={12} />
-                </button>
-                <span className="text-tiny tabular-nums">{totalVersions}版</span>
-                <button
-                  type="button"
-                  className="w-5 h-5 flex items-center justify-center rounded hover:bg-surface-hover"
-                  onClick={() => onSwitchAiVersion(node.id, 1)}
-                  title="下一版本"
-                >
-                  <AppIcon name="chevron_right" size={12} />
-                </button>
-              </div>
-            )}
-            <span className="flex-1" />
-            <button
-              type="button"
-              onClick={() => onUpdateAiDraft(node.id, { tweakOpen: !aiMd.tweakOpen })}
-              className="h-6 px-1.5 rounded hover:bg-surface-hover flex items-center gap-1 text-caption"
-              title="展开/收起微调栏（不遮挡结果）"
-            >
-              <AppIcon name="tune" size={12} />
-              <span>微调</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onContinueAiNode(node)}
-              className="h-6 px-1.5 rounded hover:bg-surface-hover text-primary font-medium flex items-center gap-0.5 text-caption"
-            >
-              <span>继续</span>
-            </button>
-          </div>
         </>
       )
     }
@@ -863,6 +598,18 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
                 <AppIcon name="edit" size={12} />
               </button>
             )}
+            {isMindmap && !fileMissing && (
+              <button
+                type="button"
+                onClick={() => onToggleInteractive?.(node.id)}
+                className={`w-6 h-6 flex items-center justify-center rounded transition-colors ${
+                  interactive ? 'bg-primary-fill/15 text-primary' : 'text-fg-muted hover:bg-surface-hover hover:text-primary'
+                }`}
+                title={interactive ? '退出导图交互 (Esc)' : '进入导图交互（内部缩放与平移）'}
+              >
+                <AppIcon name="ads_click" size={13} />
+              </button>
+            )}
             {isImage ? (
               <button
                 type="button"
@@ -920,7 +667,7 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
               className="flex-1 min-h-0 w-full h-full object-cover bg-surface-subtle"
             />
           ) : isMindmap && filePreviewText ? (
-            renderMiniMindmap(filePreviewText)
+            renderMiniMindmap(filePreviewText, interactive, () => onToggleInteractive?.(node.id))
           ) : isMd && filePreviewText !== undefined ? (
             renderCardMarkdown(filePreviewText.slice(0, 6000))
           ) : (
@@ -1030,30 +777,19 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
           else onCommitInlineText(node.id, inlineVal, inlineOriginal.current)
         }}
         placeholder="输入笔记内容（Ctrl+Enter 结束）…"
-        className="flex-1 min-h-0 w-full resize-none p-3 text-label text-fg-primary bg-transparent outline-none select-text leading-relaxed"
+        className="flex-1 min-h-0 w-full resize-none p-2.5 text-body text-fg-primary bg-transparent outline-none select-text leading-relaxed"
       />
     ) : (
-      <>
+      <div
+        className="px-2.5 py-1 overflow-visible select-text whitespace-pre [&_.text-body]:whitespace-pre [&_.text-body]:leading-normal"
+        data-canvas-no-zoom
+      >
         {node.text ? (
-          renderCardMarkdown(node.text, false, 'p-3')
+          <MarkdownRenderer content={node.text} theme={isDark ? 'dark' : 'light'} cwd={workspacePath} />
         ) : (
-          <div className="flex-1 min-h-0 p-3 text-label text-fg-muted leading-relaxed">
-            双击编辑文本卡片…
-          </div>
+          <span className="text-label text-fg-muted">双击编辑文本卡片…</span>
         )}
-        {selected && (
-          <div className="h-6 shrink-0 px-2 border-t border-border-subtle flex items-center justify-end gap-1">
-            <button
-              type="button"
-              onClick={() => onConvertTextToDoc(node)}
-              className="text-tiny text-fg-muted hover:text-primary px-1"
-              title="将卡片转为独立 Markdown 文档并保留连线"
-            >
-              转为文档
-            </button>
-          </div>
-        )}
-      </>
+      </div>
     )
   }
 
@@ -1061,17 +797,21 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
     <div
       data-canvas-node-id={node.id}
       className={`group/card absolute rounded-xl border bg-surface-solid shadow-sm flex flex-col ${
-        selected
-          ? 'ring-2 ring-primary ring-offset-1 border-primary'
-          : isWireTarget
-            ? 'ring-2 ring-success border-success'
-            : 'border-border-subtle'
+        interactive
+          ? 'ring-2 ring-success ring-offset-1 border-success'
+          : selected
+            ? 'ring-2 ring-primary ring-offset-1 border-primary'
+            : isWireTarget
+              ? 'ring-2 ring-success border-success'
+              : 'border-border-subtle'
       }`}
       style={{
         left: node.x,
         top: node.y,
         width: node.width,
         height: node.height,
+        minWidth: isPlainText && !editingInline ? 'min-content' : isPlainText ? 160 : undefined,
+        minHeight: isPlainText && !editingInline ? 'min-content' : isPlainText ? 48 : undefined,
         zIndex: selected ? 10000 : zIndex,
         backgroundImage: tint && !isAi ? `linear-gradient(${tint}18, ${tint}18)` : undefined,
         borderColor: tint && !selected && !isWireTarget ? `${tint}70` : undefined,
@@ -1083,85 +823,15 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
         if (!(e.target as Element).closest('button,input,textarea,select,a,[data-canvas-no-drag]')) onDoubleClickNode(node)
       }}
     >
-      <div className="flex-1 min-h-0 flex flex-col overflow-hidden rounded-[11px]">
+      <div
+        className={
+          isPlainText && !editingInline
+            ? 'flex flex-col rounded-[11px]'
+            : 'flex-1 min-h-0 flex flex-col overflow-hidden rounded-[11px]'
+        }
+      >
         {renderCardBody()}
       </div>
-
-      {/* AI 节点下拉菜单挂载于 overflow-hidden 外层，避免被卡片圆角边界裁切 */}
-      {draftCfg && modelMenuOpen && (
-        <div
-          data-canvas-no-zoom
-          data-canvas-no-drag
-          role="menu"
-          className="absolute bottom-10 left-1 z-popover w-64 max-h-64 overflow-auto rounded-xl border border-border-subtle bg-surface-solid p-1.5 text-label shadow-2xl"
-        >
-          <div className="px-2 py-1 text-tiny text-fg-muted font-medium">API 模型（优先）</div>
-          {apiTargets.length === 0 ? (
-            <div className="px-2 py-1.5 text-caption text-fg-muted leading-snug">
-              尚未配置 API 模型（可在设置中添加，或先使用下方网页 AI）
-            </div>
-          ) : (
-            apiTargets.map((t) => (
-              <button
-                key={`api:${t.target.kind === 'api' ? `${t.target.providerId}/${t.target.modelId}` : t.label}`}
-                type="button"
-                disabled={!t.available}
-                onClick={() => {
-                  onUpdateAiDraft(node.id, { target: t.target })
-                  setModelMenuOpen(false)
-                }}
-                className="w-full px-2 py-1.5 rounded-lg text-left hover:bg-surface-hover disabled:opacity-40 flex items-center gap-1.5"
-              >
-                <span className="truncate flex-1 text-fg-primary">{t.label}</span>
-                <span className="text-tiny text-fg-muted shrink-0">{t.disabledReason || (t.supportsVision ? '视觉' : '文本')}</span>
-              </button>
-            ))
-          )}
-          <div className="my-1 border-t border-border-subtle" />
-          <div className="px-2 py-1 text-tiny text-fg-muted font-medium">网页 AI（可选）</div>
-          {webTargets.length === 0 ? (
-            <div className="px-2 py-1.5 text-caption text-fg-muted">暂无可用网页 AI 渠道</div>
-          ) : (
-            webTargets.map((t) => (
-              <button
-                key={`web:${t.label}`}
-                type="button"
-                disabled={!t.available}
-                onClick={() => {
-                  onUpdateAiDraft(node.id, { target: t.target })
-                  setModelMenuOpen(false)
-                }}
-                className="w-full px-2 py-1.5 rounded-lg text-left hover:bg-surface-hover disabled:opacity-40 flex items-center gap-1.5"
-              >
-                <span className="truncate flex-1 text-fg-primary">{t.label}</span>
-                <span className="text-tiny text-fg-muted shrink-0">{t.disabledReason || '排队'}</span>
-              </button>
-            ))
-          )}
-        </div>
-      )}
-      {draftCfg && outputMenuOpen && (
-        <div
-          data-canvas-no-zoom
-          data-canvas-no-drag
-          role="menu"
-          className="absolute bottom-10 right-14 z-popover w-36 rounded-xl border border-border-subtle bg-surface-solid p-1 text-label shadow-2xl"
-        >
-          {(['text', 'file', 'map'] as const).map((opt) => (
-            <button
-              key={opt}
-              type="button"
-              onClick={() => {
-                onUpdateAiDraft(node.id, { output: opt })
-                setOutputMenuOpen(false)
-              }}
-              className="w-full px-2 py-1.5 rounded-lg text-left hover:bg-surface-hover text-fg-primary"
-            >
-              {OUTPUT_LABELS[opt]}
-            </button>
-          ))}
-        </div>
-      )}
 
       {/* 四边连线圆点 */}
       {(['left', 'right', 'top', 'bottom'] as CanvasSide[]).map((side) => (

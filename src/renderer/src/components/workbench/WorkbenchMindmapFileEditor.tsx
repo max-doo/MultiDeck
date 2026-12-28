@@ -1,14 +1,28 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { ConversationMindmap, MindmapCandidate, MindmapTask } from '../../../../shared/types/notes'
+import type { ConversationMindmap, MindmapCandidate, MindmapMaterial, MindmapTask } from '../../../../shared/types/notes'
 import { parseMindmapFile, isMindmapId, MINDMAP_FILE_SIZE_LIMIT } from '../../../../shared/utils/mindmapFile'
 import { mergeMindmapCandidate, normalizeMindmapNewlines } from '../../../../shared/utils/mindmapEdits'
 import { isBlankMindmapContent } from '../../../../shared/utils/mindmap'
 import { MindmapEditor } from '../ConversationMindmapPanel'
 import type { MindmapEditorRef } from '../ConversationMindmapPanel'
 import type { LocalMindmapPanelRef } from '../LocalMindmapPanel'
-import MindmapComposer from '../MindmapComposer'
+import MindmapComposer, { renderMindmapPlatformOption, useMindmapPlatformAuth } from '../MindmapComposer'
 import MindmapActionsMenu from '../MindmapActionsMenu'
 import MindmapSourceChip from '../MindmapSourceChip'
+import {
+  decodeDocKey,
+  encodeDocKey,
+  encodeWebKey,
+  findLiveMindmapSourcePane,
+  flattenMindmapTreeFiles,
+  MindmapSourcePicker,
+  mindmapVaultDisplayName,
+  normalizeMindmapRootKey,
+  type MindmapAiSource,
+  type MindmapWebSource,
+  type SourcePickerDocGroup,
+  type SourcePickerItem
+} from '../MindmapSourcePicker'
 import CustomDropdown from '../CustomDropdown'
 import { AppIcon } from '../icons/AppIcon'
 import FileTypeIcon from './FileTypeIcon'
@@ -17,12 +31,17 @@ import { formatFileSize } from '../../utils/formatBytes'
 import { downloadMindmapMarkdown, exportMindmapFreemind } from '../../utils/mindmapExport'
 import { useWorkbenchStore } from '../../store/workbenchStore'
 import type { SaveActiveFileResult } from '../../store/workbenchStore'
-import { useFilePaneId, useWorkbenchPaneStoreApi } from '../../store/workbenchPaneContext'
+import { useFilePaneId, useGraphicHostOpenTarget, useWorkbenchPaneStoreApi } from '../../store/workbenchPaneContext'
+import { useFreeWorkbenchStore } from '../../store/freeWorkbenchStore'
 import { useAppStore } from '../../store/appStore'
 import { openConversationInLayout } from '../free-workbench/openConversationInLayout'
 import { resolveSourceConversation } from '../../utils/noteSourceConversation'
 import { resolveVaultDocumentMaterial, DOCUMENT_MATERIAL_EXTENSIONS } from '../../utils/mindmapDocumentMaterial'
-import type { WorkbenchFileNode } from '../../../../shared/types/workbench'
+import { consumeMindmapSelection, subscribeMindmapSelection, type PendingMindmapSelection } from '../../utils/mindmapSelection'
+import { createGraphicTarget } from '../../../../shared/utils/graphicTarget'
+import type { FreePaneState } from '../../../../shared/types/freeWorkbench'
+
+const EMPTY_FREE_PANES: Record<string, FreePaneState> = {}
 
 /**
  * 文件面板打开 `.mindmap.md` 的导图编辑视图：
@@ -52,9 +71,11 @@ export default function WorkbenchMindmapFileEditor({
   // 命令式调用必须走 pane 作用域实例：useWorkbenchStore.getState()/setState 静态绑定 legacy store，
   // 自由工作台文件面板里写 handler/activeFileContent 会落到未使用的实例上。
   const wbStoreApi = useWorkbenchPaneStoreApi()
-  // 自由工作台文件面板内为 paneId，legacy（文档工作台）为 null：
-  // 会话来源的打开路由按宿主分流——legacy 没有 free 布局，openConversationInLayout 恒不命中。
+  // 自由工作台面板内为 paneId，legacy（文档工作台）为 null：
+  // 自由工作台模式下自动汇聚布局内 AI 面板、浏览器网页、跨工作区文档来源及划词插入。
   const filePaneId = useFilePaneId()
+  const onOpenGraphicTarget = useGraphicHostOpenTarget()
+  const freePanes = useFreeWorkbenchStore(state => (filePaneId ? state.panes : EMPTY_FREE_PANES))
   const editorRef = useRef<MindmapEditorRef | null>(null)
   const panelRef = useRef<LocalMindmapPanelRef | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
@@ -86,17 +107,28 @@ export default function WorkbenchMindmapFileEditor({
   }, [models, setMindmapPlatformId])
   const [mode, setMode] = useState<'generate' | 'modify'>('modify')
   const [request, setRequest] = useState('')
-  const [genDocument, setGenDocument] = useState('')
+  const [genSource, setGenSource] = useState('')
+  const [defaultVaultRoot, setDefaultVaultRoot] = useState('')
+  const [extraDocChoices, setExtraDocChoices] = useState<Array<{ key: string; vaultRoot: string; vaultName: string; relativePath: string; label: string }>>([])
   const [task, setTask] = useState<MindmapTask | null>(null)
   const [candidate, setCandidate] = useState<MindmapCandidate | null>(null)
   const [preparing, setPreparing] = useState(false)
   const [composerError, setComposerError] = useState('')
+  const [composerHint, setComposerHint] = useState('')
+  const [dismissedEmptyGuide, setDismissedEmptyGuide] = useState(false)
+  const [selection, setSelection] = useState<{ pending: PendingMindmapSelection; text: string; direct: boolean } | null>(null)
+  const autoSelectedSourcePathRef = useRef<string | null>(null)
   const [newSession, setNewSession] = useState(false)
   const [includeSourceContext, setIncludeSourceContext] = useState(false)
+  const { authStates, handleModelDropdownOpenChange } = useMindmapPlatformAuth(models)
   const busy = !!task && !['done', 'error', 'cancelled'].includes(task.phase)
   /** saveSnapshot 冲刷后同步更新的真实 id：未收养文件第一次保存完成即拿到收养 id。 */
   const adoptedIdRef = useRef<string | null>(null)
-  useEffect(() => { adoptedIdRef.current = null }, [activeFilePath])
+  useEffect(() => {
+    adoptedIdRef.current = null
+    setDismissedEmptyGuide(false)
+    autoSelectedSourcePathRef.current = null
+  }, [activeFilePath])
 
   const map: ConversationMindmap = useMemo(() => {
     const id = hasId ? frontmatter.id! : adoptedId || 'unadopted'
@@ -221,6 +253,22 @@ export default function WorkbenchMindmapFileEditor({
 
   // ── composer 支撑逻辑 ──
   const realId = isMindmapId(frontmatter.id) ? frontmatter.id! : adoptedIdRef.current || adoptedId
+  const isBlankUnsourced = !frontmatter.source && isBlankMindmapContent(body)
+  const initializedModePathRef = useRef<string | null>(null)
+  const prevBlankUnsourcedRef = useRef(isBlankUnsourced)
+  useEffect(() => {
+    if (!activeFilePath) return
+    if (initializedModePathRef.current !== activeFilePath) {
+      initializedModePathRef.current = activeFilePath
+      prevBlankUnsourcedRef.current = isBlankUnsourced
+      setMode(isBlankUnsourced ? 'generate' : 'modify')
+      return
+    }
+    if (prevBlankUnsourcedRef.current && !isBlankUnsourced) {
+      setMode('modify')
+    }
+    prevBlankUnsourcedRef.current = isBlankUnsourced
+  }, [activeFilePath, isBlankUnsourced])
   const effectiveMode: 'generate' | 'modify' = realId ? mode : 'generate'
   const draftKey = activeFilePath || 'unknown'
   useEffect(() => {
@@ -233,20 +281,110 @@ export default function WorkbenchMindmapFileEditor({
     composerFileDrafts.set(draftKey, saved)
   }, [composerFileDrafts, draftKey, mode])
 
+  // ── 自由工作台来源枚举：布局内 AI 面板 / 浏览器网页标签 / 全部已授权工作区文档 ──
+  const aiSources = useMemo<MindmapAiSource[]>(() => {
+    if (!filePaneId) return []
+    return Object.values(freePanes)
+      .filter(item => item.type === 'ai')
+      .map(item => ({
+        paneId: item.id,
+        modelId: item.modelId,
+        modelName: models.find(entry => entry.id === item.modelId)?.name || item.modelId,
+        hibernated: Boolean(item.hibernatedSnapshot)
+      }))
+  }, [filePaneId, freePanes, models])
+  const webSources = useMemo<MindmapWebSource[]>(() => {
+    if (!filePaneId) return []
+    const out: MindmapWebSource[] = []
+    for (const item of Object.values(freePanes)) {
+      if (item.type !== 'web') continue
+      for (const tab of item.tabs) {
+        if (!/^https?:\/\//i.test(tab.url)) continue
+        out.push({ paneId: item.id, tabId: tab.id, title: tab.title, url: tab.url, hibernated: tab.isHibernated })
+      }
+    }
+    return out
+  }, [filePaneId, freePanes])
+  useEffect(() => {
+    if (!filePaneId) { setDefaultVaultRoot(''); return }
+    let alive = true
+    void window.api.workbench.getDefaultWorkspace().then(res => {
+      if (alive && res.success && res.data?.path) setDefaultVaultRoot(res.data.path)
+    }).catch(() => {})
+    return () => { alive = false }
+  }, [filePaneId])
+  const vaultCandidates = useMemo(() => {
+    const out: string[] = []
+    const seen = new Set<string>()
+    const push = (root: string | null | undefined): void => {
+      if (!root) return
+      const key = normalizeMindmapRootKey(root)
+      if (seen.has(key)) return
+      seen.add(key)
+      out.push(root)
+    }
+    push(workspacePath)
+    if (filePaneId) {
+      for (const item of Object.values(freePanes)) {
+        if ('vaultPath' in item && item.vaultPath) push(item.vaultPath)
+      }
+      push(defaultVaultRoot)
+    }
+    return out
+  }, [workspacePath, filePaneId, freePanes, defaultVaultRoot])
+  const extraVaultsKey = useMemo(
+    () => vaultCandidates
+      .filter(root => !workspacePath || normalizeMindmapRootKey(root) !== normalizeMindmapRootKey(workspacePath))
+      .map(normalizeMindmapRootKey)
+      .join('|'),
+    [vaultCandidates, workspacePath]
+  )
+  useEffect(() => {
+    if (!filePaneId || !extraVaultsKey) { setExtraDocChoices([]); return }
+    const extraRoots = vaultCandidates.filter(
+      root => !workspacePath || normalizeMindmapRootKey(root) !== normalizeMindmapRootKey(workspacePath)
+    )
+    let alive = true
+    const scan = (): void => {
+      void Promise.all(extraRoots.map(async root => {
+        try {
+          const result = await window.api.workbench.readTree(root)
+          if (!result.success || !result.data) return []
+          const files: string[] = []
+          flattenMindmapTreeFiles(result.data, files)
+          const vaultName = mindmapVaultDisplayName(root)
+          return files
+            .filter(path => DOCUMENT_MATERIAL_EXTENSIONS.test(path))
+            .map(path => ({
+              key: encodeDocKey(root, path),
+              vaultRoot: root,
+              vaultName,
+              relativePath: path,
+              label: path.split('/').pop() || path
+            }))
+        } catch {
+          return []
+        }
+      })).then(groups => {
+        if (alive) setExtraDocChoices(groups.flat())
+      })
+    }
+    scan()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const offFs = window.api.workbench.onFsChanged(payload => {
+      const key = normalizeMindmapRootKey(payload.workspaceRoot || '')
+      if (!extraRoots.some(root => normalizeMindmapRootKey(root) === key)) return
+      clearTimeout(timer)
+      timer = setTimeout(scan, 800)
+    })
+    return () => { alive = false; offFs(); clearTimeout(timer) }
+  }, [filePaneId, extraVaultsKey, workspacePath])
+
   // 文档清单：vault 文件树递归展开（mindmaps/ 下的导图文件不算材料，扩展名天然排除）。
   const documentOptions = useMemo(() => {
     const out: string[] = []
-    const walk = (nodes: WorkbenchFileNode[]): void => {
-      for (const node of nodes) {
-        if (node.isDirectory) {
-          if (node.children) walk(node.children)
-        } else if (DOCUMENT_MATERIAL_EXTENSIONS.test(node.path)) {
-          out.push(node.path)
-        }
-      }
-    }
-    walk(fileTree)
-    return out
+    flattenMindmapTreeFiles(fileTree, out)
+    return out.filter(path => DOCUMENT_MATERIAL_EXTENSIONS.test(path))
   }, [fileTree])
 
   // 来源失效：文档来源不在文件树中即失效（空树视为未加载，不误判）。
@@ -256,9 +394,13 @@ export default function WorkbenchMindmapFileEditor({
     return !documentOptions.includes(frontmatter.source)
   }, [frontmatter.source, fileTree, documentOptions])
 
-  // 任务轮询：generate 完成后打开新导图文件；modify 完成后加载候选。
+  // 任务轮询：generate 完成后就地重载（接管当前空白图）或打开新图标签；modify 完成后加载候选。
   const realIdRef = useRef<string | null>(null)
   realIdRef.current = realId
+  const onReloadRef = useRef(onReload)
+  onReloadRef.current = onReload
+  const openGraphicTargetRef = useRef(onOpenGraphicTarget)
+  openGraphicTargetRef.current = onOpenGraphicTarget
   useEffect(() => {
     let alive = true
     const off = window.api.onMindmapTaskChanged(next => {
@@ -270,17 +412,88 @@ export default function WorkbenchMindmapFileEditor({
           if (result.success && result.data) setCandidate(result.data)
         })
       }
-      if (next.kind === 'generate' && workspacePath) {
-        void window.api.mindmapLibraryList([workspacePath]).then(result => {
-          if (!alive || !result.success || !result.data) return
-          const entry = Object.values(result.data.vaults).flat().find(item => item.id === next.mindmapId)
-            || result.data.global.find(item => item.id === next.mindmapId)
-          if (entry) void wbStoreApi.getState().openFile(entry.relativePath)
-        })
+      if (next.kind === 'generate') {
+        if (next.mindmapId === realIdRef.current) {
+          onReloadRef.current()
+          return
+        }
+        if (openGraphicTargetRef.current) {
+          void window.api.mindmapLibraryResolve(next.mindmapId).then(result => {
+            if (!alive || !result.success || !result.data) return
+            const path = result.data.entry.fileSync?.relativePath
+            if (!path) return
+            const target = createGraphicTarget(result.data.root, path)
+            if (target) openGraphicTargetRef.current?.(target)
+          })
+          return
+        }
+        if (workspacePath) {
+          void window.api.mindmapLibraryList([workspacePath]).then(result => {
+            if (!alive || !result.success || !result.data) return
+            const entry = Object.values(result.data.vaults).flat().find(item => item.id === next.mindmapId)
+              || result.data.global.find(item => item.id === next.mindmapId)
+            if (entry) void wbStoreApi.getState().openFile(entry.relativePath)
+          })
+        }
       }
     })
     return () => { alive = false; off() }
   }, [workspacePath, wbStoreApi])
+
+  // 伴读「加入导图」选区插入：活动态且位于自由工作台时消费来自任一 live AI 面板的选区。
+  useEffect(() => {
+    if (!isActive || !filePaneId || aiSources.length === 0) return
+    const receive = (): void => {
+      const state = useAppStore.getState()
+      for (const item of aiSources) {
+        if (item.hibernated) continue
+        const ref = state.webviewRefs.get(item.paneId)
+        const wcId = ref?.getWebContentsId()
+        if (wcId == null) continue
+        const hit = consumeMindmapSelection(wcId)
+        if (!hit) continue
+        const text = hit.text.replace(/\s+/g, ' ').trim()
+        if (!text) continue
+        setSelection({ pending: hit, text, direct: hit.text.length <= 32 && !/[\r\n]/.test(hit.text) })
+        return
+      }
+    }
+    const off = subscribeMindmapSelection(receive)
+    receive()
+    return off
+  }, [isActive, filePaneId, aiSources])
+
+  const runSelectionInsert = useCallback(async (entry: { pending: PendingMindmapSelection; text: string }, attempt = 0): Promise<void> => {
+    try {
+      const state = useAppStore.getState()
+      for (const item of aiSources) {
+        const ref = state.webviewRefs.get(item.paneId)
+        if (ref?.getWebContentsId() !== entry.pending.webContentsId) continue
+        const identity = await ref.getConversationIdentity()
+        if (identity && identity.url !== entry.pending.url) {
+          setComposerError('来源页面已切换，选区未插入导图')
+          setSelection(null)
+          return
+        }
+      }
+      const target = panelRef.current?.getTarget()
+      if (!target || !panelRef.current?.insertNode(target.id, entry.text)) {
+        if (attempt < 5) {
+          window.setTimeout(() => void runSelectionInsert(entry, attempt + 1), 300)
+          return
+        }
+        setComposerError('画布未就绪，选区未插入导图')
+        return
+      }
+      setSelection(current => (current && current.pending === entry.pending ? null : current))
+    } catch (exception) {
+      setComposerError(exception instanceof Error ? exception.message : '插入失败')
+      setSelection(null)
+    }
+  }, [aiSources])
+  useEffect(() => {
+    if (selection?.direct) void runSelectionInsert(selection)
+  }, [selection, runSelectionInsert])
 
   // 候选加载：导图切换/文件切换时按真实 id 查询。
   useEffect(() => {
@@ -323,6 +536,11 @@ export default function WorkbenchMindmapFileEditor({
     finally { setPreparing(false) }
   }
 
+  const showHint = useCallback((message: string): void => {
+    setComposerHint(message)
+    window.setTimeout(() => setComposerHint(current => (current === message ? '' : current)), 3600)
+  }, [])
+
   const submit = async (): Promise<void> => {
     if (preparing || busy) return
     if (effectiveMode === 'modify' && !request.trim()) return
@@ -331,22 +549,59 @@ export default function WorkbenchMindmapFileEditor({
       const savedSnapshot = await editorRef.current?.saveSnapshot()
       if (effectiveMode === 'generate') {
         if (candidate) throw new Error('请先应用或放弃候选')
-        // 「生成新图」= 从来源材料出一张新图：已有文档来源时固定沿用，
-        // 不提供改选（要换来源请对无来源导图操作）；失效来源先提示。
-        const effectiveDoc = docSourcePath || genDocument
-        if (docSourcePath && sourceStale) throw new Error('来源文档已不存在，请先修改导图的来源绑定')
-        if (!effectiveDoc) throw new Error('请选择文档')
-        if (!workspacePath) throw new Error('文档来源不可用')
-        const material = await resolveVaultDocumentMaterial(workspacePath, effectiveDoc)
-        // 文件标签页的生成归属：跟随所在 workspace 的 vault 库（内容在哪，图在哪）。
-        // 空白导图接管：库内（有合法 id 即库成员，不再限定 mindmaps/ 目录）无来源导图被生成结果就地覆盖（id 延续），
-        // 不留孤儿空白文件。只有「真空白」（无实质内容）的导图才可被接管——
-        // 有手工内容的无来源导图按新图生成，避免销毁手工内容；无法确认内容时保守按新图。
-        const overwriteId = !docSourcePath && hasId
-          && savedSnapshot && isBlankMindmapContent(savedSnapshot.markdown)
-          ? (isMindmapId(frontmatter.id) ? frontmatter.id! : adoptedIdRef.current || undefined)
+        const sourceIsUrl = Boolean(frontmatter.source && /^https?:\/\//.test(frontmatter.source))
+        const effectiveSource = sourceIsUrl ? '__conversation__' : docSourcePath ? '__document__' : genSource
+        if (!effectiveSource) throw new Error('请选择生成来源')
+        let material: MindmapMaterial | undefined
+        let conversationId: string | null = null
+        let target: 'global' | { vaultRoot: string } = workspacePath ? { vaultRoot: workspacePath } : 'global'
+        if (effectiveSource === '__conversation__') {
+          if (!filePaneId) throw new Error('请先在布局中打开该会话的网页 AI 面板')
+          const pane = await findLiveMindmapSourcePane(frontmatter.source!, aiSources, models)
+          if (!pane) throw new Error('未找到来源会话的网页 AI 面板，请先在布局中打开该会话')
+          const ref = useAppStore.getState().webviewRefs.get(pane.paneId)
+          const webContentsId = ref?.getWebContentsId()
+          if (!webContentsId) throw new Error('来源网页 AI 面板未就绪，请先唤醒后重试')
+          const captured = await window.api.notesCaptureSource(webContentsId, pane.modelId, pane.modelName)
+          if (!captured.success || !captured.data) throw new Error(captured.error || '读取对话失败')
+          conversationId = captured.data.id
+        } else if (effectiveSource === '__document__') {
+          if (sourceStale) throw new Error('来源文档已不存在，请先修改导图的来源绑定')
+          if (!workspacePath) throw new Error('文档来源不可用')
+          material = await resolveVaultDocumentMaterial(workspacePath, docSourcePath)
+        } else if (effectiveSource.startsWith('ai:')) {
+          const sourcePaneId = effectiveSource.slice(3)
+          const ref = useAppStore.getState().webviewRefs.get(sourcePaneId)
+          const webContentsId = ref?.getWebContentsId()
+          const meta = aiSources.find(item => item.paneId === sourcePaneId)
+          if (!webContentsId || !meta) throw new Error('来源网页 AI 面板未就绪，请先唤醒后重试')
+          const captured = await window.api.notesCaptureSource(webContentsId, meta.modelId, meta.modelName)
+          if (!captured.success || !captured.data) throw new Error(captured.error || '读取对话失败')
+          conversationId = captured.data.id
+        } else if (effectiveSource.startsWith('web:')) {
+          const webSource = webSources.find(item => encodeWebKey(item.paneId, item.tabId) === effectiveSource)
+          if (!webSource) throw new Error('网页来源已关闭，请重新选择')
+          const captured = await window.api.webclip.capture(webSource.url)
+          if (!captured.success || !captured.data) throw new Error(captured.error || '抓取网页失败')
+          if (!captured.data.txtContent.trim()) throw new Error(captured.data.warnings[0] || '未提取到网页正文')
+          if (captured.data.warnings.length > 0) showHint(`网页正文已抓取：${captured.data.warnings[0]}`)
+          material = { kind: 'webpage', fileName: captured.data.fileName, text: captured.data.txtContent }
+        } else {
+          const decoded = decodeDocKey(effectiveSource)
+          if (decoded) {
+            material = await resolveVaultDocumentMaterial(decoded.vaultRoot, decoded.relativePath)
+            target = { vaultRoot: decoded.vaultRoot }
+          } else {
+            if (!workspacePath) throw new Error('文档来源不可用')
+            material = await resolveVaultDocumentMaterial(workspacePath, effectiveSource)
+          }
+        }
+        // 空白导图接管：刚 saveSnapshot 冲刷后可能已完成收养分配 id，用实时 id 判定。
+        const currentMindmapId = isMindmapId(frontmatter.id) ? frontmatter.id! : adoptedIdRef.current || undefined
+        const overwriteId = !frontmatter.source && currentMindmapId && savedSnapshot && isBlankMindmapContent(savedSnapshot.markdown)
+          ? currentMindmapId
           : undefined
-        const result = await window.api.mindmapsStart(null, platform, request.trim(), material, { vaultRoot: workspacePath }, overwriteId)
+        const result = await window.api.mindmapsStart(conversationId, platform, request.trim(), material, target, overwriteId)
         if (!result.success || !result.data) throw new Error(result.error || '启动失败')
         setTask(result.data)
         const saved = composerFileDrafts.get(draftKey)
@@ -357,7 +612,12 @@ export default function WorkbenchMindmapFileEditor({
         if (!mindmapId) throw new Error('请先保存一次导图，建立导图身份')
         const snapshot = editorRef.current?.snapshot()
         if (!snapshot) throw new Error('画布未就绪')
-        // 文件标签页没有 ai 面板概念：live 上下文恒不可得，会话来源降级为已存快照（主进程既有语义）。
+        let sourcePane: MindmapAiSource | undefined
+        if (filePaneId && frontmatter.source && /^https?:\/\//.test(frontmatter.source)) {
+          sourcePane = await findLiveMindmapSourcePane(frontmatter.source, aiSources, models)
+          if (!sourcePane) showHint('未找到来源会话面板，本次调整使用已存快照')
+        }
+        const liveRef = sourcePane ? useAppStore.getState().webviewRefs.get(sourcePane.paneId) : undefined
         const result = await window.api.mindmapsModify({
           mindmapId,
           expectedUpdatedAt: snapshot.updatedAt,
@@ -366,7 +626,9 @@ export default function WorkbenchMindmapFileEditor({
           candidateId: candidate?.id,
           newSession,
           includeSourceContext,
-          source: undefined
+          source: liveRef && sourcePane
+            ? { webContentsId: liveRef.getWebContentsId() || undefined, platformId: sourcePane.modelId, name: sourcePane.modelName }
+            : undefined
         })
         if (!result.success || !result.data) throw new Error(result.error || '调整启动失败')
         setTask(result.data)
@@ -383,19 +645,116 @@ export default function WorkbenchMindmapFileEditor({
     ...(realId ? [{ value: 'modify' as const, label: '调整当前图' }] : []),
     { value: 'generate' as const, label: '生成新图' }
   ]
-  // 文档来源选择只在「无来源」时出现：已有来源的导图生成新图固定沿用原来源（语义见 submit）。
+  // 来源选择只在「无来源」时出现：已有来源的导图生成新图固定沿用原来源。
   const docSourcePath = frontmatter.source && !/^https?:\/\//.test(frontmatter.source) ? frontmatter.source : ''
-  const documentSelectSlot = effectiveMode === 'generate' && !docSourcePath && documentOptions.length > 0 ? (
+  const sourceChoices = useMemo(() => {
+    const ais: SourcePickerItem[] = aiSources.map(item => ({
+      value: `ai:${item.paneId}`,
+      label: item.hibernated ? `${item.modelName}（休眠）` : item.modelName,
+      searchText: `${item.modelName} ${item.modelId}`,
+      disabled: !!item.hibernated,
+      disabledTitle: '面板休眠中，先唤醒'
+    }))
+    const webs: SourcePickerItem[] = webSources.map(item => {
+      let detail = item.url
+      let host = item.url
+      try {
+        const parsed = new URL(item.url)
+        host = parsed.host.replace(/^www\./, '')
+        detail = `${host}${parsed.pathname === '/' ? '' : parsed.pathname}`
+      } catch {
+        // 无法解析时保留原始 URL
+      }
+      const label = item.title.trim() || host
+      return { value: encodeWebKey(item.paneId, item.tabId), label, detail, searchText: `${label} ${item.url}` }
+    })
+    const localDocs: SourcePickerItem[] = workspacePath
+      ? documentOptions.map(path => ({
+          value: encodeDocKey(workspacePath, path),
+          label: path.split('/').pop() || path,
+          searchText: `${path} ${mindmapVaultDisplayName(workspacePath)}`
+        }))
+      : []
+    const otherDocs: SourcePickerItem[] = extraDocChoices.map(choice => ({
+      value: choice.key,
+      label: choice.label,
+      searchText: `${choice.label} ${choice.relativePath} ${choice.vaultName}`
+    }))
+    return { ais, webs, docs: [...localDocs, ...otherDocs] }
+  }, [aiSources, webSources, workspacePath, documentOptions, extraDocChoices])
+  const docSourceGroups = useMemo<SourcePickerDocGroup[]>(() => {
+    return vaultCandidates
+      .map(root => ({
+        root,
+        label: mindmapVaultDisplayName(root),
+        items: sourceChoices.docs.filter(doc => {
+          const decoded = decodeDocKey(doc.value)
+          return decoded ? normalizeMindmapRootKey(decoded.vaultRoot) === normalizeMindmapRootKey(root) : false
+        })
+      }))
+      .filter(group => group.items.length > 0)
+  }, [vaultCandidates, sourceChoices])
+  const genSourceLabel = useMemo(() => {
+    if (!genSource) return ''
+    return [...sourceChoices.ais, ...sourceChoices.webs, ...sourceChoices.docs].find(item => item.value === genSource)?.label || ''
+  }, [genSource, sourceChoices])
+  const hasAnyGenSource = sourceChoices.ais.length > 0 || sourceChoices.webs.length > 0 || sourceChoices.docs.length > 0
+  // 若当前全部可用来源恰好只有一个，首次打开空白导图时自动预选（不自动开跑，仍保留平台与要求确认）。
+  useEffect(() => {
+    if (!activeFilePath || frontmatter.source || genSource || autoSelectedSourcePathRef.current === activeFilePath) return
+    const enabled = [
+      ...sourceChoices.ais.filter(item => !item.disabled),
+      ...sourceChoices.webs.filter(item => !item.disabled),
+      ...sourceChoices.docs.filter(item => !item.disabled)
+    ]
+    if (enabled.length === 1) {
+      autoSelectedSourcePathRef.current = activeFilePath
+      setGenSource(enabled[0].value)
+    }
+  }, [activeFilePath, frontmatter.source, genSource, sourceChoices])
+  const showEmptyGuide =
+    Boolean(workspacePath) &&
+    effectiveMode === 'generate' &&
+    isBlankUnsourced &&
+    !dismissedEmptyGuide &&
+    !busy &&
+    !candidate
+
+  useEffect(() => {
+    if (!showEmptyGuide) return
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape') return
+      // 下拉浮层打开时先让下拉消费 Esc
+      if (document.querySelector('.liquid-glass-menu')) return
+      setDismissedEmptyGuide(true)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [showEmptyGuide])
+
+  const documentSelectSlot = !showEmptyGuide && effectiveMode === 'generate' && !frontmatter.source && hasAnyGenSource ? (
     <CustomDropdown
-      value={genDocument || null}
+      value={genSource || null}
       disabled={preparing || busy}
-      onChange={value => setGenDocument(value)}
-      options={documentOptions.map(path => ({ value: path, label: path.split('/').pop() || path }))}
+      onChange={value => setGenSource(value)}
       placeholder="选择来源"
       direction="up"
-      dropdownWidth="w-60"
+      dropdownWidth="w-64"
       className="shrink-0"
       buttonClassName="h-7 px-2.5 rounded-full border border-border-strong text-xs text-fg-muted hover:bg-surface-hover flex items-center gap-1 max-w-[180px] truncate disabled:opacity-50"
+      renderContent={onClose => (
+        <MindmapSourcePicker
+          aiItems={sourceChoices.ais}
+          webItems={sourceChoices.webs}
+          docGroups={docSourceGroups}
+          value={genSource}
+          onSelect={value => {
+            setGenSource(value)
+            onClose()
+          }}
+        />
+      )}
+      displayText={genSourceLabel || undefined}
     />
   ) : null
   const modifyOptionsSlot = effectiveMode === 'modify' ? (
@@ -443,6 +802,21 @@ export default function WorkbenchMindmapFileEditor({
           <span className="flex-1 min-w-0 truncate">{task.error || (task.phase === 'loading' ? '正在准备生成网页…' : task.phase === 'generating' ? 'AI 正在生成…' : task.phase === 'saving' ? '正在保存导图…' : '生成失败')}</span>
           {busy && <button type="button" className="text-fg-muted hover:text-danger" onClick={() => void window.api.mindmapsCancel(task.id)}>取消</button>}
           {['loading', 'generating', 'error'].includes(task.phase) && <button type="button" className="text-primary" onClick={() => void window.api.mindmapsShow(task.id)}>查看生成网页</button>}
+        </div>
+      )}
+      {selection && !selection.direct && (
+        <div className="flex items-center gap-2 px-3 py-1.5 border-t border-primary/30 bg-primary-fill/10 text-label shrink-0">
+          <AppIcon name="playlist_add" size={15} className="text-primary shrink-0" />
+          <span className="flex-1 min-w-0 truncate text-fg-primary" title={selection.text}>
+            加入选中文本到导图：{selection.text}
+          </span>
+          <button type="button" onClick={() => void runSelectionInsert(selection)} className="px-2 py-0.5 rounded bg-primary-fill text-on-fill text-caption hover:bg-primary-fill/90 shrink-0">插入</button>
+          <button type="button" onClick={() => setSelection(null)} className="px-2 py-0.5 rounded text-fg-muted hover:bg-surface-hover text-caption shrink-0">取消</button>
+        </div>
+      )}
+      {composerHint && (
+        <div className="flex items-center gap-2 px-3 py-1 border-t border-warning/30 bg-warning-tint/10 text-caption text-warning shrink-0">
+          <span className="flex-1 min-w-0">{composerHint}</span>
         </div>
       )}
       {composerError && (
@@ -559,6 +933,110 @@ export default function WorkbenchMindmapFileEditor({
           saveOverride={saveOverride}
           previewMarkdown={candidatePreview?.markdown}
         />
+        {showEmptyGuide && (
+          <div className="absolute inset-0 z-20 flex items-center justify-center p-6 bg-surface/85 backdrop-blur-[1px]">
+            <div className="relative w-full max-w-md rounded-2xl border border-border-subtle bg-surface-solid p-5 shadow-sm">
+              <button
+                type="button"
+                onClick={() => setDismissedEmptyGuide(true)}
+                title="关闭"
+                aria-label="关闭引导"
+                className="absolute top-3 right-3 w-7 h-7 rounded-lg flex items-center justify-center text-fg-muted hover:bg-surface-hover hover:text-fg-primary transition-colors"
+              >
+                <AppIcon name="close" size={14} />
+              </button>
+              <div className="flex items-start gap-2.5 mb-4 pr-7">
+                <div className="w-9 h-9 rounded-xl bg-primary-fill/10 flex items-center justify-center shrink-0">
+                  <AppIcon name="diagram_flow_horizontal" size={20} className="text-accent-indigo" />
+                </div>
+                <div className="min-w-0">
+                  <h2 className="text-body font-semibold text-fg-primary">从 AI 生成思维导图</h2>
+                  <p className="text-caption text-fg-muted mt-0.5">
+                    选择对话、网页或文档并确认生成平台，生成后直接填充当前画布。
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-col gap-3">
+                <div>
+                  <label className="block text-caption text-fg-muted mb-1">来源</label>
+                  <CustomDropdown
+                    value={genSource || null}
+                    disabled={preparing || !hasAnyGenSource}
+                    onChange={value => setGenSource(value)}
+                    placeholder={hasAnyGenSource ? '选择网页 AI / 网页 / 工作区文档' : '暂无可用来源（可先打开文档或 AI 面板）'}
+                    direction="down"
+                    dropdownWidth="w-full"
+                    className="w-full"
+                    buttonClassName="w-full h-9 px-3 rounded-lg border border-border-subtle bg-surface-subtle hover:bg-surface-hover text-label text-fg-primary flex items-center justify-between gap-2 disabled:opacity-50"
+                    renderContent={onClose => (
+                      <MindmapSourcePicker
+                        aiItems={sourceChoices.ais}
+                        webItems={sourceChoices.webs}
+                        docGroups={docSourceGroups}
+                        value={genSource}
+                        onSelect={value => {
+                          setGenSource(value)
+                          onClose()
+                        }}
+                      />
+                    )}
+                    displayText={genSourceLabel || undefined}
+                  />
+                </div>
+                <div>
+                  <label className="block text-caption text-fg-muted mb-1">生成平台</label>
+                  <CustomDropdown
+                    value={platform || null}
+                    disabled={preparing || models.length === 0}
+                    onChange={value => applyPlatform(String(value))}
+                    onOpenChange={handleModelDropdownOpenChange}
+                    options={models.filter(model => !model.hidden || model.id === platform).map(model => ({ value: model.id, label: model.name }))}
+                    renderOption={(option, isSelected, onSelect) => renderMindmapPlatformOption(models, authStates, option, isSelected, onSelect)}
+                    placeholder="选择平台"
+                    direction="down"
+                    dropdownWidth="w-full"
+                    className="w-full"
+                    buttonClassName="w-full h-9 px-3 rounded-lg border border-border-subtle bg-surface-subtle hover:bg-surface-hover text-label text-fg-primary flex items-center justify-between gap-2 disabled:opacity-50"
+                  />
+                </div>
+                <div>
+                  <label className="block text-caption text-fg-muted mb-1">补充要求（可选）</label>
+                  <input
+                    value={request}
+                    onChange={event => updateRequest(event.target.value)}
+                    onKeyDown={event => {
+                      if (event.key === 'Enter' && genSource && platform && !preparing) {
+                        event.preventDefault()
+                        void submit()
+                      }
+                    }}
+                    placeholder="例如：按核心结论、论据与行动项拆解…"
+                    disabled={preparing}
+                    className="w-full h-9 px-3 rounded-lg border border-border-subtle bg-surface-subtle text-label text-fg-primary placeholder:text-fg-muted/60 focus:outline-none focus:border-primary/50"
+                  />
+                </div>
+                <div className="pt-1 flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={preparing}
+                    onClick={() => setDismissedEmptyGuide(true)}
+                    className="h-9 px-3 rounded-lg border border-border-subtle bg-surface-solid text-label text-fg-secondary hover:bg-surface-hover hover:text-fg-primary transition-colors"
+                  >
+                    跳过，直接手画
+                  </button>
+                  <button
+                    type="button"
+                    disabled={preparing || !genSource || !platform || !models.some(model => model.id === platform)}
+                    onClick={() => void submit()}
+                    className="h-9 px-4 rounded-lg bg-primary-fill text-on-fill text-label font-medium hover:bg-primary-fill/90 disabled:opacity-50 transition-colors"
+                  >
+                    {preparing ? '处理中…' : '生成导图'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
         {/* 来源行悬浮于画布右下角（输入条上方）：左端文档来源选择（仅生成模式），
             右端当前导图来源 chip；脱离文档流不占白色横带。 */}
         {(documentSelectSlot || map.source) && (
@@ -606,7 +1084,7 @@ export default function WorkbenchMindmapFileEditor({
         )}
       </div>
       {composerBars}
-      {workspacePath && (
+      {workspacePath && !showEmptyGuide && (
         <MindmapComposer
           mode={effectiveMode}
           modeOptions={composerModeOptions}

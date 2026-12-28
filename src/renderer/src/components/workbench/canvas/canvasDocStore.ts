@@ -552,8 +552,8 @@ export const useCanvasDocStore = create<CanvasDocStoreState>((set, get) => ({
                 file: committedResult.file,
                 x: node.x,
                 y: node.y,
-                width: node.width,
-                height: Math.max(node.height, cfg.output === 'map' ? 250 : 220),
+                width: Math.max(node.width, cfg.output === 'map' ? 480 : node.width),
+                height: Math.max(node.height, cfg.output === 'map' ? 320 : 220),
                 ...(node.color ? { color: node.color } : {}),
                 multideck: md,
                 ...(node.extras ? { extras: node.extras } : {})

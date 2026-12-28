@@ -45,9 +45,9 @@ export function nodeMid(n: CanvasNode): { x: number; y: number } {
 
 export function nearestSide(n: CanvasNode, p: { x: number; y: number }): CanvasSide {
   const c = nodeMid(n)
-  const dx = (p.x - c.x) / Math.max(1, n.width)
-  const dy = (p.y - c.y) / Math.max(1, n.height)
-  return Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : dy > 0 ? 'bottom' : 'top'
+  const dx = p.x - c.x
+  const dy = p.y - c.y
+  return Math.abs(dx) >= Math.abs(dy) ? (dx >= 0 ? 'right' : 'left') : dy > 0 ? 'bottom' : 'top'
 }
 
 export function anchorOf(
@@ -77,6 +77,24 @@ function resolveColor(c: string | undefined, fallback: string): string {
   return COLOR_MAP[c] ?? (/^#[0-9a-f]{6}$/i.test(c) ? c : fallback)
 }
 
+export function findDerivedAiInput(
+  nodes: readonly CanvasNode[],
+  edgeId: string | null
+): { nodeId: string; inputId: string } | null {
+  if (!edgeId || !edgeId.startsWith('ref:')) return null
+  for (const node of nodes) {
+    if (!node.multideck || !('kind' in node.multideck) || node.multideck.kind !== 'ai-node') continue
+    const cfg = node.multideck.draft ?? node.multideck.current
+    if (!cfg) continue
+    for (const inp of cfg.inputs) {
+      if (`ref:${node.id}:${inp.id}` === edgeId) {
+        return { nodeId: node.id, inputId: inp.id }
+      }
+    }
+  }
+  return null
+}
+
 export function CanvasEdges({
   nodes,
   edges,
@@ -101,9 +119,7 @@ export function CanvasEdges({
 
   for (const node of nodes) {
     if (!node.multideck || !('kind' in node.multideck) || node.multideck.kind !== 'ai-node') continue
-    const cfg = node.multideck.editing && node.multideck.draft
-      ? node.multideck.draft
-      : (node.multideck.current ?? node.multideck.draft)
+    const cfg = node.multideck.draft ?? node.multideck.current
     if (!cfg) continue
     for (const inp of cfg.inputs) {
       const src = byId.get(inp.nodeId)
@@ -148,16 +164,16 @@ export function CanvasEdges({
           const start = anchorOf(from, edge.fromSide ?? nearestSide(from, nodeMid(to)))
           const end = anchorOf(to, edge.toSide ?? nearestSide(to, nodeMid(from)))
           const d = bezierPath(start, end)
-          const isSelected = !isRef && selectedEdgeId === edge.id
+          const isSelected = selectedEdgeId === edge.id
           const hasRole = isRef && edge.role && edge.role !== 'context'
-          const stroke = isRef
-            ? hasRole
-              ? 'rgb(124, 58, 237)'
-              : selectedNodeIds.has(to.id)
-                ? 'rgb(var(--color-primary-rgb))'
-                : 'rgba(99, 132, 185, 0.72)'
-            : isSelected
-              ? 'rgb(var(--color-primary-rgb))'
+          const stroke = isSelected
+            ? 'rgb(var(--color-primary-rgb))'
+            : isRef
+              ? hasRole
+                ? 'rgb(124, 58, 237)'
+                : selectedNodeIds.has(to.id)
+                  ? 'rgb(var(--color-primary-rgb))'
+                  : 'rgba(99, 132, 185, 0.72)'
               : resolveColor('color' in edge ? edge.color : undefined, 'rgba(130, 148, 174, 0.78)')
           const label = !isRef ? edge.label : hasRole ? edge.role : undefined
           const lineStyle = !isRef ? edge.multideck?.lineStyle : undefined
@@ -173,7 +189,7 @@ export function CanvasEdges({
               data-canvas-edge-id={edge.id}
               className="pointer-events-auto"
               onPointerDown={(ev) => {
-                if (isRef || ev.button !== 0) return
+                if (ev.button !== 0) return
                 ev.stopPropagation()
                 onSelectEdge(edge.id)
               }}
@@ -183,21 +199,19 @@ export function CanvasEdges({
                 onDoubleClickEdge(edge as CanvasEdge)
               }}
             >
-              {!isRef && (
-                <path
-                  d={d}
-                  fill="none"
-                  stroke="transparent"
-                  strokeWidth={14}
-                  vectorEffect="non-scaling-stroke"
-                  style={{ cursor: 'pointer', pointerEvents: 'stroke' }}
-                />
-              )}
+              <path
+                d={d}
+                fill="none"
+                stroke="transparent"
+                strokeWidth={14}
+                vectorEffect="non-scaling-stroke"
+                style={{ cursor: 'pointer', pointerEvents: 'stroke' }}
+              />
               <path
                 d={d}
                 fill="none"
                 stroke={stroke}
-                strokeWidth={isSelected ? 2.4 : isRef ? 1.9 : 1.6}
+                strokeWidth={isSelected ? 2.6 : isRef ? 1.9 : 1.6}
                 strokeDasharray={dash}
                 strokeLinecap={lineStyle === 'dotted' ? 'round' : undefined}
                 pointerEvents="none"

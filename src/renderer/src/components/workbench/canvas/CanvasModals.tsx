@@ -13,6 +13,7 @@ interface CanvasEdgeModalProps {
   edge: CanvasEdge | null
   onClose: () => void
   onSave: (edgeId: string, edit: CanvasEdgeEdit) => void
+  onDelete?: (edgeId: string) => void
 }
 
 const SIDE_OPTIONS = [
@@ -24,7 +25,7 @@ const EDGE_COLORS = [
 ] as const
 const FIELD_CLASS = 'h-9 w-full min-w-0 px-2 rounded-lg border border-border-subtle bg-surface-subtle text-label text-fg-primary outline-none focus:border-primary'
 
-export function CanvasEdgeModal({ edge, onClose, onSave }: CanvasEdgeModalProps): JSX.Element | null {
+export function CanvasEdgeModal({ edge, onClose, onSave, onDelete }: CanvasEdgeModalProps): JSX.Element | null {
   const [label, setLabel] = useState('')
   const [fromSide, setFromSide] = useState<CanvasSide | ''>('')
   const [toSide, setToSide] = useState<CanvasSide | ''>('')
@@ -140,7 +141,17 @@ export function CanvasEdgeModal({ edge, onClose, onSave }: CanvasEdgeModalProps)
             </div>
           </label>
         </div>
-        <div className="flex justify-end gap-2">
+        <div className="flex items-center gap-2">
+          {onDelete && (
+            <button
+              type="button"
+              onClick={() => onDelete(edge.id)}
+              className="h-8 px-3 rounded-lg border border-danger/30 bg-surface-subtle text-label text-danger hover:bg-danger/10"
+            >
+              删除连线
+            </button>
+          )}
+          <span className="flex-1" />
           <button
             type="button"
             onClick={onClose}

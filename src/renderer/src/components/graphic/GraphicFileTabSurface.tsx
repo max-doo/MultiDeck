@@ -64,13 +64,16 @@ export default function GraphicFileTabSurface({
   hostKey,
   target,
   isActive,
-  filePaneId
+  filePaneId,
+  onOpenGraphicTarget
 }: {
   hostKey: string
   target: GraphicTarget
   isActive: boolean
   /** 自由工作台传入非空 paneId（画布跨面板投递依赖非空判断）；KB 槽位省略。 */
   filePaneId?: string
+  /** 图示宿主新标签打开回调：导图编辑器内生成新图时切到新标签而非劫持当前单文件 store。 */
+  onOpenGraphicTarget?: (target: GraphicTarget) => void
 }): JSX.Element {
   const storeKey = graphicTabStoreKey(hostKey, target.key)
   const storeApi = useMemo(() => getOrCreateFilePaneStore(storeKey), [storeKey])
@@ -139,7 +142,7 @@ export default function GraphicFileTabSurface({
   }, [storeKey])
 
   return (
-    <WorkbenchFilePaneProvider storeApi={storeApi} paneId={filePaneId}>
+    <WorkbenchFilePaneProvider storeApi={storeApi} paneId={filePaneId} onOpenGraphicTarget={onOpenGraphicTarget}>
       <div
         className="flex-1 min-w-0 min-h-0 h-full flex-col overflow-hidden"
         style={{ display: isActive ? 'flex' : 'none' }}
