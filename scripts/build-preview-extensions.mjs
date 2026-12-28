@@ -14,19 +14,23 @@ import { build } from 'esbuild'
 import JSZip from 'jszip'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const packageJson = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8'))
-const appVersion = packageJson.version
 const outRoot = join(repoRoot, 'dist', 'preview-extensions')
 const zipDir = join(outRoot, 'zips')
 
 const EXTENSION_VERSION = '1.0.0'
+const DEFAULT_BRIDGE_VERSION = 1
+const SEMVER_RE = /^\d+\.\d+\.\d+$/
 // 固定 zip 条目时间戳：相同源码/依赖重复构建得到一致的 zip 字节与 SHA-256，便于签名索引稳定复用。
 const FIXED_ZIP_DATE = new Date(Date.UTC(2026, 0, 1, 0, 0, 0))
 
+// minAppVersion 声明各扩展所需的最低宿主版本，禁止从根 package.json 读取；
+// 仅当某个扩展依赖新版宿主能力时，才单独上调该扩展的 minAppVersion。
 const EXTENSIONS = [
   {
     id: 'preview-dxf',
     version: '1.0.0',
+    minAppVersion: '1.4.0',
+    bridgeVersion: 1,
     displayName: 'DXF 图纸预览',
     extensions: ['.dxf'],
     fileSizeLimitBytes: 8 * 1024 * 1024,
@@ -36,6 +40,8 @@ const EXTENSIONS = [
   {
     id: 'preview-dwg',
     version: '1.0.0',
+    minAppVersion: '1.4.0',
+    bridgeVersion: 1,
     displayName: 'DWG 图纸预览',
     extensions: ['.dwg'],
     fileSizeLimitBytes: 20 * 1024 * 1024,
@@ -45,6 +51,8 @@ const EXTENSIONS = [
   {
     id: 'preview-3dm',
     version: '1.0.0',
+    minAppVersion: '1.4.0',
+    bridgeVersion: 1,
     displayName: 'Rhino 3DM 预览',
     extensions: ['.3dm'],
     // NURBS 曲面/曲线的 3DM 体积远大于等价网格模型（65MB 级仅约 5 万三角面）；
@@ -62,6 +70,8 @@ const EXTENSIONS = [
   {
     id: 'preview-skp',
     version: '1.0.0',
+    minAppVersion: '1.4.0',
+    bridgeVersion: 1,
     displayName: 'SketchUp SKP 预览',
     extensions: ['.skp'],
     fileSizeLimitBytes: 25 * 1024 * 1024,
@@ -71,6 +81,8 @@ const EXTENSIONS = [
   {
     id: 'preview-psd',
     version: '1.0.0',
+    minAppVersion: '1.4.0',
+    bridgeVersion: 1,
     displayName: 'Photoshop PSD 预览',
     extensions: ['.psd', '.psb'],
     fileSizeLimitBytes: 128 * 1024 * 1024,
@@ -80,6 +92,8 @@ const EXTENSIONS = [
   {
     id: 'preview-tiff',
     version: '1.0.0',
+    minAppVersion: '1.4.0',
+    bridgeVersion: 1,
     displayName: 'TIFF 图像预览',
     extensions: ['.tif', '.tiff'],
     fileSizeLimitBytes: 128 * 1024 * 1024,
@@ -89,6 +103,8 @@ const EXTENSIONS = [
   {
     id: 'preview-blend',
     version: '1.0.0',
+    minAppVersion: '1.4.0',
+    bridgeVersion: 1,
     displayName: 'Blender 模型预览',
     extensions: ['.blend'],
     fileSizeLimitBytes: 512 * 1024 * 1024,
@@ -115,6 +131,14 @@ const idFilter = process.argv.includes('--id') ? process.argv[process.argv.index
 
 async function buildExtension(config) {
   const version = config.version ?? EXTENSION_VERSION
+  const minAppVersion = config.minAppVersion
+  if (typeof minAppVersion !== 'string' || !SEMVER_RE.test(minAppVersion)) {
+    throw new Error(`${config.id} 的 minAppVersion 无效: ${String(minAppVersion)}`)
+  }
+  const bridgeVersion = config.bridgeVersion ?? DEFAULT_BRIDGE_VERSION
+  if (!Number.isSafeInteger(bridgeVersion) || bridgeVersion < 1) {
+    throw new Error(`${config.id} 的 bridgeVersion 无效: ${String(bridgeVersion)}`)
+  }
   const sourceDir = join(repoRoot, 'extensions', config.id)
   const versionDir = join(outRoot, config.id, version)
   rmSync(versionDir, { recursive: true, force: true })
@@ -154,8 +178,8 @@ async function buildExtension(config) {
     schemaVersion: 1,
     id: config.id,
     version,
-    minAppVersion: appVersion,
-    bridgeVersion: 1,
+    minAppVersion,
+    bridgeVersion,
     displayName: config.displayName,
     extensions: config.extensions,
     downloadSizeBytes: 0,
@@ -189,6 +213,8 @@ async function buildExtension(config) {
   return {
     id: config.id,
     version,
+    minAppVersion,
+    bridgeVersion,
     fileName: zipName,
     sizeBytes: zipBytes.byteLength,
     sha256: sha256(zipBytes),
@@ -208,7 +234,7 @@ for (const config of EXTENSIONS) {
 }
 
 const reportPath = join(outRoot, 'build-report.json')
-let report = { generatedAt: new Date().toISOString(), appVersion, extensions: [] }
+let report = { generatedAt: new Date().toISOString(), extensions: [] }
 if (idFilter && existsSync(reportPath)) {
   try {
     const previous = JSON.parse(readFileSync(reportPath, 'utf8'))

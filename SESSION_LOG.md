@@ -2,6 +2,14 @@
 
 ## 2026-12-28
 
+### 12:24 | Antigravity
+
+- done: 预览扩展构建与发布脚本改为按扩展静态声明 minAppVersion 与 bridgeVersion，彻底解耦根 package.json 版本号
+- decision: 7 个现有预览扩展统一显式声明 minAppVersion='1.4.0' 与 bridgeVersion=1，并经 build-report.json 传递给发布脚本，保持与 1.4.0 安装包完全一致且后续升版无需重打未改动扩展
+- modified:
+  - `scripts/build-preview-extensions.mjs`
+  - `scripts/publish-preview-extensions.mjs`
+
 ### 10:58 | Antigravity
 
 - done: 完成 MultiDeck 1.4.0 发版前收尾：新增首次安装 Onboarding 无限画布引导页与跳过按钮（含暗色对比度优化）、自由组合「无限画布（Canvas）」内置预设与布局模板（复用统一图示面板并补单测）、审核并更新 CHANGELOG/README/TODO 与 MultiChat-LP 分页下载统计；通过全量 lint、双端 tsc、markdown(1831)/ota(37)/verify-dmg(8)/preview-extensions 离线签名及隔离打包版 E2E（Onboarding、Canvas 预设、1.3.10->1.4.0 升级兼容、Agent 技能与 Flow 实验性标识）

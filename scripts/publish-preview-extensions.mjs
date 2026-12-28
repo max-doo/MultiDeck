@@ -73,7 +73,7 @@ if (!skipBuild) {
 const reportPath = join(repoRoot, 'dist', 'preview-extensions', 'build-report.json')
 if (!existsSync(reportPath)) fail(`缺少构建报告: ${reportPath}，请先运行 build:preview-extensions`)
 const report = JSON.parse(readFileSync(reportPath, 'utf8'))
-const packageJson = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8'))
+const SEMVER_RE = /^\d+\.\d+\.\d+$/
 const EXPECTED_EXTENSION_IDS = [
   'preview-dxf',
   'preview-dwg',
@@ -91,6 +91,14 @@ if (missingIds.length > 0 || report.extensions.length !== EXPECTED_EXTENSION_IDS
       (missingIds.length > 0 ? `，缺少: ${missingIds.join(', ')}` : '')
   )
 }
+for (const entry of report.extensions) {
+  if (typeof entry.minAppVersion !== 'string' || !SEMVER_RE.test(entry.minAppVersion)) {
+    fail(`扩展 ${entry.id} 缺少有效的 minAppVersion，请重新运行 pnpm run build:preview-extensions`)
+  }
+  if (!Number.isSafeInteger(entry.bridgeVersion) || entry.bridgeVersion < 1) {
+    fail(`扩展 ${entry.id} 缺少有效的 bridgeVersion，请重新运行 pnpm run build:preview-extensions`)
+  }
+}
 
 function platformEntries(platform) {
   return report.extensions
@@ -98,8 +106,8 @@ function platformEntries(platform) {
     .map((entry) => ({
       id: entry.id,
       version: entry.version,
-      minAppVersion: packageJson.version,
-      bridgeVersion: 1,
+      minAppVersion: entry.minAppVersion,
+      bridgeVersion: entry.bridgeVersion,
       url: `${RELEASE_BASE}/${entry.fileName}`,
       sizeBytes: entry.sizeBytes,
       sha256: entry.sha256
