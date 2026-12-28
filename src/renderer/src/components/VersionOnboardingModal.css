@@ -15,6 +15,8 @@
   --vo-illustration-desktop-bar: light-dark(rgb(255 255 255 / 0.72), rgb(38 38 38 / 0.65));
   --vo-illustration-blue-ink: light-dark(#1d4ed8, #93c5fd);
   --vo-illustration-amber-ink: light-dark(#b45309, #fcd34d);
+  --vo-illustration-teal-ink: light-dark(#0f766e, #5eead4);
+  --vo-illustration-emerald-ink: light-dark(#059669, #6ee7b7);
   --vo-illustration-keycap: light-dark(#fafafa, #171717);
   --vo-illustration-keycap-border: light-dark(#d4d4d4, #525252);
   background:
@@ -242,6 +244,68 @@
 }
 
 /* ============================================================
+   P3: 无限画布 Canvas SVG 动画（7.6s 循环）
+   ============================================================ */
+@keyframes vo-cv-card-in {
+  0%, 8% { opacity: 0.4; transform: translateY(4px); }
+  18%, 88% { opacity: 1; transform: translateY(0); }
+  96%, 100% { opacity: 0.4; transform: translateY(4px); }
+}
+@keyframes vo-cv-wire-draw {
+  0%, 18% { opacity: 0; stroke-dashoffset: 120; }
+  30%, 84% { opacity: 0.9; stroke-dashoffset: 0; }
+  92%, 100% { opacity: 0; stroke-dashoffset: 0; }
+}
+@keyframes vo-cv-wire-dot {
+  0%, 20% { opacity: 0; offset-distance: 0%; }
+  24% { opacity: 1; }
+  42% { opacity: 1; offset-distance: 100%; }
+  46%, 100% { opacity: 0; offset-distance: 100%; }
+}
+@keyframes vo-cv-ai-glow {
+  0%, 34% { stroke: var(--vo-illustration-ai-border); }
+  44%, 76% { stroke: rgb(var(--color-primary-fill-rgb)); }
+  88%, 100% { stroke: var(--vo-illustration-ai-border); }
+}
+@keyframes vo-cv-ai-stream {
+  0%, 36% { opacity: 0; transform: scaleX(0.25); }
+  48%, 86% { opacity: 1; transform: scaleX(1); }
+  95%, 100% { opacity: 0; transform: scaleX(0.25); }
+}
+@keyframes vo-cv-save-pop {
+  0%, 56% { opacity: 0; transform: translateY(4px) scale(0.92); }
+  66%, 86% { opacity: 1; transform: translateY(0) scale(1); }
+  95%, 100% { opacity: 0; transform: translateY(2px) scale(0.95); }
+}
+
+.vo-anim-canvas .vo-cv-card-a { animation: vo-cv-card-in 7.6s ease-out infinite; }
+.vo-anim-canvas .vo-cv-card-b { animation: vo-cv-card-in 7.6s ease-out 0.16s infinite; }
+.vo-anim-canvas .vo-cv-wire-top,
+.vo-anim-canvas .vo-cv-wire-bot {
+  stroke-dasharray: 120;
+  animation: vo-cv-wire-draw 7.6s ease-out infinite;
+}
+.vo-anim-canvas .vo-cv-pulse-top {
+  offset-path: path("M 216 126 C 248 126, 250 138, 282 138");
+  animation: vo-cv-wire-dot 7.6s ease-in-out infinite;
+}
+.vo-anim-canvas .vo-cv-pulse-bot {
+  offset-path: path("M 216 184 C 248 184, 250 156, 282 156");
+  animation: vo-cv-wire-dot 7.6s ease-in-out 0.2s infinite;
+}
+.vo-anim-canvas .vo-cv-ai-node { animation: vo-cv-ai-glow 7.6s ease-in-out infinite; }
+.vo-anim-canvas .vo-cv-ai-lines {
+  transform-box: fill-box;
+  transform-origin: left center;
+  animation: vo-cv-ai-stream 7.6s ease-out infinite;
+}
+.vo-anim-canvas .vo-cv-save-pills {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: vo-cv-save-pop 7.6s cubic-bezier(0.34, 1.56, 0.64, 1) infinite;
+}
+
+/* ============================================================
    P3: 快捷窗口 SVG 动画（7.6s 循环）
    模拟用户电脑桌面：左下角轻量化按键记录浮层（显示后消失）→ 快捷窗口居中呼出并与桌面应用互动
    ============================================================ */
@@ -393,6 +457,8 @@
 .vo-svg-desktop-bar { fill: var(--vo-illustration-desktop-bar); }
 .vo-svg-blue-ink { fill: var(--vo-illustration-blue-ink); }
 .vo-svg-amber-ink { fill: var(--vo-illustration-amber-ink); }
+.vo-svg-teal-ink { fill: var(--vo-illustration-teal-ink); }
+.vo-svg-emerald-ink { fill: var(--vo-illustration-emerald-ink); }
 .vo-svg-keycap { fill: var(--vo-illustration-keycap); stroke: var(--vo-illustration-keycap-border); }
 .vo-svg-divider-fill { fill: var(--vo-illustration-card-border); }
 .vo-svg-divider-stroke { stroke: var(--vo-illustration-card-border); }

@@ -55,6 +55,7 @@ export function useGraphicLibraryData(ownerKey: string, vaultCandidates: string[
   const [canvasFiles, setCanvasFiles] = useState<GraphicFileListItem[]>([])
   const [drawioFiles, setDrawioFiles] = useState<GraphicFileListItem[]>([])
   const [loading, setLoading] = useState(false)
+  const [initialized, setInitialized] = useState(false)
   const seqRef = useRef(0)
   const ownerId = `gfx-lib-${ownerKey}`
 
@@ -93,10 +94,11 @@ export function useGraphicLibraryData(ownerKey: string, vaultCandidates: string[
       )
       const listRes = await listPromise
       if (seq !== seqRef.current) return
+      const discoveredDefaultRoot = listRes.success && listRes.data?.defaultVaultRoot ? listRes.data.defaultVaultRoot : ''
       if (listRes.success && listRes.data) {
         setGlobalEntries(listRes.data.global)
         setVaultGroups(listRes.data.vaults)
-        if (listRes.data.defaultVaultRoot) setDefaultVaultRoot(listRes.data.defaultVaultRoot)
+        if (discoveredDefaultRoot) setDefaultVaultRoot(discoveredDefaultRoot)
       }
       const nextCanvas: GraphicFileListItem[] = []
       const nextDrawio: GraphicFileListItem[] = []
@@ -109,8 +111,12 @@ export function useGraphicLibraryData(ownerKey: string, vaultCandidates: string[
       nextDrawio.sort(sortByStem)
       setCanvasFiles(nextCanvas)
       setDrawioFiles(nextDrawio)
+      if (roots.length > 0 || !discoveredDefaultRoot) {
+        setInitialized(true)
+      }
     } catch (error) {
       console.warn('[graphic-library] refresh failed', error)
+      if (seq === seqRef.current) setInitialized(true)
     } finally {
       if (seq === seqRef.current) setLoading(false)
     }
@@ -154,6 +160,7 @@ export function useGraphicLibraryData(ownerKey: string, vaultCandidates: string[
     canvasFiles,
     drawioFiles,
     loading,
+    initialized,
     refresh
   }
 }

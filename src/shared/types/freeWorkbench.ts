@@ -2,7 +2,7 @@
 // 设计来源：docs/workbench/free-workbench-design-and-dev-plan.md 第 8.1 节
 
 import type { TerminalShellId } from './terminal'
-import type { GraphicTarget } from '../utils/graphicTarget'
+import type { GraphicKind, GraphicTarget } from '../utils/graphicTarget'
 
 export type FreePaneType = 'empty' | 'ai' | 'agent' | 'file' | 'web' | 'mindmap' | 'terminal'
 
@@ -92,6 +92,8 @@ export interface FreeMindmapPaneState {
   activeGraphicKey?: string | null
   /** 是否保留「AI 创作」虚拟标签（打开 AI 生成/接收网页划词入口）。 */
   graphicComposerOpen?: boolean
+  /** 默认新建与空态优先的图示类型（例如「无限画布（Canvas）」预设设为 'canvas'）。 */
+  defaultGraphicKind?: GraphicKind
 }
 
 export interface FreeTerminalTab {
@@ -159,4 +161,4 @@ export const FREE_PANE_MIN_SIZE: Record<FreePaneType, { width: number; height: n
 export const FREE_MAX_PANES = 4
 
 /** 新建布局模板 */
-export type FreeLayoutTemplate = 'single' | 'two_cols' | 'left_one_right_two' | 'quad'
+export type FreeLayoutTemplate = 'single' | 'two_cols' | 'left_one_right_two' | 'quad' | 'canvas'

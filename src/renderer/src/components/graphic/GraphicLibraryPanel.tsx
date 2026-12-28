@@ -17,6 +17,7 @@ function normalizeCompare(value: string): string {
 export default function GraphicLibraryPanel({
   data,
   activeKey,
+  preferredKind,
   onOpenTarget,
   onDeleteMindmap,
   onClose,
@@ -24,6 +25,7 @@ export default function GraphicLibraryPanel({
 }: {
   data: GraphicLibraryData
   activeKey: string | null
+  preferredKind?: GraphicKind
   onOpenTarget: (target: GraphicTarget) => void
   onDeleteMindmap?: (entry: MindmapLibraryEntry) => void
   onClose?: () => void
@@ -150,24 +152,27 @@ export default function GraphicLibraryPanel({
         />
       </div>
       <div className="flex-1 min-h-0 overflow-y-auto p-1.5 flex flex-col gap-1">
-        <section className="min-h-0 overflow-hidden flex flex-col" style={{maxHeight:'48%', flexShrink:0}}>
-          <button type="button" aria-expanded={!collapsed.mindmap} onClick={() => toggle('mindmap')} className="w-full px-2 py-1 flex items-center gap-1.5 text-caption font-medium text-fg-muted hover:bg-surface-hover rounded">
-            <AppIcon name={collapsed.mindmap ? 'chevron_right' : 'expand_more'} size={14} />
-            <GraphicKindIcon kind="mindmap" size={14} />
-            <span>{GRAPHIC_KIND_LABELS.mindmap.label}</span>
-          </button>
-          {!collapsed.mindmap && <div className="min-h-0 overflow-y-auto">
-          {mindmapGroups.map((group) => (
-            <div key={group.key}>
-              <div className="px-2 pt-0.5 pb-0.5 text-caption text-fg-subtle truncate" title={group.root}>{group.title}</div>
-              {group.entries.map((entry) => renderMindmapEntry(entry, group.root))}
-            </div>
-          ))}
-          {mindmapGroups.length === 0 && <div className="px-2 py-1 text-caption text-fg-muted/70">无匹配思维导图</div>}
-          </div>}
-        </section>
-
-        {(['canvas', 'drawio'] as const).map((kind) => {
+        {(preferredKind === 'canvas' ? (['canvas', 'mindmap', 'drawio'] as const) : (['mindmap', 'canvas', 'drawio'] as const)).map((kind) => {
+          if (kind === 'mindmap') {
+            return (
+              <section key={kind} className="min-h-0 overflow-hidden flex flex-col" style={{maxHeight:'48%', flexShrink:0}}>
+                <button type="button" aria-expanded={!collapsed.mindmap} onClick={() => toggle('mindmap')} className="w-full px-2 py-1 flex items-center gap-1.5 text-caption font-medium text-fg-muted hover:bg-surface-hover rounded">
+                  <AppIcon name={collapsed.mindmap ? 'chevron_right' : 'expand_more'} size={14} />
+                  <GraphicKindIcon kind="mindmap" size={14} />
+                  <span>{GRAPHIC_KIND_LABELS.mindmap.label}</span>
+                </button>
+                {!collapsed.mindmap && <div className="min-h-0 overflow-y-auto">
+                {mindmapGroups.map((group) => (
+                  <div key={group.key}>
+                    <div className="px-2 pt-0.5 pb-0.5 text-caption text-fg-subtle truncate" title={group.root}>{group.title}</div>
+                    {group.entries.map((entry) => renderMindmapEntry(entry, group.root))}
+                  </div>
+                ))}
+                {mindmapGroups.length === 0 && <div className="px-2 py-1 text-caption text-fg-muted/70">无匹配思维导图</div>}
+                </div>}
+              </section>
+            )
+          }
           const items = kind === 'canvas' ? canvasItems : drawioItems
           return (
             <section key={kind} className="min-h-0 overflow-hidden flex flex-col" style={{maxHeight:'48%', flexShrink:0}}>

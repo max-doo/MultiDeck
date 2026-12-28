@@ -38,6 +38,13 @@ import {
   splitNode,
   type LayoutEdge
 } from '../../../shared/utils/freeLayout'
+import {
+  buildCanvasBuiltinPreset,
+  CANVAS_BUILTIN_PRESET_ID,
+  createCanvasGraphicPaneState,
+  mergeSeededBuiltinPresets,
+  resolveNewPresetMeta
+} from './freeWorkbenchCanvasPreset'
 import { useAppStore } from './appStore'
 import { registerFreePaneLiveApi } from './freeStoreBridge'
 import { consumeGovernorHibernatedTab, dropGovernorHibernatedMark, planRestoreAdmission } from '../services/webviewResourceGovernor'
@@ -404,6 +411,11 @@ function buildTemplateLayout(template: FreeLayoutTemplate): {
   if (template === 'single') {
     return { layout: leaf(makePane()), panes }
   }
+  if (template === 'canvas') {
+    const pane = createCanvasGraphicPaneState(nextFreeId('pane'), null)
+    panes[pane.id] = pane
+    return { layout: leaf(pane.id), panes }
+  }
   if (template === 'two_cols') {
     return { layout: splitNode('row', 50, leaf(makePane()), leaf(makePane())), panes }
   }
@@ -581,14 +593,16 @@ function schedulePersist(get: () => FreeWorkbenchStoreState): void {
   }, PERSIST_DEBOUNCE_MS)
 }
 
-// ── 内置布局预设（三条固定种子，见 docs/workbench/free-workbench-design-and-dev-plan.md 2.1） ──
+// ── 内置布局预设（四条固定种子，见 docs/workbench/free-workbench-design-and-dev-plan.md 2.1） ──
 // 1. 多 AI 并排：3 个 AI 面板并排 + 底部统一发送栏，承接已下线 multi_ai 模式的核心用法；
 // 2. Agent 工作站：左本地 Agent、右上文件工作区、右下网页浏览，3 窗 Agent 协同流；
-// 3. 调研工作台：四宫格 = 网页浏览 + 导图梳理 + 笔记摘录 + AI 解读，4 窗调研流。
+// 3. 调研工作台：四宫格 = 网页浏览 + 导图梳理 + 笔记摘录 + AI 解读，4 窗调研流；
+// 4. 无限画布（Canvas）：单全尺寸统一图示面板，默认打开/新建 Canvas。
 export const BUILTIN_PRESET_IDS = {
   compare: 'builtin-compare',
   agent: 'builtin-agent',
-  research: 'builtin-research'
+  research: 'builtin-research',
+  canvas: CANVAS_BUILTIN_PRESET_ID
 } as const
 
 type BuiltinPresetId = (typeof BUILTIN_PRESET_IDS)[keyof typeof BUILTIN_PRESET_IDS]
@@ -699,6 +713,9 @@ function buildBuiltinPreset(id: BuiltinPresetId, migrationModelIds?: string[] | 
       updatedAt: now
     }
   }
+  if (id === BUILTIN_PRESET_IDS.canvas) {
+    return buildCanvasBuiltinPreset(nextFreeId('pane'), now)
+  }
   // research：四宫格——左上网页浏览、右上导图梳理、左下笔记摘录、右下 AI 解读
   const webId = add(createWebPane(nextFreeId('pane')))
   const mindmapId = add(createMindmapPane(nextFreeId('pane'), null))
@@ -732,7 +749,8 @@ async function seedBuiltinPresets(
   const orderedIds: BuiltinPresetId[] = [
     BUILTIN_PRESET_IDS.compare,
     BUILTIN_PRESET_IDS.agent,
-    BUILTIN_PRESET_IDS.research
+    BUILTIN_PRESET_IDS.research,
+    BUILTIN_PRESET_IDS.canvas
   ]
   const result = [...presets]
   const deleted = new Set(deletedIds)
@@ -752,7 +770,7 @@ async function seedBuiltinPresets(
     }
     seeds.push(buildBuiltinPreset(id, id === BUILTIN_PRESET_IDS.compare ? migrationModelIds : null))
   }
-  return { presets: [...seeds, ...result], deletedIds: [...deleted] }
+  return { presets: mergeSeededBuiltinPresets(result, seeds), deletedIds: [...deleted] }
 }
 function normalizePresets(raw: unknown): FreeLayoutPreset[] {
   if (!Array.isArray(raw)) return []
@@ -919,10 +937,11 @@ export const useFreeWorkbenchStore = create<FreeWorkbenchStoreState>()((set, get
         if (current) presetWorkingStates[state.activePresetId] = current
       }
       const built = buildTemplateLayout(template)
+      const meta = resolveNewPresetMeta(name, template, showUnifiedBar, state.presets.length)
       const preset: FreeLayoutPreset = {
         id: nextFreeId('preset'),
-        name: name.trim() || `新布局 ${state.presets.length + 1}`,
-        showUnifiedBar,
+        name: meta.name,
+        showUnifiedBar: meta.showUnifiedBar,
         layout: built.layout,
         panes: built.panes,
         updatedAt: Date.now()
@@ -930,14 +949,14 @@ export const useFreeWorkbenchStore = create<FreeWorkbenchStoreState>()((set, get
       presetWorkingStates[preset.id] = {
         layout: cloneState(built.layout),
         panes: cloneState(built.panes),
-        unifiedBarVisible: showUnifiedBar
+        unifiedBarVisible: meta.showUnifiedBar
       }
       commit({
         presets: [preset, ...state.presets],
         activePresetId: preset.id,
         layout: cloneState(built.layout),
         panes: cloneState(built.panes),
-        unifiedBarVisible: showUnifiedBar,
+        unifiedBarVisible: meta.showUnifiedBar,
         presetWorkingStates,
         maximizedPaneId: null,
         activeFocusedPaneId: null,

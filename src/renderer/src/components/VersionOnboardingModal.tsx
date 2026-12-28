@@ -7,14 +7,15 @@ import type { CliIntegrationStatus } from '../../../shared/types/cli'
 import { useUpdateModalOpen, useUpdateState } from '../hooks/useUpdateState'
 import './VersionOnboardingModal.css'
 
-const TOTAL_STEPS = 5
+const TOTAL_STEPS = 6
 
 const STEP_LABELS = [
   '第 1 页：自由组合模式',
   '第 2 页：文档工作台',
-  '第 3 页：快捷窗口',
-  '第 4 页：multideck CLI',
-  '第 5 页：问题反馈'
+  '第 3 页：无限画布 Canvas',
+  '第 4 页：快捷窗口',
+  '第 5 页：multideck CLI',
+  '第 6 页：问题反馈'
 ] as const
 
 function FreeWorkbenchIllustration(): JSX.Element {
@@ -218,6 +219,135 @@ function WorkbenchIllustration(): JSX.Element {
       {/* 划词直问飞线 */}
       <path d="M 284 98 C 318 76, 342 66, 376 68" fill="none" stroke="#f59e0b" strokeWidth="2" strokeLinecap="round" className="vo-wb-ask-line" />
       <circle r="3.8" fill="#f59e0b" className="vo-wb-ask-pulse" />
+    </svg>
+  )
+}
+
+function CanvasOnboardingIllustration(): JSX.Element {
+  return (
+    <svg viewBox="0 0 520 280" className="w-full h-auto block select-none" aria-label="无限画布 Canvas 动画">
+      <defs>
+        <pattern id="voCanvasDots" width="16" height="16" patternUnits="userSpaceOnUse">
+          <circle cx="2" cy="2" r="1" fill="#94a3b8" fillOpacity="0.28" />
+        </pattern>
+        <clipPath id="voCanvasClip">
+          <rect x="24" y="28" width="472" height="232" rx="12" />
+        </clipPath>
+      </defs>
+
+      {/* 统一图示面板外壳（顶部右上角留出弹窗关闭按钮安全区） */}
+      <rect x="24" y="28" width="472" height="232" rx="12" className="vo-svg-card-bg" strokeWidth="1.2" />
+
+      <g clipPath="url(#voCanvasClip)">
+        {/* 点阵画布背景 */}
+        <rect x="24" y="58" width="472" height="202" fill="url(#voCanvasDots)" />
+
+        {/* 顶栏：统一图示面板入口（图形库 + .canvas / 思维导图 / 流程图 + 新建） */}
+        <rect x="24" y="28" width="472" height="30" className="vo-svg-desktop-bar" />
+        <rect x="24" y="57" width="472" height="1" className="vo-svg-divider-fill" />
+
+        <g transform="translate(34, 34)">
+          <rect x="0" y="0" width="46" height="18" rx="5" fill="#a3a3a3" fillOpacity="0.14" />
+          <rect x="7" y="5.5" width="7" height="7" rx="1.5" fill="none" stroke="#64748b" strokeWidth="1" />
+          <text x="18" y="12" fontSize="7.5" className="vo-svg-muted" fontWeight="600">图形库</text>
+        </g>
+
+        {/* 激活的画布标签 */}
+        <g transform="translate(88, 34)">
+          <rect x="0" y="0" width="84" height="18" rx="5" className="vo-svg-ai-bg" strokeWidth="1" />
+          <rect x="7" y="5.5" width="7" height="7" rx="1.5" fill="#3b82f6" fillOpacity="0.75" />
+          <text x="18" y="12" fontSize="7.5" className="vo-svg-blue-ink" fontWeight="600">思考板.canvas</text>
+        </g>
+
+        {/* 同面板内的思维导图与流程图入口 */}
+        <g transform="translate(178, 34)">
+          <rect x="0" y="0" width="54" height="18" rx="5" fill="#14b8a6" fillOpacity="0.1" />
+          <circle cx="9" cy="9" r="2.5" fill="#0d9488" />
+          <text x="15" y="12" fontSize="7.5" className="vo-svg-teal-ink" fontWeight="500">思维导图</text>
+        </g>
+        <g transform="translate(238, 34)">
+          <rect x="0" y="0" width="48" height="18" rx="5" fill="#f59e0b" fillOpacity="0.1" />
+          <rect x="6" y="6" width="6" height="6" rx="1.2" fill="#f59e0b" fillOpacity="0.75" />
+          <text x="16" y="12" fontSize="7.5" className="vo-svg-amber-ink" fontWeight="500">流程图</text>
+        </g>
+
+        {/* + 新建按钮（避开弹窗右上关闭按钮） */}
+        <g transform="translate(410, 34)">
+          <rect x="0" y="0" width="46" height="18" rx="5" fill="#3b82f6" fillOpacity="0.14" stroke="#3b82f6" strokeOpacity="0.45" strokeWidth="0.9" />
+          <text x="23" y="12" textAnchor="middle" fontSize="7.5" className="vo-svg-blue-ink" fontWeight="600">+ 新建</text>
+        </g>
+
+        {/* 左侧分组框：研究材料（Markdown + 图片/摘录） */}
+        <g transform="translate(44, 72)">
+          <rect x="0" y="0" width="184" height="148" rx="10" fill="#14b8a6" fillOpacity="0.06" stroke="#14b8a6" strokeOpacity="0.45" strokeWidth="1.2" strokeDasharray="4 3" />
+          <text x="12" y="18" fontSize="8.5" className="vo-svg-teal-ink" fontWeight="600">分组 · 研究材料</text>
+
+          {/* 文档卡片 */}
+          <g transform="translate(12, 28)">
+            <g className="vo-cv-card-a">
+              <rect x="0" y="0" width="160" height="52" rx="7" className="vo-svg-doc-bg" strokeWidth="1.1" />
+              <rect x="10" y="11" width="52" height="6" rx="2.5" fill="#3b82f6" fillOpacity="0.72" />
+              <rect x="10" y="24" width="134" height="5" rx="2.5" className="vo-svg-line" />
+              <rect x="10" y="35" width="108" height="5" rx="2.5" className="vo-svg-line" opacity="0.65" />
+            </g>
+          </g>
+
+          {/* 图片 / 摘录卡片 */}
+          <g transform="translate(12, 88)">
+            <g className="vo-cv-card-b">
+              <rect x="0" y="0" width="160" height="48" rx="7" className="vo-svg-doc-bg" strokeWidth="1.1" />
+              <rect x="10" y="10" width="44" height="28" rx="4" fill="#f59e0b" fillOpacity="0.2" stroke="#f59e0b" strokeOpacity="0.45" strokeWidth="0.9" />
+              <circle cx="22" cy="20" r="3" fill="#f59e0b" fillOpacity="0.75" />
+              <path d="M 14 33 L 24 25 L 34 31 L 42 24 L 49 33 Z" fill="#f59e0b" fillOpacity="0.45" />
+              <rect x="64" y="12" width="84" height="5" rx="2.5" className="vo-svg-line" />
+              <rect x="64" y="23" width="66" height="5" rx="2.5" className="vo-svg-line" opacity="0.65" />
+              <rect x="64" y="33" width="42" height="4.5" rx="2" fill="#f59e0b" fillOpacity="0.45" />
+            </g>
+          </g>
+        </g>
+
+        {/* 连线汇聚至右侧 AI 文字节点 */}
+        <path d="M 216 126 C 248 126, 250 138, 282 138" fill="none" stroke="#3b82f6" strokeWidth="1.8" strokeLinecap="round" className="vo-cv-wire-top" />
+        <path d="M 216 184 C 248 184, 250 156, 282 156" fill="none" stroke="#0d9488" strokeWidth="1.8" strokeLinecap="round" className="vo-cv-wire-bot" />
+        <circle r="3.6" fill="#3b82f6" className="vo-cv-pulse-top" />
+        <circle r="3.6" fill="#0d9488" className="vo-cv-pulse-bot" />
+
+        {/* 右侧 AI 文字节点 */}
+        <g transform="translate(282, 86)">
+          <rect x="0" y="0" width="194" height="122" rx="10" className="vo-svg-ai-bg vo-cv-ai-node" strokeWidth="1.3" />
+          <circle cx="14" cy="15" r="4.5" fill="#3b82f6" />
+          <text x="24" y="18" fontSize="9" className="vo-svg-blue-ink" fontWeight="600">AI 文字节点</text>
+          <rect x="136" y="8" width="46" height="15" rx="7.5" fill="#3b82f6" fillOpacity="0.16" />
+          <text x="159" y="18.2" textAnchor="middle" fontSize="7" className="vo-svg-blue-ink" fontWeight="600">生成中</text>
+
+          <g className="vo-cv-ai-lines">
+            <rect x="14" y="34" width="142" height="5.5" rx="2.5" fill="#3b82f6" fillOpacity="0.78" />
+            <rect x="14" y="48" width="164" height="5.5" rx="2.5" fill="#3b82f6" fillOpacity="0.54" />
+            <rect x="14" y="62" width="128" height="5.5" rx="2.5" fill="#3b82f6" fillOpacity="0.4" />
+            <rect x="14" y="76" width="150" height="5.5" rx="2.5" fill="#3b82f6" fillOpacity="0.28" />
+          </g>
+
+          {/* 沉淀为文档 / 转导图 */}
+          <g transform="translate(14, 93)">
+            <g className="vo-cv-save-pills">
+              <rect x="0" y="0" width="76" height="19" rx="9.5" fill="#10b981" fillOpacity="0.16" stroke="#10b981" strokeOpacity="0.5" strokeWidth="0.9" />
+              <text x="38" y="12.2" textAnchor="middle" fontSize="7.5" className="vo-svg-emerald-ink" fontWeight="600">存为文档</text>
+              <rect x="84" y="0" width="68" height="19" rx="9.5" fill="#14b8a6" fillOpacity="0.16" stroke="#0d9488" strokeOpacity="0.5" strokeWidth="0.9" />
+              <text x="118" y="12.2" textAnchor="middle" fontSize="7.5" className="vo-svg-teal-ink" fontWeight="600">转导图</text>
+            </g>
+          </g>
+        </g>
+
+        {/* 底部极简浮岛工具条 */}
+        <g transform="translate(154, 228)">
+          <rect x="0" y="0" width="212" height="22" rx="11" className="vo-svg-card-bg" strokeWidth="1" />
+          <text x="26" y="14" textAnchor="middle" fontSize="7.5" className="vo-svg-ink" fontWeight="600">+ 文本</text>
+          <text x="72" y="14" textAnchor="middle" fontSize="7.5" className="vo-svg-ink" fontWeight="600">+ 分组</text>
+          <text x="116" y="14" textAnchor="middle" fontSize="7.5" className="vo-svg-blue-ink" fontWeight="600">+ AI</text>
+          <line x1="146" y1="5" x2="146" y2="17" className="vo-svg-divider-stroke" strokeWidth="1" />
+          <text x="179" y="14" textAnchor="middle" fontSize="7.5" className="vo-svg-muted" fontFamily="monospace">100%</text>
+        </g>
+      </g>
     </svg>
   )
 }
@@ -579,7 +709,7 @@ function FeedbackOnboardingIllustration(): JSX.Element {
 
 /**
  * 新版本功能引导弹窗：在安装或更新版本后首次打开首页时居中展示；
- * 含自由组合模式、文档工作台、快捷窗口、multideck CLI Skill 与问题反馈五页引导。
+ * 含自由组合模式、文档工作台、无限画布、快捷窗口、multideck CLI Skill 与问题反馈六页引导。
  * 用户关闭后记录版本号与安装标记，后续重启不再弹出，直至下次安装或更新。
  */
 export default function VersionOnboardingModal(): JSX.Element | null {
@@ -688,7 +818,7 @@ export default function VersionOnboardingModal(): JSX.Element | null {
         <AppIcon name="close" size={16} />
       </button>
 
-      {/* 等高叠放容器：前三页 SVG 280px 与第 4 页按钮行等高，锁定四页高度一致 */}
+      {/* 等高叠放容器：五页 SVG 280px 与 CLI 页按钮行等高，锁定六页高度一致 */}
       <div className="grid">
         {/* 第 1 页：自由组合模式 */}
         <div
@@ -705,7 +835,7 @@ export default function VersionOnboardingModal(): JSX.Element | null {
               自由组合：自定义你的工作流
             </h2>
             <p className="mt-1.5 text-body leading-relaxed text-fg-muted">
-              按习惯自由拼装 AI、Agent、网页、文件、导图与终端并保存为预设。适合编程联调、边看网页边伴读、多模型评审等场景。
+              按习惯自由拼装 AI、Agent、网页、文件、图示与终端并保存为预设。适合编程联调、边看网页边伴读、多模型评审等场景。
             </p>
           </div>
         </div>
@@ -730,11 +860,31 @@ export default function VersionOnboardingModal(): JSX.Element | null {
           </div>
         </div>
 
-        {/* 第 3 页：快捷窗口 */}
+        {/* 第 3 页：无限画布 Canvas */}
         <div
           aria-hidden={step !== 2}
           className={`col-start-1 row-start-1 flex flex-col transition-opacity duration-200 ${
             step === 2 ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+          }`}
+        >
+          <div className="vo-hero-stage vo-anim-canvas flex w-full flex-1 items-center">
+            <CanvasOnboardingIllustration />
+          </div>
+          <div className="px-6 pt-5 pb-4">
+            <h2 className="text-title font-semibold text-fg-primary">
+              无限画布：在自由空间组织灵感与 AI 协作
+            </h2>
+            <p className="mt-1.5 text-body leading-relaxed text-fg-muted">
+              在画布中自由摆放文字、文档、图片与分组，连线汇聚给 AI 文字节点并沉淀为文档或导图。在「自由组合」切换「无限画布（Canvas）」预设，或在「图示面板」随时新建与切换画布、导图与流程图。
+            </p>
+          </div>
+        </div>
+
+        {/* 第 4 页：快捷窗口 */}
+        <div
+          aria-hidden={step !== 3}
+          className={`col-start-1 row-start-1 flex flex-col transition-opacity duration-200 ${
+            step === 3 ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
           }`}
         >
           <div className="vo-hero-stage vo-anim-quick flex w-full flex-1 items-center">
@@ -750,11 +900,11 @@ export default function VersionOnboardingModal(): JSX.Element | null {
           </div>
         </div>
 
-        {/* 第 4 页：multideck CLI Skill */}
+        {/* 第 5 页：multideck CLI Skill */}
         <div
-          aria-hidden={step !== 3}
+          aria-hidden={step !== 4}
           className={`col-start-1 row-start-1 flex flex-col transition-opacity duration-200 ${
-            step === 3 ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+            step === 4 ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
           }`}
         >
           <div className="vo-hero-stage vo-anim-cli flex w-full flex-1 items-center">
@@ -771,7 +921,7 @@ export default function VersionOnboardingModal(): JSX.Element | null {
             <div className="mt-4 flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                tabIndex={step === 3 ? 0 : -1}
+                tabIndex={step === 4 ? 0 : -1}
                 disabled={!status.skillDir}
                 onClick={() => { void handleCopyInstallCmd() }}
                 className="h-9 rounded-lg bg-primary-fill px-4 text-body font-medium text-on-fill transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
@@ -780,7 +930,7 @@ export default function VersionOnboardingModal(): JSX.Element | null {
               </button>
               <button
                 type="button"
-                tabIndex={step === 3 ? 0 : -1}
+                tabIndex={step === 4 ? 0 : -1}
                 disabled={!status.skillDir}
                 onClick={handleOpenSkillDir}
                 className="h-9 rounded-lg border border-border-subtle bg-surface-subtle px-4 text-body text-fg-primary transition-colors hover:border-primary/40 hover:text-primary disabled:cursor-not-allowed disabled:opacity-50"
@@ -790,7 +940,7 @@ export default function VersionOnboardingModal(): JSX.Element | null {
               {needsAddToPath && (
                 <button
                   type="button"
-                  tabIndex={step === 3 ? 0 : -1}
+                  tabIndex={step === 4 ? 0 : -1}
                   disabled={addingPath}
                   onClick={() => { void handleAddToPath() }}
                   className="h-9 rounded-lg border border-warning/35 bg-warning-tint/10 px-3.5 text-label font-medium text-warning transition-colors hover:bg-warning-tint/15 disabled:cursor-not-allowed disabled:opacity-50"
@@ -805,11 +955,11 @@ export default function VersionOnboardingModal(): JSX.Element | null {
           </div>
         </div>
 
-        {/* 第 5 页：问题反馈入口引导 */}
+        {/* 第 6 页：问题反馈入口引导 */}
         <div
-          aria-hidden={step !== 4}
+          aria-hidden={step !== 5}
           className={`col-start-1 row-start-1 flex flex-col transition-opacity duration-200 ${
-            step === 4 ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+            step === 5 ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
           }`}
         >
           <div className="vo-hero-stage vo-anim-feedback flex w-full flex-1 items-center">
@@ -845,6 +995,15 @@ export default function VersionOnboardingModal(): JSX.Element | null {
         </div>
 
         <div className="flex items-center gap-2">
+          {step < TOTAL_STEPS - 1 && (
+            <button
+              type="button"
+              onClick={dismiss}
+              className="h-8 rounded-lg px-3 text-label text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg-primary"
+            >
+              跳过
+            </button>
+          )}
           {step > 0 && (
             <button
               type="button"

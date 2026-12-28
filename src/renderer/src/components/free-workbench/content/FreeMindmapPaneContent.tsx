@@ -150,11 +150,18 @@ function FreeMindmapPaneContent({ pane, onPaneStatePatch, onDragPointerDown }: F
   }, [pane.id, pane.activeMindmapId, onPaneStatePatch])
 
   const library = useGraphicLibraryData(pane.id, [...(vaultReady ? [vaultReady] : []), ...extraVaultRoots])
+  const isCanvasDefault = pane.defaultGraphicKind === 'canvas'
+  const orderedKinds: GraphicKind[] = isCanvasDefault ? ['canvas', 'mindmap', 'drawio'] : GRAPHIC_KINDS
   const tabs = useMemo(() => sanitizeGraphicTargets(pane.graphicTabs), [pane.graphicTabs])
-  const activeKey = tabs.some(tab => tab.key === pane.activeGraphicKey) ? pane.activeGraphicKey! : GRAPHIC_COMPOSER_TAB_KEY
+  const activeKey: string | null = tabs.some(tab => tab.key === pane.activeGraphicKey)
+    ? pane.activeGraphicKey!
+    : isCanvasDefault && pane.activeGraphicKey !== GRAPHIC_COMPOSER_TAB_KEY
+      ? null
+      : GRAPHIC_COMPOSER_TAB_KEY
   const activeTarget = tabs.find(tab => tab.key === activeKey)
   const [creating, setCreating] = useState(false)
   const pendingRef = useRef(false)
+  const autoOpenedRef = useRef(false)
   const actual = () => useFreeWorkbenchStore.getState().panes[pane.id] as FreeMindmapPaneState | undefined
   const switchTo = async (target: GraphicTarget | null): Promise<void> => {
     if (pendingRef.current) return
@@ -184,20 +191,49 @@ function FreeMindmapPaneContent({ pane, onPaneStatePatch, onDragPointerDown }: F
       const before = sanitizeGraphicTargets(current.graphicTabs)
       const index = before.findIndex(tab => tab.key === target.key)
       const next = before.filter(tab => tab.key !== target.key)
-      onPaneStatePatch?.(pane.id, { graphicTabs: next, activeGraphicKey: current.activeGraphicKey === target.key ? next[Math.min(index, next.length - 1)]?.key || GRAPHIC_COMPOSER_TAB_KEY : current.activeGraphicKey })
+      const fallbackActive = isCanvasDefault ? null : GRAPHIC_COMPOSER_TAB_KEY
+      onPaneStatePatch?.(pane.id, {
+        graphicTabs: next,
+        activeGraphicKey: current.activeGraphicKey === target.key
+          ? (next.length > 0 ? next[Math.min(index, next.length - 1)].key : fallbackActive)
+          : current.activeGraphicKey
+      })
     } finally { pendingRef.current = false }
   }
   const newFile = async (kind: GraphicKind): Promise<void> => {
-    const root = vaultReady || library.defaultVaultRoot
-    if (!root || creating) { if (!root) showHint('请先绑定工作区'); return }
+    if (creating) return
     setCreating(true)
+    let tempOwner: string | null = null
+    let authorizedRoot = ''
     try {
+      let root = vaultReady || library.defaultVaultRoot
+      if (!root) {
+        const res = await window.api.workbench.getDefaultWorkspace().catch(() => null)
+        if (res?.success && res.data?.path) root = res.data.path
+      }
+      if (!root) { showHint('请先绑定工作区'); return }
+      authorizedRoot = root
+      if (normalizeRootCompare(root) !== normalizeRootCompare(vaultReady)) {
+        tempOwner = `gfx-create-${pane.id}`
+        await activateWorkspaceOwnerAdapter(root, tempOwner)
+      }
       const result = await createGraphicFile(root, kind)
       if (result.target) { await switchTo(result.target); void library.refresh() }
       else showHint(result.error || '新建失败')
     } catch (err) { showHint(String(err)) }
-    finally { setCreating(false) }
+    finally {
+      if (tempOwner && authorizedRoot) void releaseWorkspaceOwnerAdapter(authorizedRoot, tempOwner)
+      setCreating(false)
+    }
   }
+  // Canvas 默认面板首次打开且尚未选择过标签时，优先定位已有 .canvas 文件。
+  useEffect(() => {
+    if (!isCanvasDefault || !library.initialized || tabs.length > 0 || pane.activeGraphicKey !== undefined || autoOpenedRef.current) return
+    autoOpenedRef.current = true
+    if (library.canvasFiles.length > 0) {
+      void switchTo(library.canvasFiles[0].target)
+    }
+  }, [isCanvasDefault, library.initialized, library.canvasFiles, tabs.length, pane.activeGraphicKey])
   // 旧布局只有导图库 id：保留原生成上下文，并在文件列表可用时迁移为路径标签。
   useEffect(() => {
     if (pane.graphicTabs !== undefined || !pane.activeMindmapId) return
@@ -224,7 +260,7 @@ function FreeMindmapPaneContent({ pane, onPaneStatePatch, onDragPointerDown }: F
       <div className="flex min-h-0 flex-1">
         {pane.libraryOpen && <>
           <div className="min-h-0 shrink-0 overflow-hidden" style={{ width: pane.libraryWidth }}>
-            <GraphicLibraryPanel data={library} onDeleteMindmap={entry => {
+            <GraphicLibraryPanel data={library} preferredKind={pane.defaultGraphicKind} onDeleteMindmap={entry => {
               // Deleting a library member is destructive; keep the existing explicit confirmation flow.
               if (window.confirm('删除思维导图「' + entry.title + '」？')) {
                 void window.api.mindmapsDelete(entry.id).then(() => library.refresh())
@@ -254,8 +290,83 @@ function FreeMindmapPaneContent({ pane, onPaneStatePatch, onDragPointerDown }: F
               </div>)}
             </div>
             {activeTarget && <button type="button" title="在文件标签打开" aria-label="在文件标签打开" onClick={() => void openGraphicInFileLabel(activeTarget)} className="w-7 h-7 shrink-0 rounded hover:bg-surface-hover flex items-center justify-center text-fg-muted"><AppIcon name="open_in_new" size={15}/></button>}
-            <CustomDropdown buttonAriaLabel="新建图示文件" value={null} onChange={kind => void newFile(kind as GraphicKind)} disabled={creating} options={GRAPHIC_KINDS.map(kind => ({ value: kind, label: graphicKindMenuMeta(kind).menuLabel }))} dropdownWidth="w-40" hideArrow renderButton={() => <AppIcon name="add" size={17}/>} buttonClassName="w-7 h-7 mr-1 shrink-0 rounded hover:bg-surface-hover flex items-center justify-center text-fg-muted" />
+            {isCanvasDefault ? (
+              <div className="flex items-center shrink-0 mr-1">
+                <button
+                  type="button"
+                  disabled={creating}
+                  title="新建画布"
+                  aria-label="新建画布"
+                  onClick={() => void newFile('canvas')}
+                  className="w-7 h-7 shrink-0 rounded hover:bg-surface-hover flex items-center justify-center text-fg-muted disabled:opacity-50"
+                >
+                  <AppIcon name="add" size={17} />
+                </button>
+                <CustomDropdown
+                  buttonAriaLabel="新建其他图示文件"
+                  value={null}
+                  onChange={kind => void newFile(kind as GraphicKind)}
+                  disabled={creating}
+                  options={orderedKinds.map(kind => ({ value: kind, label: graphicKindMenuMeta(kind).menuLabel }))}
+                  dropdownWidth="w-40"
+                  hideArrow
+                  renderButton={() => <AppIcon name="expand_more" size={14} />}
+                  buttonClassName="w-5 h-7 shrink-0 rounded hover:bg-surface-hover flex items-center justify-center text-fg-muted"
+                />
+              </div>
+            ) : (
+              <CustomDropdown buttonAriaLabel="新建图示文件" value={null} onChange={kind => void newFile(kind as GraphicKind)} disabled={creating} options={orderedKinds.map(kind => ({ value: kind, label: graphicKindMenuMeta(kind).menuLabel }))} dropdownWidth="w-40" hideArrow renderButton={() => <AppIcon name="add" size={17}/>} buttonClassName="w-7 h-7 mr-1 shrink-0 rounded hover:bg-surface-hover flex items-center justify-center text-fg-muted" />
+            )}
           </div>
+          {isCanvasDefault && activeKey === null && (
+            <div className="flex-1 min-h-0 min-w-0 flex items-center justify-center p-6 bg-surface" data-canvas-empty-state={pane.id}>
+              <div className="max-w-md w-full rounded-2xl border border-border-subtle bg-surface-solid p-6 text-center shadow-sm">
+                <div className="mx-auto mb-3 w-12 h-12 rounded-2xl bg-primary-fill/10 flex items-center justify-center">
+                  <GraphicKindIcon kind="canvas" size={26} />
+                </div>
+                <h2 className="text-title font-semibold text-fg-primary">无限画布</h2>
+                <p className="mt-1.5 text-body text-fg-muted leading-relaxed">
+                  在自由空间中组织文本、文件、图片与分组，连线协作 AI 文字节点；同一图示面板内也可随时切换思维导图与流程图。
+                </p>
+                <div className="mt-5 flex flex-col items-center gap-3">
+                  <button
+                    type="button"
+                    disabled={creating}
+                    onClick={() => void newFile('canvas')}
+                    className="h-9 px-5 rounded-lg bg-primary-fill text-on-fill text-body font-medium hover:opacity-90 disabled:opacity-50 inline-flex items-center gap-1.5"
+                  >
+                    <AppIcon name="add" size={16} />
+                    <span>{creating ? '创建中…' : '新建画布'}</span>
+                  </button>
+                  <div className="flex flex-wrap items-center justify-center gap-2 text-caption text-fg-muted">
+                    <button
+                      type="button"
+                      disabled={creating}
+                      onClick={() => void newFile('mindmap')}
+                      className="px-2.5 py-1 rounded-md hover:bg-surface-hover hover:text-fg-primary transition-colors"
+                    >
+                      新建思维导图
+                    </button>
+                    <button
+                      type="button"
+                      disabled={creating}
+                      onClick={() => void newFile('drawio')}
+                      className="px-2.5 py-1 rounded-md hover:bg-surface-hover hover:text-fg-primary transition-colors"
+                    >
+                      新建流程图
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void switchTo(null)}
+                      className="px-2.5 py-1 rounded-md hover:bg-surface-hover hover:text-fg-primary transition-colors"
+                    >
+                      AI 创作
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
           <div className="flex-1 min-h-0 min-w-0 flex flex-col" style={{ display: activeKey === GRAPHIC_COMPOSER_TAB_KEY ? 'flex' : 'none' }}>
       <MindmapWorkspace
         paneId={pane.id}

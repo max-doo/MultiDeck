@@ -17,6 +17,7 @@ import {
   useFreeWorkbenchStore
 } from '../../../store/freeWorkbenchStore'
 import { AppIcon } from '../../icons/AppIcon'
+import GraphicKindIcon from '../../graphic/GraphicKindIcon'
 import { FREE_PANE_TYPE_META, FREE_THUMB_GAP } from '../freePaneConstants'
 import FreeLayoutManagerPopover from '../runtime/FreeLayoutManagerPopover'
 
@@ -418,6 +419,35 @@ function FreeTopPillInner(): JSX.Element | null {
                     )
                   })}
                 </div>
+                <button
+                  type="button"
+                  onClick={() => setNewLayoutTemplate('canvas')}
+                  className={`w-full p-2 rounded-xl border flex items-center gap-2.5 text-left transition-all ${
+                    newLayoutTemplate === 'canvas'
+                      ? 'bg-info/10 border-primary'
+                      : 'bg-surface-subtle border-transparent hover:bg-surface-hover'
+                  }`}
+                >
+                  <div
+                    className={`w-[34px] h-[22px] shrink-0 rounded-[4px] flex items-center justify-center ${
+                      newLayoutTemplate === 'canvas'
+                        ? 'bg-primary-fill/20 border border-primary'
+                        : 'bg-surface-elevated border border-border-strong'
+                    }`}
+                  >
+                    <GraphicKindIcon kind="canvas" size={13} />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div
+                      className={`text-caption font-medium ${
+                        newLayoutTemplate === 'canvas' ? 'text-primary' : 'text-fg-primary'
+                      }`}
+                    >
+                      无限画布（Canvas）
+                    </div>
+                    <div className="text-tiny text-fg-muted">单全尺寸图示面板 · 默认画布</div>
+                  </div>
+                </button>
                 <button
                   type="button"
                   onClick={() => {
