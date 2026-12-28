@@ -91,6 +91,7 @@ export interface AgentSessionNamingServiceDeps {
   extractUserText: (content: unknown) => string
   findSessionFile: (sessionId: string) => Promise<string | undefined>
   listSessions: () => Promise<Array<{ id: string; title: string; name?: string }>>
+  onSessionRenamed?: (sessionId: string) => void
 }
 
 /**
@@ -284,6 +285,7 @@ export class AgentSessionNamingService {
           }
           currentActive.session.setSessionName(title)
           currentActive.title = title
+          this.deps.onSessionRenamed?.(candidate.id)
         } else {
           const filePath = await this.deps.findSessionFile(candidate.id)
           if (!filePath) {
@@ -297,6 +299,7 @@ export class AgentSessionNamingService {
             continue
           }
           currentManager.appendSessionInfo(title)
+          this.deps.onSessionRenamed?.(candidate.id)
         }
         result.renamed++
         this.lastNamingFailure = null
@@ -405,6 +408,7 @@ export class AgentSessionNamingService {
 
       active.session.setSessionName(title)
       active.title = title
+      this.deps.onSessionRenamed?.(sessionId)
       this.lastNamingFailure = null
     } finally {
       active.titleGenerationInFlight = false

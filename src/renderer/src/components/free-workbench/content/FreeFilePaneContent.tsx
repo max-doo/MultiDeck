@@ -21,7 +21,12 @@ import {
   type EditorMode,
   type WorkbenchTabItem
 } from '../../../store/workbenchStore'
-import { WorkbenchFilePaneProvider, useWorkbenchPaneStoreApi } from '../../../store/workbenchPaneContext'
+import {
+  useHostVisible,
+  WorkbenchFilePaneProvider,
+  WorkbenchHostVisibleProvider,
+  useWorkbenchPaneStoreApi
+} from '../../../store/workbenchPaneContext'
 import { useFreeWorkbenchStore } from '../../../store/freeWorkbenchStore'
 import type {
   FreeFilePaneState,
@@ -268,6 +273,12 @@ function FreeFilePaneBody({ pane, onPaneStatePatch }: FreeFilePaneContentProps):
   const isFocused = useFreeWorkbenchStore((s) =>
     s.panes[paneId] ? s.activeFocusedPaneId === paneId : true
   )
+  const pageVisible = useHostVisible()
+  const paneVisible = useFreeWorkbenchStore((s) => {
+    if (s.retiredPanes[paneId]) return false
+    if (s.maximizedPaneId && s.maximizedPaneId !== paneId) return false
+    return true
+  })
 
   const [sidebarDragging, setSidebarDragging] = useState(false)
   // 标签栏上移到面板 header（用户裁决 2026-11-29）：header 中预留的插槽由
@@ -534,11 +545,12 @@ function FreeFilePaneBody({ pane, onPaneStatePatch }: FreeFilePaneContentProps):
   }
 
   return (
-    <div
-      ref={rootRef}
-      data-free-file-pane={paneId}
-      className="flex flex-col h-full w-full overflow-hidden relative select-none bg-surface-solid"
-    >
+    <WorkbenchHostVisibleProvider visible={pageVisible && paneVisible}>
+      <div
+        ref={rootRef}
+        data-free-file-pane={paneId}
+        className="flex flex-col h-full w-full overflow-hidden relative select-none bg-surface-solid"
+      >
       {sidebarDragging && (
         <div className="fixed inset-0 z-popover cursor-col-resize select-none bg-transparent no-drag" />
       )}
@@ -632,7 +644,8 @@ function FreeFilePaneBody({ pane, onPaneStatePatch }: FreeFilePaneContentProps):
           <FreeFilePaneEmptyVault />
         </div>
       )}
-    </div>
+      </div>
+    </WorkbenchHostVisibleProvider>
   )
 }
 

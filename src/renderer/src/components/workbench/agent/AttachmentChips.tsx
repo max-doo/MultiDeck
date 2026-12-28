@@ -2,7 +2,9 @@ import { useCallback, useMemo, type ReactNode } from 'react'
 import { FileChipIcon, WorkbenchFileChip } from '../WorkbenchFileChip'
 import { AppIcon } from '../../icons/AppIcon'
 import { useWorkbenchStore } from '../../../store/workbenchStore'
+import { useAgentSessionStore } from '../../../store/agentSessionStore'
 import { agentChipOpenOptions, resolveAbsolute, toWorkspaceRelative } from './filePathUtils'
+import { baseName } from './agentRenderUtils'
 import { peekFileExistence, useFileExistenceVersion } from './fileExistenceCache'
 import { MARKDOWN_EXTENSIONS, type WorkbenchFileNode } from '../../../../../shared/types/workbench'
 
@@ -70,16 +72,18 @@ function findTreePathByAbs(
   return findTreeNodeByAbs(nodes, absPath)?.path ?? null
 }
 
-/** 用户消息正文分段：text 段原样渲染，mention 段渲染内联文件 chip，skill 段渲染高亮 skill 标签。 */
+/** 用户消息正文分段：text 段原样渲染，mention 段渲染内联文件 chip，conversation 段渲染历史对话引用 chip，skill 段渲染高亮 skill 标签。 */
 interface MentionSegment {
-  type: 'text' | 'mention' | 'skill'
-  /** text 段的原始文本；mention 段的 `@token`（含 @）；skill 段的 skill 名称。 */
+  type: 'text' | 'mention' | 'conversation' | 'skill'
+  /** text 段的原始文本；mention 段的 `@token`（含 @）；conversation 段的原始 token；skill 段的 skill 名称。 */
   value: string
   /** mention 段 resolve 后的绝对路径，用于点击与去重。 */
   resolved?: string
+  /** conversation 段的会话 ID。 */
+  sessionId?: string
 }
 
-const USER_TOKEN_RE = /@((?:(?!\/skill:)[^\s@])+)|(?:^|(?<=\s))\/skill:([^\s/]+)(?=\s|$)/g
+const USER_TOKEN_RE = /@conversation:([A-Za-z0-9_-]{8,128})|conversation:\/\/([A-Za-z0-9_-]{8,128})|@((?:(?!\/skill:)[^\s@])+)|(?:^|(?<=\s))\/skill:([^\s/]+)(?=\s|$)/gi
 const MENTION_PATH_LIKE = (token: string): boolean =>
   /^[A-Za-z]:[\\/]/.test(token) ||
   token.startsWith('/') ||
@@ -89,19 +93,41 @@ const MENTION_PATH_LIKE = (token: string): boolean =>
   token.includes('\\')
 
 /**
- * 把用户消息正文按 `@path` 和 `/skill:name` token 切成 text/mention/skill 段，供内联渲染。
- * - 每个 resolved 路径只保留首个出现的 token；prompt 自动拼接的重复
- *   `@absPath`（attachments 通道追加到末尾的那份）按重复吞掉，同一文件
- *   在气泡里只有一个内联 chip。
+ * 把用户消息正文按 `@conversation:<id>`、`conversation://<id>`、`@path` 和 `/skill:name` token 切成内联渲染段。
+ * - 每个 resolved 文件路径或会话 ID 只保留首个出现的 token；
  * - 重复 token 删除后若留下孤立的尾随空白行，一并剥除，不留空段。
  */
 function splitMentionSegments(text: string, cwd?: string): MentionSegment[] {
   if (!text) return []
   const seen = new Set<string>()
+  const seenConversations = new Set<string>()
   const segments: MentionSegment[] = []
   let cursor = 0
   for (const match of text.matchAll(USER_TOKEN_RE)) {
-    const skillName = match[2]
+    const convMentionId = match[1]
+    const convLinkId = match[2]
+    const convId = convMentionId ?? convLinkId
+    if (convId !== undefined) {
+      const cleanId = convId.replace(TRAILING_PUNCT_RE, '')
+      const fullEnd = match.index + match[0].length - (convId.length - cleanId.length)
+      if (match.index > cursor) {
+        segments.push({ type: 'text', value: text.slice(cursor, match.index) })
+      }
+      if (seenConversations.has(cleanId)) {
+        cursor = fullEnd
+        continue
+      }
+      seenConversations.add(cleanId)
+      segments.push({
+        type: 'conversation',
+        value: text.slice(match.index, fullEnd),
+        sessionId: cleanId
+      })
+      cursor = fullEnd
+      continue
+    }
+
+    const skillName = match[4]
     if (skillName !== undefined) {
       if (match.index > cursor) {
         segments.push({ type: 'text', value: text.slice(cursor, match.index) })
@@ -111,7 +137,7 @@ function splitMentionSegments(text: string, cwd?: string): MentionSegment[] {
       continue
     }
 
-    const token = match[1].replace(TRAILING_PUNCT_RE, '')
+    const token = match[3].replace(TRAILING_PUNCT_RE, '')
     // token 在 match[0] 里的结束位（@ + 剥掉尾随标点的 token），
     // 标点不属于路径，留给后续 text 段原样渲染。
     const tokenEnd = match.index + 1 + token.length
@@ -170,6 +196,8 @@ export function InlineMentionText({ text, cwd, tone = 'on-primary' }: InlineMent
   const openFile = useWorkbenchStore((s) => s.openFile)
   // 订阅文件树：目录 mention 需要按真实节点类型渲染文件夹图标。
   const fileTree = useWorkbenchStore((s) => s.fileTree)
+  const sessions = useAgentSessionStore((s) => s.sessions)
+  const resumeSession = useAgentSessionStore((s) => s.resumeSession)
 
   const segments = useMemo(() => splitMentionSegments(text, cwd), [text, cwd])
 
@@ -197,6 +225,52 @@ export function InlineMentionText({ text, cwd, tone = 'on-primary' }: InlineMent
   const nodes: ReactNode[] = segments.map((seg, i) => {
     if (seg.type === 'text') {
       return <span key={i}>{seg.value}</span>
+    }
+    if (seg.type === 'conversation' && seg.sessionId) {
+      const target = sessions.find((s) => s.id === seg.sessionId)
+      const label = target?.title || `对话 ${seg.sessionId.slice(0, 8)}`
+      const tooltip = target
+        ? [target.title, target.cwd ? `${baseName(target.cwd)} · ${seg.sessionId}` : seg.sessionId].join('\n')
+        : `会话已删除或暂不可用 (${seg.sessionId})`
+      if (!target) {
+        return (
+          <span
+            key={i}
+            title={tooltip}
+            className={
+              isOnPrimary
+                ? 'mx-0.5 inline-flex items-center gap-1 rounded-md border border-on-fill/20 bg-on-fill/[0.12] px-1.5 py-0.5 align-baseline leading-none text-on-fill/80'
+                : 'mx-0.5 inline-flex items-center gap-1 rounded-md border border-border-subtle bg-surface-subtle px-1.5 py-0.5 align-baseline leading-none text-fg-muted'
+            }
+          >
+            <AppIcon name="chat" size="1em" className="shrink-0" />
+            <span className="max-w-44 truncate">{label}</span>
+          </span>
+        )
+      }
+      return (
+        <button
+          key={i}
+          type="button"
+          title={tooltip}
+          onClick={(e) => {
+            e.stopPropagation()
+            void resumeSession(seg.sessionId!)
+          }}
+          className={
+            isOnPrimary
+              ? 'mx-0.5 inline-flex items-center gap-1 rounded-md border border-on-fill/25 bg-on-fill/[0.18] px-1.5 py-0.5 align-baseline leading-none font-medium text-on-fill transition-colors hover:bg-on-fill/[0.28]'
+              : 'mx-0.5 inline-flex items-center gap-1 rounded-md border border-primary/25 bg-primary-fill/10 px-1.5 py-0.5 align-baseline leading-none font-medium text-primary transition-colors hover:bg-primary-fill/20'
+          }
+        >
+          <AppIcon
+            name="chat"
+            size="1em"
+            className={`shrink-0 ${isOnPrimary ? 'text-on-fill' : 'text-primary'}`}
+          />
+          <span className="max-w-44 truncate">{label}</span>
+        </button>
+      )
     }
     if (seg.type === 'skill') {
       return (

@@ -2,6 +2,119 @@
 
 ## 2026-12-28
 
+### 23:48 | Codex
+
+- done: 补齐同版本 1.4.0 重发变更日志，记录历史对话检索、Agent Reach 与工作台交互修复
+- modified:
+  - `CHANGELOG.md`
+  - `src/shared/types/agentRuntime.ts`
+
+### 21:01 | agent
+
+- done: 统一 ModalFooter 右对齐并将 CLI 插件安装向导主操作移入 footer，修复关闭按钮与主按钮偏左问题
+- modified:
+  - `src/renderer/src/components/ui/Modal.tsx`
+  - `src/renderer/src/components/workbench/agent/plugins/PluginSetupModal.tsx`
+
+### 20:56 | Antigravity
+
+- done: 实现 Agent 跨会话历史检索（search_conversations + read_conversation，支持关键词与精确 ID/链接/路径查找及按需 Trace 分页）与输入框 @conversation（@对话）上下文引用，含 SQLite FTS5 trigram 可重建索引、权限隔离、脱敏、设置页、历史菜单快捷操作与单测
+- decision: 复用 Electron 45 内置 node:sqlite FTS5 trigram（零新生产依赖）+ <3 字符词参数化 LIKE 回退；@conversation 采用元数据上下文块 + 按需调用 read_conversation，避免整段历史硬塞 prompt
+- added:
+  - `src/shared/types/agentRecall.ts`
+  - `src/shared/utils/conversationRef.ts`
+  - `src/main/services/agent/conversationProjection.ts`
+  - `src/main/services/agent/conversationRecallIndex.ts`
+  - `src/main/services/agent/AgentConversationRecallService.ts`
+  - `src/main/services/conversationRecallTools.ts`
+  - `src/main/extensions/referencedConversations.ts`
+  - `src/renderer/src/store/agent/agentRecallHelpers.ts`
+  - `src/renderer/src/components/workbench/agent/AgentConversationRecallSettings.tsx`
+  - `src/main/services/agent/conversationProjection.test.ts`
+  - `src/main/services/agent/conversationRecallIndex.test.ts`
+  - `src/main/services/agent/AgentConversationRecallService.test.ts`
+  - `src/renderer/src/store/agent/agentRecallHelpers.test.ts`
+- modified:
+  - `src/shared/types/agentRuntime.ts`
+  - `src/main/services/agent/AgentSessionHistoryService.ts`
+  - `src/main/services/agent/AgentSessionNamingService.ts`
+  - `src/main/services/agentGuidancePrompt.ts`
+  - `src/main/services/permissionPolicy.ts`
+  - `src/main/services/subagentTypes.ts`
+  - `src/main/services/AgentSessionService.ts`
+  - `src/main/ipc/agent.ts`
+  - `src/preload/domains/agent.ts`
+  - `src/renderer/src/types/agent.ts`
+  - `src/renderer/src/store/agent/agentSessionTypes.ts`
+  - `src/renderer/src/store/agent/agentSessionEvents.ts`
+  - `src/renderer/src/store/agentSessionStore.ts`
+  - `src/renderer/src/components/workbench/agent/AgentComposer.tsx`
+  - `src/renderer/src/components/workbench/agent/AgentComposerEditor.tsx`
+  - `src/renderer/src/components/workbench/agent/AttachmentChips.tsx`
+  - `src/renderer/src/components/workbench/agent/AgentHistoryMenu.tsx`
+  - `src/renderer/src/components/workbench/AgentCard.tsx`
+  - `src/renderer/src/components/workbench/agent/agentRenderUtils.ts`
+  - `src/renderer/src/components/workbench/agent/ToolGroup.tsx`
+  - `src/renderer/src/pages/SettingsPage.tsx`
+- lesson: 分页预算计算中不要用固定大预留值（如 512B）叠加在短 max_tokens（如 200 -> 600B）上，否则首条消息后的剩余字节会低于切片阈值，导致长消息被推迟到下一页而非当页截断续读
+
+### 20:25 | Antigravity
+
+- done: 精简文档工作台侧栏图示面板 KbGraphicPanel：顶栏去重统一文案为「AI 生成导图」并补齐图标、移除重复的 auto_awesome 按钮与抽屉顶部破版工具行、接通 GraphicLibraryPanel 分组新建/重命名/删除及 GraphicFileTabSurface 新目标打开回调
+- modified:
+  - `src/renderer/src/components/graphic/KbGraphicPanel.tsx`
+
+### 20:10 | Antigravity
+
+- done: 新增 Agent Reach 便携 Python CLI 插件（max-doo/multideck-agent-reach-cli v1.6.3-portable.1，win32-x64 + linux-x64 已发布并接入签名索引脚本），实现免登录即装即用、JSON 版本探测、stopCmd 尽力清理、~/.agent-reach 保护根、代理透传与命令分级门控。
+- added:
+  - `src/main/services/permissionPolicy.agentReach.test.ts`
+  - `src/renderer/src/assets/plugins/agent-reach.svg`
+  - `build/skills/plugin-assets/agent-reach/skills/agent-reach/SKILL.md`
+  - `build/skills/plugin-assets/agent-reach/skills/agent-reach/references/capabilities.md`
+  - `build/skills/plugin-assets/agent-reach/skills/agent-reach/ORIGIN.md`
+- modified:
+  - `src/shared/types/plugin.ts`
+  - `src/main/services/plugins/pluginCliRuntime.ts`
+  - `src/main/services/plugins/pluginCliRuntime.test.ts`
+  - `src/main/services/plugins/pluginRegistry.ts`
+  - `src/main/services/plugins/pluginRegistry.test.ts`
+  - `src/main/services/PluginService.ts`
+  - `src/main/services/PluginService.test.ts`
+  - `src/main/services/AgentSessionService.ts`
+  - `src/main/ipcHandlers.ts`
+  - `src/main/services/commandAnalyzer/bashAnalyzer.ts`
+  - `src/main/services/commandAnalyzer/externalCommandGate.ts`
+  - `src/renderer/src/assets/plugins/index.ts`
+  - `scripts/publish-cli-plugin-index.mjs`
+- lesson: Agent Reach 便携包（python-build-standalone）必须保留 stdlib 的 venv 和 ensurepip（tools.py 运行时调用 sys.executable -m venv），且不能走 PyInstaller；版本探测命令为 agent-reach version（stdout 单 JSON，--version 会返回非零）。
+
+### 19:41 | Antigravity
+
+- done: 修复文档工作台图片悬浮工具条切换到自由面板模式后残留常显的 bug：新增独立 WorkbenchHostVisibleProvider / useSurfaceVisible()，由 WorkbenchPage、FreeWorkbenchPage 与 FreeFilePaneContent 注入宿主可见性；imageInteractions/linkInteractions/footnoteInteractions 改为按 useSurfaceVisible() 清理并门控 body portal，同时补齐图片悬浮工具条的 pointerleave/pointerdown/scroll/blur/resize 离场清理
+- decision: 不将宿主页面可见性折入 useSurfaceActive()，以免模式切换时拆毁 MarkdownEditor 的 AnnotationBridge / sync flusher / 内核注册，而是拆出独立的 HostVisibleContext 与组合 hook useSurfaceVisible()
+- modified:
+  - `src/renderer/src/store/workbenchPaneContext.tsx`
+  - `src/renderer/src/pages/WorkbenchPage.tsx`
+  - `src/renderer/src/pages/FreeWorkbenchPage.tsx`
+  - `src/renderer/src/components/free-workbench/content/FreeFilePaneContent.tsx`
+  - `src/renderer/src/components/workbench/markdown/plugins/imageInteractions.tsx`
+  - `src/renderer/src/components/workbench/markdown/plugins/linkInteractions.tsx`
+  - `src/renderer/src/components/workbench/markdown/plugins/footnoteInteractions.tsx`
+  - `.memory/KNOWLEDGE.md`
+- lesson(promoted): 保活页（display:none 切换）内的 body portal 悬浮浮层除 useSurfaceActive() 外还须叠加宿主页面与窗格可见性；图片悬浮工具条监听 root pointerleave 时必须放行 relatedTarget 进入 portal 工具条自身，避免按钮区闪烁
+
+### 19:33 | Daisy
+
+- done: 精简 MultiDeck 总文档索引：按模块渐进披露，补齐原先未登记设计与验收文档；全部原链接目标保留，新索引链接验证通过。
+- decision: 总索引仅保留常青指南、模块入口与归档导航；细项由模块索引维护；不移动、不删除原文档，不在索引重复维护功能状态。
+- added:
+  - `docs/agent/INDEX.md`
+  - `docs/workbench/INDEX.md`
+  - `docs/design/INDEX.md`
+- modified:
+  - `docs/DOCS_INDEX.md`
+
 ### 18:28 | Daisy
 
 - done: 核实 AntiGravity 最新画布优化任务已结束；补齐 1.4.0 变更日志；全量 lint、双端 TypeScript、Markdown/Agent 1831 项、OTA 37 项、DMG 校验器 8 项及生产构建通过

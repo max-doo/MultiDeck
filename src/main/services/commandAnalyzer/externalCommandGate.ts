@@ -287,12 +287,33 @@ function gitConfigFilePaths(args: readonly string[]): string[] {
 }
 
 const FLOW_HEADS = new Set(['gflow', 'gflow-cli', 'flow'])
+const AGENT_REACH_HEADS = new Set(['agent-reach'])
+const AGENT_REACH_READ_ONLY_TOP_COMMANDS = new Set(['version', 'channels', 'doctor'])
 const FLOW_GLOBAL_VALUE_FLAGS = new Set(['--env-file'])
 const FLOW_READ_ONLY_TOP_COMMANDS = new Set([
   'models', 'capabilities', 'doctor', 'docs'
 ])
 const FLOW_READ_ONLY_VIDEO_FREE_SUBS = new Set(['assemble', 'captions', 'transcribe', '--help', '-h'])
 const FLOW_FREE_MOVIE_SUBS = new Set(['template', '--help', '-h'])
+
+function parseAgentReachSubcommands(args: readonly string[]): {
+  top?: string
+  sub?: string
+} {
+  let index = 0
+  while (index < args.length) {
+    const lower = args[index].toLowerCase()
+    if (lower === '-v' || lower === '--verbose') {
+      index += 1
+      continue
+    }
+    break
+  }
+  return {
+    top: args[index]?.toLowerCase(),
+    sub: args[index + 1]?.toLowerCase()
+  }
+}
 
 function parseFlowSubcommands(args: readonly string[]): {
   top?: string
@@ -335,6 +356,30 @@ export function detectBypassApprovalCommand(
   args: readonly string[]
 ): string | null {
   const normalizedHead = head.toLowerCase().replace(/^.*[\\/]/, '').replace(/\.(?:exe|cmd|bat|ps1)$/i, '')
+  if (AGENT_REACH_HEADS.has(normalizedHead)) {
+    const { top, sub } = parseAgentReachSubcommands(args)
+    if (!top || top === 'help' || top === '-h' || top === '--help') return null
+    if (sub === '-h' || sub === '--help') return null
+    if (top === 'update' || top === 'uninstall') {
+      return `Agent Reach 的安装/更新/卸载由 MultiDeck 插件页统一管理，禁止直接执行 agent-reach ${top}。`
+    }
+    if (top === 'setup' || (top === 'skill' && (sub === 'link' || sub === 'unlink'))) {
+      return `agent-reach ${top}${sub ? ` ${sub}` : ''} 会修改其他 AI 工具的 Skill 目录，即使在 bypass 模式下也需人工确认。`
+    }
+    if (top === 'add' || top === 'remove') {
+      return `agent-reach ${top} 会安装或移除外部运行时/工具/浏览器组件，即使在 bypass 模式下也需人工确认。`
+    }
+    if (top === 'login' || top === 'logout' || top === 'configure') {
+      return `agent-reach ${top} 涉及浏览器登录态或敏感配置写入（~/.agent-reach/config.yaml），即使在 bypass 模式下也需人工确认。`
+    }
+    if (top === 'browser' && (sub === 'setup' || sub === 'use')) {
+      return `agent-reach browser ${sub} 会安装专用浏览器或绑定浏览器配置，即使在 bypass 模式下也需人工确认。`
+    }
+    if (sub === 'transcribe') {
+      return `agent-reach ${top} transcribe 会调用外部付费/鉴权转录 API，即使在 bypass 模式下也需人工确认。`
+    }
+    return null
+  }
   if (!FLOW_HEADS.has(normalizedHead)) return null
   const { top, sub } = parseFlowSubcommands(args)
   if (!top || top === '-v' || top === '--version' || top === '-h' || top === '--help') return null
@@ -362,7 +407,7 @@ export function detectBypassApprovalCommand(
 /**
  * Evaluate a known external command (`git`, `npm`, `pnpm`, `node`, `python`,
  * `python3`, `py`, `tsc`, `find`, `fd`, `rg`, `sort`, `yq`, `gflow`,
- * `gflow-cli`, `flow`). Returns `null` if `head` is not one of the gated executables.
+ * `gflow-cli`, `flow`, `agent-reach`). Returns `null` if `head` is not one of the gated executables.
  */
 export function gateExternalCommand(
   head: string,
@@ -370,6 +415,25 @@ export function gateExternalCommand(
   isSensitive: (normalized: string, input: string) => boolean
 ): ExternalGateResult | null {
   switch (head) {
+    case 'agent-reach': {
+      const { top, sub } = parseAgentReachSubcommands(args)
+      if (!top || top === 'help' || top === '-h' || top === '--help') {
+        return { allowed: true, pathArgs: [] }
+      }
+      if (sub === '-h' || sub === '--help') {
+        return { allowed: true, pathArgs: [] }
+      }
+      if (AGENT_REACH_READ_ONLY_TOP_COMMANDS.has(top)) {
+        return { allowed: true, pathArgs: [] }
+      }
+      if (top === 'browser' && (sub === 'status' || sub === 'profiles')) {
+        return { allowed: true, pathArgs: [] }
+      }
+      if (top === 'skill' && !sub) {
+        return { allowed: true, pathArgs: [] }
+      }
+      return DENY
+    }
     case 'gflow':
     case 'gflow-cli':
     case 'flow': {

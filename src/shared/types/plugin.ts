@@ -108,6 +108,8 @@ export interface CliRuntimeTemplate {
   initCmd?: string[]
   loginCmd?: string[]
   logoutCmd?: string[]
+  /** 停用、重装或卸载前尽力执行的清理命令（如停止受管后台浏览器），失败不阻塞生命周期。 */
+  stopCmd?: string[]
   /** 是否在执行 CLI 子进程时注入 Electron resolveProxy 解析到的系统代理。 */
   injectSystemProxy?: boolean
   proxyProbeUrl?: string

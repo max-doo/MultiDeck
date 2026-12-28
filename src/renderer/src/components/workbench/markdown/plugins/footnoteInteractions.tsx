@@ -30,7 +30,7 @@ import { Extension } from '@tiptap/core'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
 import { AttrStep, DocAttrStep } from '@tiptap/pm/transform'
-import { useWorkbenchPaneStoreApi } from '../../../../store/workbenchPaneContext'
+import { useSurfaceVisible, useWorkbenchPaneStoreApi } from '../../../../store/workbenchPaneContext'
 import { useReaderScopeAttributes } from '../darkCanvasContext'
 import { collectFootnoteStateFromBnDocument } from '../nodes/footnoteNumbering'
 import { parseInlineLines } from '../core/irParse'
@@ -301,6 +301,7 @@ export function MarkdownFootnoteInteractions(): JSX.Element | null {
   const editorDom = useEditorDOMElement(editor)
   const readerAttributes = useReaderScopeAttributes()
   const wbStoreApi = useWorkbenchPaneStoreApi()
+  const surfaceVisible = useSurfaceVisible()
   const [tip, setTip] = useState<FootnoteTip | null>(null)
   const [refMenu, setRefMenu] = useState<FootnoteRefMenuState | null>(null)
   const activeRefEl = useRef<HTMLElement | null>(null)
@@ -328,6 +329,13 @@ export function MarkdownFootnoteInteractions(): JSX.Element | null {
       setTip(null)
     }, TIP_HIDE_DELAY_MS)
   }, [cancelScheduledTipHide])
+
+  // 宿主页面/窗格隐藏或标签失活时清理 body portal 脚注浮层与菜单
+  useEffect(() => {
+    if (surfaceVisible) return
+    hideTip()
+    setRefMenu(null)
+  }, [surfaceVisible, hideTip])
 
   const openHref = useCallback(
     (href: string): void => {
@@ -522,7 +530,7 @@ export function MarkdownFootnoteInteractions(): JSX.Element | null {
 
   return (
     <>
-      {tip
+      {surfaceVisible && tip
         ? createPortal(
             <div
               ref={tipEl}
@@ -558,7 +566,7 @@ export function MarkdownFootnoteInteractions(): JSX.Element | null {
             document.body
           )
         : null}
-      {refMenu ? (
+      {surfaceVisible && refMenu ? (
         <WorkbenchFootnoteRefPopover
           anchorRect={refMenu.anchorRect}
           footnoteId={refMenu.id}

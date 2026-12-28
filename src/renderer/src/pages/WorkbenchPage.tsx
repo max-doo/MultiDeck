@@ -24,6 +24,7 @@ import {
 } from '../services/browserUseBridge'
 import { kbAiWebviewInstanceId } from '../components/workbench/kbPanelKeys'
 import { createKbBrowserBinding, ensureKbBrowserSeeded, kbBrowserPaneKey } from '../components/workbench/panels/browser/kbBrowserPanelStore'
+import { WorkbenchHostVisibleProvider } from '../store/workbenchPaneContext'
 
 interface WorkbenchPageProps {
   isActive?: boolean
@@ -368,10 +369,11 @@ export default function WorkbenchPage({ isActive = true }: WorkbenchPageProps): 
   }
 
   return (
-    <div
-      className="flex h-full w-full overflow-hidden relative select-none"
-      style={{ display: isActive ? 'flex' : 'none' }}
-    >
+    <WorkbenchHostVisibleProvider visible={isActive}>
+      <div
+        className="flex h-full w-full overflow-hidden relative select-none"
+        style={{ display: isActive ? 'flex' : 'none' }}
+      >
       {/* 调整窗格宽度时的透明事件保护遮罩 */}
       {(isDraggingLeft || isDraggingRight) && (
         <div className="fixed inset-0 z-popover cursor-col-resize select-none bg-transparent no-drag" />
@@ -517,5 +519,6 @@ export default function WorkbenchPage({ isActive = true }: WorkbenchPageProps): 
         )}
       </div>
     </div>
+    </WorkbenchHostVisibleProvider>
   )
 }

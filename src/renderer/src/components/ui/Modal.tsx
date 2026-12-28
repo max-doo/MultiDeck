@@ -171,7 +171,7 @@ export interface ModalFooterProps {
 export function ModalFooter({ children, className = '' }: ModalFooterProps): JSX.Element {
   return (
     <div
-      className={`flex shrink-0 items-center gap-2 border-t border-border-subtle p-4 ${className}`}
+      className={`flex shrink-0 items-center justify-end gap-2 border-t border-border-subtle p-4 ${className}`}
     >
       {children}
     </div>

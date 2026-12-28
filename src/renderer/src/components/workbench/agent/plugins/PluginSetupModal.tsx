@@ -919,38 +919,6 @@ export function PluginSetupModal({
             <AppIcon name="open_in_new" size={12} />
           </button>
         )}
-        <div className="flex flex-wrap items-center gap-2">
-          {cliRunning ? (
-            <Button variant="secondary" size="sm" disabled={cliPhase !== 'running'} onClick={() => void cancelCliAction()}>
-              {cliPhase === 'finishing' ? '更新状态…' : cliPhase === 'cancelling' ? '取消中…' : '取消操作'}
-            </Button>
-          ) : cliStep !== 'done' ? (
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={() => void runCliAction(cliStep)}
-              disabled={modalBusy}
-            >
-              {cliStep === 'install'
-                ? '下载并安装'
-                : cliStep === 'init'
-                  ? '初始化应用'
-                  : cliStep === 'login'
-                    ? runtime?.loginLabel || '打开浏览器授权'
-                    : '验证登录态'}
-            </Button>
-          ) : null}
-          {needsLogin && plugin.cliState?.loggedIn && (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => void runCliAction('logout')}
-              disabled={modalBusy}
-            >
-              退出登录
-            </Button>
-          )}
-        </div>
       </div>
     )
   }
@@ -989,15 +957,46 @@ export function PluginSetupModal({
   const renderFooter = (): JSX.Element => {
     const isCredentialForm = authSpec.kind === 'api-key' || authSpec.kind === 'paste-url'
     if (plugin.manifest.carrier === 'cli' && plugin.manifest.cliRuntime) {
+      const runtime = plugin.manifest.cliRuntime
+      const needsLogin = cliNeedsLogin(plugin)
       return (
         <ModalFooter>
-          <Button variant="secondary" size="sm" onClick={() => void onClose()} disabled={modalBusy}>
-            关闭
-          </Button>
-          {cliStep === 'done' && (
-            <Button variant="primary" size="sm" onClick={() => void onCompleted()} disabled={modalBusy}>
-              完成
+          {needsLogin && plugin.cliState?.loggedIn && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="mr-auto"
+              onClick={() => void runCliAction('logout')}
+              disabled={modalBusy}
+            >
+              退出登录
             </Button>
+          )}
+          {cliRunning ? (
+            <Button variant="secondary" size="sm" disabled={cliPhase !== 'running'} onClick={() => void cancelCliAction()}>
+              {cliPhase === 'finishing' ? '更新状态…' : cliPhase === 'cancelling' ? '取消中…' : '取消操作'}
+            </Button>
+          ) : (
+            <>
+              <Button variant="secondary" size="sm" onClick={() => void onClose()} disabled={modalBusy}>
+                关闭
+              </Button>
+              {cliStep === 'done' ? (
+                <Button variant="primary" size="sm" onClick={() => void onCompleted()} disabled={modalBusy}>
+                  完成
+                </Button>
+              ) : (
+                <Button variant="primary" size="sm" onClick={() => void runCliAction(cliStep)} disabled={modalBusy}>
+                  {cliStep === 'install'
+                    ? '下载并安装'
+                    : cliStep === 'init'
+                      ? '初始化应用'
+                      : cliStep === 'login'
+                        ? runtime.loginLabel || '打开浏览器授权'
+                        : '验证登录态'}
+                </Button>
+              )}
+            </>
           )}
         </ModalFooter>
       )

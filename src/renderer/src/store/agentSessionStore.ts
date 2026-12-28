@@ -17,6 +17,14 @@ import {
   resolveAbsolute,
   toMentionToken
 } from '../components/workbench/agent/filePathUtils'
+import {
+  buildReferencedConversationMeta,
+  insertConversationMentionText,
+  mergeReferencedConversations,
+  reconcileReferencedConversations,
+  removeConversationMentionText
+} from './agent/agentRecallHelpers'
+import { extractConversationReferencesFromText } from '../../../shared/utils/conversationRef'
 import type { AgentEditorContext, AgentForkOrigin } from '../../../shared/types/agentRuntime'
 import type {
   AgentMessage,
@@ -190,6 +198,7 @@ function createAgentSessionStore(
   agentConfig: null,
   composerInput: '',
   attachments: [],
+  referencedConversations: [],
   imageAttachments: [],
   activeDocContextEnabled: true,
   settingsOpen: false,
@@ -320,8 +329,12 @@ function createAgentSessionStore(
   setComposerInput: (val) =>
     set((s) => {
       if (s.composerInput === val) return s
+      const nextRefs = reconcileReferencedConversations(val, s.referencedConversations, s.sessions)
+      const refsChanged = nextRefs !== s.referencedConversations
       if (s.attachments.length === 0) {
-        return { composerInput: val }
+        return refsChanged
+          ? { composerInput: val, referencedConversations: nextRefs }
+          : { composerInput: val }
       }
       const workspacePath = get().getWorkspacePath()
       const tokens = extractMentionTokens(val)
@@ -331,9 +344,12 @@ function createAgentSessionStore(
       const unchanged =
         attachments.length === s.attachments.length &&
         attachments.every((p, i) => p === s.attachments[i])
-      return unchanged
-        ? { composerInput: val }
-        : { composerInput: val, attachments }
+      if (unchanged && !refsChanged) return { composerInput: val }
+      return {
+        composerInput: val,
+        ...(unchanged ? {} : { attachments }),
+        ...(refsChanged ? { referencedConversations: nextRefs } : {})
+      }
     }),
 
   appendPromptText: (text) =>
@@ -373,6 +389,27 @@ function createAgentSessionStore(
         composerInput
       }
     }),
+
+  mentionConversation: (conv) =>
+    set((s) => {
+      if (!conv?.sessionId) return s
+      const meta = buildReferencedConversationMeta(conv.sessionId, s.sessions, [
+        ...s.referencedConversations,
+        conv
+      ])
+      const composerInput = insertConversationMentionText(s.composerInput, conv.sessionId)
+      const referencedConversations = mergeReferencedConversations(
+        s.referencedConversations,
+        [meta]
+      )
+      return { composerInput, referencedConversations }
+    }),
+
+  removeReferencedConversation: (sessionId) =>
+    set((s) => ({
+      composerInput: removeConversationMentionText(s.composerInput, sessionId),
+      referencedConversations: s.referencedConversations.filter((c) => c.sessionId !== sessionId)
+    })),
 
   removeAttachment: (index) =>
     set((s) => {
@@ -530,6 +567,7 @@ function createAgentSessionStore(
       pendingApprovals: [],
       composerInput: '',
       attachments: [],
+      referencedConversations: [],
       branchUserEntries: [],
       fileChangesRecord: null,
       forkOrigin: null,
@@ -571,6 +609,7 @@ function createAgentSessionStore(
           pendingApprovals: [],
           composerInput: '',
           attachments: [],
+          referencedConversations: [],
           branchUserEntries: [],
           fileChangesRecord: null,
           forkOrigin: null,
@@ -832,6 +871,7 @@ function createAgentSessionStore(
     }
     const draftText = text
     const draftAttachments = get().attachments
+    const draftReferencedConversations = get().referencedConversations
     let sessionId = get().currentSessionId
     const activeWorkspace = get().getWorkspacePath()
     const currentCwd = get().currentCwd
@@ -859,6 +899,12 @@ function createAgentSessionStore(
     // 保持一致，避免“上方胶囊 + 对话流蓝气泡”重复显示及撤回后幽灵气泡残留。
     const wasRunning = get().runningSessionIds.has(sessionId)
     const editorContext = resolveEditorContext(get(), cwd, fullPrompt, attachList)
+    const promptReferencedConversations = mergeReferencedConversations(
+      draftReferencedConversations,
+      extractConversationReferencesFromText(fullPrompt).map((id) =>
+        buildReferencedConversationMeta(id, get().sessions, draftReferencedConversations)
+      )
+    )
     const images = imageAttachments.map((img) => ({
       data: img.dataUrl.includes(',') ? img.dataUrl.split(',', 2)[1] : img.dataUrl,
       mimeType: img.mimeType
@@ -881,6 +927,7 @@ function createAgentSessionStore(
         },
         composerInput: '',
         attachments: [],
+        referencedConversations: [],
         imageAttachments: []
       }))
 
@@ -904,6 +951,10 @@ function createAgentSessionStore(
             attachments: [...draftAttachments, ...s.attachments].filter(
               (path, index, list) =>
                 list.findIndex((candidate) => normalizePath(candidate) === normalizePath(path)) === index
+            ),
+            referencedConversations: mergeReferencedConversations(
+              promptReferencedConversations,
+              s.referencedConversations
             ),
             ...(restoredImages.length > 0
               ? {
@@ -931,7 +982,8 @@ function createAgentSessionStore(
           attachList,
           'steer',
           images.length > 0 ? images : undefined,
-          editorContext
+          editorContext,
+          promptReferencedConversations.length > 0 ? promptReferencedConversations : undefined
         )
         if (!res.success) {
           rollbackOptimisticToComposer()
@@ -979,6 +1031,7 @@ function createAgentSessionStore(
       isRunning: s.currentSessionId === sessionId ? true : s.isRunning,
       composerInput: '',
       attachments: [],
+      referencedConversations: [],
       imageAttachments: []
     }))
 
@@ -989,7 +1042,8 @@ function createAgentSessionStore(
         attachList,
         undefined,
         images.length > 0 ? images : undefined,
-        editorContext
+        editorContext,
+        promptReferencedConversations.length > 0 ? promptReferencedConversations : undefined
       )
       if (!res.success) {
         if (isNoAvailableModelError(res.error)) {
@@ -1009,6 +1063,10 @@ function createAgentSessionStore(
             attachments: [...draftAttachments, ...s.attachments].filter(
               (path, index, list) =>
                 list.findIndex((candidate) => normalizePath(candidate) === normalizePath(path)) === index
+            ),
+            referencedConversations: mergeReferencedConversations(
+              promptReferencedConversations,
+              s.referencedConversations
             ),
             imageAttachments: [...imageAttachments, ...s.imageAttachments].filter(
               (image, index, list) =>
@@ -1217,15 +1275,21 @@ function createAgentSessionStore(
       if (!cancelledText && recoveredImages.length === 0) return
       set((s) => {
         if (s.currentSessionId !== sessionId) return s
+        const nextInput = cancelledText
+          ? (s.composerInput ? `${s.composerInput}\n\n${cancelledText}` : cancelledText)
+          : s.composerInput
         return {
           ...(recoveredImages.length > 0
             ? { imageAttachments: [...s.imageAttachments, ...recoveredImages] }
             : {}),
           ...(cancelledText
             ? {
-                composerInput: s.composerInput
-                  ? `${s.composerInput}\n\n${cancelledText}`
-                  : cancelledText
+                composerInput: nextInput,
+                referencedConversations: reconcileReferencedConversations(
+                  nextInput,
+                  s.referencedConversations,
+                  s.sessions
+                )
               }
             : {})
         }
@@ -1286,6 +1350,7 @@ function createAgentSessionStore(
           messages: nextMessages,
           forkOrigin: nextForkOrigin,
           composerInput: editorText,
+          referencedConversations: reconcileReferencedConversations(editorText, [], s.sessions),
           ...(recoveredImages.length > 0
             ? { imageAttachments: [...s.imageAttachments, ...recoveredImages] }
             : {}),

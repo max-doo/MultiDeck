@@ -118,6 +118,20 @@ const BUILTIN_TOOL_EFFECTS: Readonly<Record<string, ToolEffect>> = {
     description: '写入持久记忆文件（MEMORY.md / .multideck/memory/ / 项目 AGENTS.md 索引区 / 全局 AGENTS.md 规则小节）。'
   }
   ,
+  search_conversations: {
+    kind: 'read',
+    paths: 'none',
+    reversible: true,
+    description: '检索授权范围内的历史对话索引。'
+  }
+  ,
+  read_conversation: {
+    kind: 'read',
+    paths: 'none',
+    reversible: true,
+    description: '只读分页读取授权历史对话或脱敏执行记录。'
+  }
+  ,
   bash: { kind: 'execute', paths: 'arbitrary', reversible: false, description: '执行 Bash 命令或进程。' },
   powershell: { kind: 'execute', paths: 'arbitrary', reversible: false, description: '执行 PowerShell 命令或进程。' }
   ,

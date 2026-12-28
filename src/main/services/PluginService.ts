@@ -316,6 +316,10 @@ export class PluginService {
     for (const skillName of record.installedSkillNames) {
       this.deps.agentBridge.setSkillDisabled(skillName, !enabled)
     }
+    if (!enabled && manifest.carrier === 'cli' && manifest.cliRuntime) {
+      const effective = this.effectiveManifest(manifest)
+      await this.cli.stop(effective, record.managedBinary?.version).catch(() => undefined)
+    }
     await this.syncCliRuntime(manifest, record)
     return this.viewFor(id)
   }
@@ -366,6 +370,7 @@ export class PluginService {
     await this.removePluginSkillDir(id)
     if (manifest.carrier === 'cli' && manifest.cliRuntime) {
       const effective = this.effectiveManifest(manifest)
+      await this.cli.stop(effective, record?.managedBinary?.version).catch(() => undefined)
       await this.deactivateCliRuntime(effective, record?.managedBinary?.version)
       await this.cli.removeManaged(effective, record?.managedBinary?.version)
     } else {
@@ -641,6 +646,9 @@ export class PluginService {
       signal.throwIfAborted()
       const previous = this.records()[input.id]
       const prevVersion = previous?.managedBinary?.version
+      if (previous) {
+        await this.cli.stop(manifest, prevVersion).catch(() => undefined)
+      }
       await this.deactivateCliRuntime(manifest, prevVersion)
       try {
         signal.throwIfAborted()

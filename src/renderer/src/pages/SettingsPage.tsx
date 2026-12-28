@@ -35,6 +35,7 @@ import {
 import type { PluginViewMode } from '../components/workbench/agent/AgentPluginsSettings'
 import { AgentGlobalRulesSettings } from '../components/workbench/agent/AgentGlobalRulesSettings'
 import { AgentGlobalMemorySettings } from '../components/workbench/agent/AgentGlobalMemorySettings'
+import { AgentConversationRecallSettings } from '../components/workbench/agent/AgentConversationRecallSettings'
 import { AgentCommandAllowlistSettings } from '../components/workbench/agent/AgentCommandAllowlistSettings'
 import { AgentDiffReviewSettings } from '../components/workbench/agent/AgentDiffReviewSettings'
 import { AgentNotifySettings } from '../components/workbench/agent/AgentNotifySettings'
@@ -668,6 +669,12 @@ function AgentSettingsPageSection({
               <SectionHeader icon="psychology" title="全局记忆" />
               <div className="rounded-xl glass-panel p-4">
                 <AgentGlobalMemorySettings />
+              </div>
+            </section>
+            <section id="settings-section-agent-recall">
+              <SectionHeader icon="history" title="历史对话检索" />
+              <div className="rounded-xl glass-panel p-4">
+                <AgentConversationRecallSettings />
               </div>
             </section>
           </div>

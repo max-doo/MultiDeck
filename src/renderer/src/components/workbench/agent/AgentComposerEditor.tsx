@@ -13,8 +13,9 @@ import { AppIcon } from '../../icons/AppIcon'
 import { FileChipIcon, WorkbenchFileChip } from '../WorkbenchFileChip'
 import { useWorkbenchStore } from '../../../store/workbenchStore'
 import type { WorkbenchFileNode } from '../../../../../shared/types/workbench'
-import type { AgentSkill } from '../../../types/agent'
+import type { AgentReferencedConversation, AgentSessionSummary, AgentSkill } from '../../../types/agent'
 import { mentionTokenMatchesPath, normalizePath, resolveAbsolute, toMentionToken } from './filePathUtils'
+import { baseName } from './agentRenderUtils'
 import { resolveSkillIcon } from './skillIcons'
 
 /**
@@ -41,6 +42,8 @@ export interface AgentComposerEditorHandle {
 interface AgentComposerEditorProps {
   value: string
   attachments: string[]
+  referencedConversations?: AgentReferencedConversation[]
+  sessions?: AgentSessionSummary[]
   skills?: AgentSkill[]
   workspacePath: string | null
   placeholder: string
@@ -53,9 +56,11 @@ interface AgentComposerEditorProps {
 type Segment =
   | { type: 'text'; value: string }
   | { type: 'file-chip'; value: string }
+  | { type: 'conversation-chip'; value: string; sessionId: string }
   | { type: 'skill-chip'; value: string }
 
 const SKILL_TOKEN_PREFIX = '/skill:'
+const CONVERSATION_TOKEN_PREFIX = 'conversation:'
 
 /** 递归收集文件树里所有目录节点的归一化绝对路径，用于 chip 图标分派。 */
 function collectDirectoryKeys(nodes: WorkbenchFileNode[], out: Set<string>): Set<string> {
@@ -71,9 +76,9 @@ function collectDirectoryKeys(nodes: WorkbenchFileNode[], out: Set<string>): Set
   return out
 }
 
-const CHIP_TOKEN_RE = /@((?:(?!\/skill:)[^\s@])+)|\/skill:([^\s/]+)(?=\s|$)/g
+const CHIP_TOKEN_RE = /@conversation:([A-Za-z0-9_-]{8,128})|@((?:(?!\/skill:)[^\s@])+)|\/skill:([^\s/]+)(?=\s|$)/g
 
-/** canonical 分段：只有命中已登记附件的 `@token` 或已加载 skill 的 `/skill:name` 才渲染为 chip。 */
+/** canonical 分段：只有命中 @conversation:<id>、已登记附件的 `@token` 或已加载 skill 的 `/skill:name` 才渲染为 chip。 */
 function buildSegments(
   input: string,
   attachments: string[],
@@ -91,8 +96,20 @@ function buildSegments(
     }
   }
   for (const match of input.matchAll(CHIP_TOKEN_RE)) {
-    const fileToken = match[1]
-    const skillToken = match[2]
+    const convId = match[1]
+    const fileToken = match[2]
+    const skillToken = match[3]
+    if (convId !== undefined) {
+      textBuf += input.slice(cursor, match.index)
+      flushText()
+      segments.push({
+        type: 'conversation-chip',
+        value: `${CONVERSATION_TOKEN_PREFIX}${convId}`,
+        sessionId: convId
+      })
+      cursor = match.index + match[0].length
+      continue
+    }
     if (fileToken !== undefined) {
       const isChip =
         Boolean(fileToken) &&
@@ -305,16 +322,31 @@ function placeCaretAtEnd(root: HTMLElement): void {
 }
 
 interface ChipHostEntry {
-  kind: 'file' | 'skill'
+  kind: 'file' | 'conversation' | 'skill'
   host: HTMLElement
   token: string
+  sessionId?: string
 }
 
 const EMPTY_SKILLS: AgentSkill[] = []
+const EMPTY_REFS: AgentReferencedConversation[] = []
+const EMPTY_SESSIONS: AgentSessionSummary[] = []
 
 export const AgentComposerEditor = forwardRef<AgentComposerEditorHandle, AgentComposerEditorProps>(
   function AgentComposerEditor(
-    { value, attachments, skills = EMPTY_SKILLS, workspacePath, placeholder, disabled, onInputChange, onKeyDown, onPaste },
+    {
+      value,
+      attachments,
+      referencedConversations = EMPTY_REFS,
+      sessions = EMPTY_SESSIONS,
+      skills = EMPTY_SKILLS,
+      workspacePath,
+      placeholder,
+      disabled,
+      onInputChange,
+      onKeyDown,
+      onPaste
+    },
     ref
   ) {
     const editorRef = useRef<HTMLDivElement>(null)
@@ -403,7 +435,11 @@ export const AgentComposerEditor = forwardRef<AgentComposerEditorHandle, AgentCo
       const canonical = buildSegments(valueRef.current, attachments, workspacePath, skillNames)
       const canonicalChips = canonical
         .filter((s) => s.type !== 'text')
-        .map((s) => (s.type === 'file-chip' ? `file:${s.value}` : `skill:${s.value}`))
+        .map((s) =>
+          s.type === 'file-chip' || s.type === 'conversation-chip'
+            ? `file:${s.value}`
+            : `skill:${s.value}`
+        )
       const snapshot = serializeDom(el)
       const structureMatch =
         snapshot.chips.length === canonicalChips.length &&
@@ -425,6 +461,13 @@ export const AgentComposerEditor = forwardRef<AgentComposerEditorHandle, AgentCo
       for (const seg of canonical) {
         if (seg.type === 'text') {
           el.appendChild(document.createTextNode(seg.value))
+        } else if (seg.type === 'conversation-chip') {
+          const host = document.createElement('span')
+          host.contentEditable = 'false'
+          host.dataset.mentionToken = seg.value
+          host.className = 'align-baseline'
+          el.appendChild(host)
+          hosts.push({ kind: 'conversation', host, token: seg.value, sessionId: seg.sessionId })
         } else if (seg.type === 'file-chip') {
           const host = document.createElement('span')
           host.contentEditable = 'false'
@@ -520,7 +563,41 @@ export const AgentComposerEditor = forwardRef<AgentComposerEditorHandle, AgentCo
           }`}
           style={{ userSelect: 'text' }}
         />
-        {chipHosts.map(({ kind, host, token }, idx) => {
+        {chipHosts.map(({ kind, host, token, sessionId }, idx) => {
+          if (kind === 'conversation' && sessionId) {
+            const refMeta = referencedConversations.find((r) => r.sessionId === sessionId)
+            const sessionMeta = sessions.find((s) => s.id === sessionId)
+            const title = refMeta?.title || sessionMeta?.title || `对话 ${sessionId.slice(0, 8)}`
+            const cwd = refMeta?.cwd || sessionMeta?.cwd
+            const tooltip = [
+              title,
+              cwd ? `${baseName(cwd)} · ${sessionId}` : `ID: ${sessionId}`
+            ].join('\n')
+            return createPortal(
+              <span
+                title={tooltip}
+                className="mx-0.5 inline-flex items-center gap-1 rounded-md border border-primary/25 bg-primary-fill/10 px-1.5 py-0.5 align-baseline leading-none font-medium text-primary select-none transition-colors hover:bg-primary-fill/15"
+              >
+                <AppIcon name="chat" size={12} className="shrink-0" />
+                <span className="truncate max-w-44">{title}</span>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  aria-label="移除对话引用"
+                  className="-mr-0.5 flex items-center justify-center rounded p-px text-primary/70 transition-colors hover:text-primary"
+                  onMouseDown={(e) => {
+                    e.preventDefault()
+                    e.stopPropagation()
+                    removeChip(host)
+                  }}
+                >
+                  <AppIcon name="close" size={10} />
+                </button>
+              </span>,
+              host,
+              `conv-${sessionId}-${idx}`
+            )
+          }
           if (kind === 'skill') {
             const skill = skillMap.get(token)
             return createPortal(

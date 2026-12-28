@@ -20,7 +20,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { createPortal } from 'react-dom'
 import { useBlockNoteEditor, useEditorDOMElement } from '@blocknote/react'
 import { AppIcon } from '../../../icons/AppIcon'
-import { useWorkbenchPaneStoreApi } from '../../../../store/workbenchPaneContext'
+import { useSurfaceVisible, useWorkbenchPaneStoreApi } from '../../../../store/workbenchPaneContext'
 import { openUrlInAppBrowser } from '../../../../utils/browserOpenRouting'
 import {
   formatWorkbenchLinkDisplayUrl,
@@ -89,6 +89,7 @@ export function MarkdownLinkInteractions(): JSX.Element | null {
   const editorDom = useEditorDOMElement(editor)
   const readerAttributes = useReaderScopeAttributes()
   const wbStoreApi = useWorkbenchPaneStoreApi()
+  const surfaceVisible = useSurfaceVisible()
   const [tip, setTip] = useState<LinkTip | null>(null)
   const activeWrapperRef = useRef<HTMLElement | null>(null)
   const tipRef = useRef<HTMLDivElement | null>(null)
@@ -168,6 +169,13 @@ export function MarkdownLinkInteractions(): JSX.Element | null {
     },
     [editor, hideNow]
   )
+
+  // 宿主页面/窗格隐藏或标签失活时清理 body portal 悬浮工具条与编辑弹层
+  useEffect(() => {
+    if (surfaceVisible) return
+    hideNow()
+    setEditing(null)
+  }, [surfaceVisible, hideNow])
 
   // 就地编辑标记同步到 ref：指针事件判断不等待重渲染
   useLayoutEffect(() => {
@@ -492,7 +500,7 @@ export function MarkdownLinkInteractions(): JSX.Element | null {
 
   return (
     <>
-      {tip &&
+      {surfaceVisible && tip &&
         createPortal(
           // 特例 z-[130]：链接悬浮工具条需压在弹窗与弹层之上
           <div
@@ -577,7 +585,7 @@ export function MarkdownLinkInteractions(): JSX.Element | null {
           </div>,
           document.body
         )}
-      {editing && (
+      {surfaceVisible && editing && (
         <MarkdownUrlInputPopover
           anchorRect={editing.anchorRect}
           initialUrl={editing.href || null}

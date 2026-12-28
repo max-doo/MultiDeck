@@ -223,6 +223,17 @@ export function describeActivity(part: PiContentPart): string {
   if (name === 'web_fetch') return inline ? `正在抓取网页 ${inline}` : '正在抓取网页'
   if (name === 'grep' || name === 'find') return inline ? `正在查找 ${inline}` : '正在查找'
   if (name === 'ls') return fileName ? `正在列出 ${fileName}` : '正在列出目录'
+  if (name === 'search_conversations') {
+    const sid = (args as { session_id?: string }).session_id
+    const target = inline || sid || ''
+    return target ? `正在检索历史对话 ${target}` : '正在检索历史对话'
+  }
+  if (name === 'read_conversation') {
+    const view = (args as { view?: string }).view
+    const sid = (args as { session_id?: string }).session_id
+    const label = view === 'trace' ? '正在读取历史执行记录' : '正在读取历史对话'
+    return sid ? `${label} ${sid.slice(0, 12)}` : label
+  }
   if (name === 'image_gen') return inline ? `正在生成图片 ${inline}` : '正在生成图片'
   return name ? `正在调用 ${name}` : '正在调用工具'
 }

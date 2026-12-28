@@ -11,6 +11,7 @@ import { touchWorkspaceOwnerAdapter } from '../components/free-workbench/workspa
 import { disposeFilePaneStore } from '../store/workbenchStore'
 import { useFreeWorkbenchStore } from '../store/freeWorkbenchStore'
 import { useAppStore } from '../store/appStore'
+import { WorkbenchHostVisibleProvider } from '../store/workbenchPaneContext'
 import { matchBrowserShortcut } from '../../../shared/utils/browserShortcuts'
 import { consumeGovernorHibernatedTab, getWebTabHandle } from '../services/webviewResourceGovernor'
 import {
@@ -358,24 +359,26 @@ function FreeWorkbenchPage({ isActive }: FreeWorkbenchPageProps): JSX.Element {
   })()
 
   return (
-    <div className="h-full w-full flex flex-col px-1 pt-0 pb-2 overflow-hidden">
-      <FreePanePool />
-      <FreeUnifiedBar />
-      {confirmRequest && confirmMeta && (
-        <ConfirmModal
-          isOpen={true}
-          title={confirmMeta.title}
-          message={confirmMeta.message}
-          confirmText={confirmMeta.confirmText}
-          type="danger"
-          onConfirm={() => {
-            confirmMeta.onConfirm()
-            setConfirmRequest(null)
-          }}
-          onCancel={() => setConfirmRequest(null)}
-        />
-      )}
-    </div>
+    <WorkbenchHostVisibleProvider visible={isActive}>
+      <div className="h-full w-full flex flex-col px-1 pt-0 pb-2 overflow-hidden">
+        <FreePanePool />
+        <FreeUnifiedBar />
+        {confirmRequest && confirmMeta && (
+          <ConfirmModal
+            isOpen={true}
+            title={confirmMeta.title}
+            message={confirmMeta.message}
+            confirmText={confirmMeta.confirmText}
+            type="danger"
+            onConfirm={() => {
+              confirmMeta.onConfirm()
+              setConfirmRequest(null)
+            }}
+            onCancel={() => setConfirmRequest(null)}
+          />
+        )}
+      </div>
+    </WorkbenchHostVisibleProvider>
   )
 }
 

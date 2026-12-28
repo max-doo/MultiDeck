@@ -76,7 +76,7 @@ const DENIED_HEADS = new Set([
 const GATED_HEADS = new Set([
   'git', 'npm', 'pnpm', 'tsc', 'find', 'fd', 'rg', 'sort', 'yq',
   'node', 'python', 'python3', 'py',
-  'gflow', 'gflow-cli', 'flow',
+  'gflow', 'gflow-cli', 'flow', 'agent-reach',
   // Wrappers — unwrapped and re-walked, never judged on outer args alone.
   'bash', 'sh', 'zsh', 'dash', 'fish', 'powershell', 'pwsh', 'cmd', 'env', 'xargs'
 ])

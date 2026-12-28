@@ -31,6 +31,23 @@ import type {
   AgentWorkspaceLeaseEvent
 } from '../../../shared/types/agentRuntime'
 import type { CompressionConfig } from '../../../shared/types/agentCompression'
+import type {
+  AgentConversationPickerHit,
+  AgentConversationPickerQuery,
+  AgentConversationRecallConfig,
+  AgentConversationRecallConfigView,
+  AgentConversationRecallIndexStats,
+  AgentReferencedConversation
+} from '../../../shared/types/agentRecall'
+
+export type {
+  AgentConversationPickerHit,
+  AgentConversationPickerQuery,
+  AgentConversationRecallConfig,
+  AgentConversationRecallConfigView,
+  AgentConversationRecallIndexStats,
+  AgentReferencedConversation
+}
 
 export type {
   AgentActiveModel,
@@ -266,7 +283,8 @@ export interface AgentIpcApi {
     attachments?: string[],
     streamingBehavior?: 'steer' | 'followUp',
     images?: Array<{ data: string; mimeType: string }>,
-    editorContext?: AgentEditorContext
+    editorContext?: AgentEditorContext,
+    referencedConversations?: AgentReferencedConversation[]
   ) => Promise<{ success: boolean; data?: unknown; error?: string }>
   agentAbort: (sessionId: string) => Promise<{ success: boolean; error?: string }>
   agentContinue: (
@@ -392,6 +410,26 @@ export interface AgentIpcApi {
     entries: AgentGlobalMemoryEntry[]
   }) => Promise<{ success: boolean; data?: { lines: number }; error?: string }>
   agentGetConfig: () => Promise<{ success: boolean; data?: AgentConfig; error?: string }>
+  agentGetRecallConfig?: () => Promise<{
+    success: boolean
+    data?: AgentConversationRecallConfigView
+    error?: string
+  }>
+  agentSetRecallConfig?: (patch: Partial<AgentConversationRecallConfig>) => Promise<{
+    success: boolean
+    data?: AgentConversationRecallConfigView
+    error?: string
+  }>
+  agentRebuildRecallIndex?: () => Promise<{
+    success: boolean
+    data?: AgentConversationRecallIndexStats
+    error?: string
+  }>
+  agentSearchConversationsForPicker?: (query: AgentConversationPickerQuery) => Promise<{
+    success: boolean
+    data?: AgentConversationPickerHit[]
+    error?: string
+  }>
   agentSetSkillDirs: (dirs: string[]) => Promise<{ success: boolean; error?: string }>
   agentAllowlistAdd: (
     tool: string,

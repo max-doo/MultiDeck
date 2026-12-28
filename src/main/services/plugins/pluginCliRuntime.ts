@@ -341,6 +341,41 @@ function stripAnsi(text: string): string {
   return text.replace(ansiEscape, '')
 }
 
+/**
+ * 从 CLI probeCmd 输出提取版本号：
+ * - 若首个非空行为 JSON 对象，优先读取 result.version 或顶层 version；
+ * - 否则回退为原始首行文本（兼容 `--version` 纯文本 CLI）。
+ */
+export function extractCliVersion(stdout: string, stderr: string): string {
+  const primary = stdout
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find(Boolean)
+  const fallback = stderr
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find(Boolean)
+  const firstLine = primary ?? fallback ?? ''
+  if (!firstLine) return ''
+  if (firstLine.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(firstLine) as {
+        version?: unknown
+        result?: { version?: unknown }
+      }
+      if (typeof parsed.result?.version === 'string' && parsed.result.version.trim()) {
+        return parsed.result.version.trim()
+      }
+      if (typeof parsed.version === 'string' && parsed.version.trim()) {
+        return parsed.version.trim()
+      }
+    } catch {
+      // 非合法 JSON，保持原样文本回退
+    }
+  }
+  return firstLine
+}
+
 async function terminateTree(child: ChildProcess): Promise<void> {
   if (!child.pid || child.exitCode !== null) return
   if (process.platform === 'win32') {
@@ -480,7 +515,7 @@ export class PluginCliRuntime {
         { env: spawnEnv, autoOpenUrls: false }
       )
       if (versionResult.code !== 0) throw new Error(`CLI 版本检测失败（退出码 ${versionResult.code ?? '未知'}）`)
-      const version = `${versionResult.stdout}\n${versionResult.stderr}`.trim().split(/\r?\n/)[0]
+      const version = extractCliVersion(versionResult.stdout, versionResult.stderr)
       if (!runtime.statusCmd) {
         const state: PluginCliState = {
           installed: true,
@@ -662,6 +697,26 @@ export class PluginCliRuntime {
       return
     }
     await rm(this.managedPath(manifest), { force: true, maxRetries: 5, retryDelay: 150 }).catch(() => undefined)
+  }
+
+  /** 停用、重装或卸载前尽力执行 stopCmd（如关闭后台浏览器），不发 auth 事件、失败不阻塞。 */
+  public async stop(manifest: PluginManifest, installedVersion?: string): Promise<void> {
+    const stopCmd = manifest.cliRuntime?.stopCmd
+    if (!stopCmd?.length) return
+    const resolved = this.resolveCommand(manifest, installedVersion)
+    if (!resolved) return
+    try {
+      const spawnEnv = await this.resolveSpawnEnv(manifest)
+      await this.runCommand(
+        manifest.id,
+        resolved.command,
+        stopCmd,
+        5_000,
+        { env: spawnEnv, autoOpenUrls: false }
+      )
+    } catch {
+      // 尽力清理，浏览器未运行或超时均不阻断停用/重装/卸载流程。
+    }
   }
 
   public async runAction(

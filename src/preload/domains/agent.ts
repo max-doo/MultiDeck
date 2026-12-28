@@ -1,14 +1,22 @@
 import { ipcRenderer } from 'electron'
 import type { AgentApprovalRequestWire, AgentApprovalSettledWire } from './shared'
 import type { CompressionConfig } from '../../shared/types/agentCompression'
+import type {
+  AgentConversationPickerHit,
+  AgentConversationPickerQuery,
+  AgentConversationRecallConfig,
+  AgentConversationRecallConfigView,
+  AgentConversationRecallIndexStats,
+  AgentReferencedConversation
+} from '../../shared/types/agentRecall'
 import type { AgentActiveModel, AgentAuthOperation, AgentAuthType, AgentCompactResult, AgentCustomGatewaySpec, AgentEditorContext, AgentFavoriteModel, AgentForkOrigin, AgentGatewayTestResult, AgentGlobalMemoryEntry, AgentGlobalMemoryFile, AgentModelConnectivityEvent, AgentModelConnectivityRunInfo, AgentModelConnectivityState, AgentModelConnectivityTarget, AgentProviderQuota, AgentRuntimeSnapshot, AgentSessionStatus, AgentThinkingLevel, AgentWorkspaceLeaseEvent } from '../../shared/types/agentRuntime'
 import type { SessionNamingBatchResult, SessionNamingConfigView } from '../../shared/types/sessionNaming'
 import type { WorkerChangedPayload, WorkerRecord } from '../../shared/types/subagent'
 import type { TerminalCreateOptions, TerminalDataEvent, TerminalExitEvent, TerminalProcessNode, TerminalSessionInfo } from '../../shared/types/terminal'
 
 export const agentApi = {
-  agentPrompt: (sessionId: string, prompt: string, attachments?: string[], streamingBehavior?: 'steer' | 'followUp', images?: Array<{ data: string; mimeType: string }>, editorContext?: AgentEditorContext): Promise<{ success: boolean; data?: unknown; error?: string }> =>
-    ipcRenderer.invoke('agent:prompt', { sessionId, prompt, attachments, streamingBehavior, images, editorContext }),
+  agentPrompt: (sessionId: string, prompt: string, attachments?: string[], streamingBehavior?: 'steer' | 'followUp', images?: Array<{ data: string; mimeType: string }>, editorContext?: AgentEditorContext, referencedConversations?: AgentReferencedConversation[]): Promise<{ success: boolean; data?: unknown; error?: string }> =>
+    ipcRenderer.invoke('agent:prompt', { sessionId, prompt, attachments, streamingBehavior, images, editorContext, referencedConversations }),
   agentAbort: (sessionId: string): Promise<{ success: boolean; error?: string }> =>
     ipcRenderer.invoke('agent:abort', { sessionId }),
   agentContinue: (sessionId: string, editorContext?: AgentEditorContext): Promise<{ success: boolean; error?: string }> =>
@@ -66,6 +74,14 @@ export const agentApi = {
     ipcRenderer.invoke('agent:list-branch-user-entries', { sessionId }),
   agentGetSessionExport: (sessionId: string): Promise<{ success: boolean; data?: { filePath: string | null; transcript: string }; error?: string }> =>
     ipcRenderer.invoke('agent:get-session-export', { sessionId }),
+  agentGetRecallConfig: (): Promise<{ success: boolean; data?: AgentConversationRecallConfigView; error?: string }> =>
+    ipcRenderer.invoke('agent:get-recall-config'),
+  agentSetRecallConfig: (patch: Partial<AgentConversationRecallConfig>): Promise<{ success: boolean; data?: AgentConversationRecallConfigView; error?: string }> =>
+    ipcRenderer.invoke('agent:set-recall-config', patch),
+  agentRebuildRecallIndex: (): Promise<{ success: boolean; data?: AgentConversationRecallIndexStats; error?: string }> =>
+    ipcRenderer.invoke('agent:rebuild-recall-index'),
+  agentSearchConversationsForPicker: (query: AgentConversationPickerQuery): Promise<{ success: boolean; data?: AgentConversationPickerHit[]; error?: string }> =>
+    ipcRenderer.invoke('agent:search-conversations-picker', query),
   agentResolveApproval: (requestId: string, decision: 'allow' | 'always' | 'deny', pattern?: string): Promise<{ success: boolean; error?: string }> =>
     ipcRenderer.invoke('agent:resolve-approval', { requestId, decision, pattern }),
   agentGetPendingApprovals: (sessionId?: string): Promise<{ success: boolean; data?: AgentApprovalRequestWire[]; error?: string }> =>

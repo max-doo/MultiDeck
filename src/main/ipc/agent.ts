@@ -6,6 +6,11 @@ import type {
     AgentModelConnectivityTarget,
     AgentThinkingLevel
 } from '../../shared/types/agentRuntime'
+import type {
+    AgentConversationPickerQuery,
+    AgentConversationRecallConfig,
+    AgentReferencedConversation
+} from '../../shared/types/agentRecall'
 import type { TerminalCreateOptions } from '../../shared/types/terminal'
 import { getBundledSkillsRoot } from '../services/bundledSkills'
 import type { IpcContext } from './context'
@@ -14,9 +19,9 @@ export function registerAgentIpc(ctx: IpcContext): void {
     const { agentSessionService, terminalService } = ctx
 
 
-ipcMain.handle('agent:prompt', async (_event, payload: { sessionId: string; prompt: string; attachments?: string[]; streamingBehavior?: 'steer' | 'followUp'; images?: Array<{ data: string; mimeType: string }>; editorContext?: AgentEditorContext }) => {
+ipcMain.handle('agent:prompt', async (_event, payload: { sessionId: string; prompt: string; attachments?: string[]; streamingBehavior?: 'steer' | 'followUp'; images?: Array<{ data: string; mimeType: string }>; editorContext?: AgentEditorContext; referencedConversations?: AgentReferencedConversation[] }) => {
     try {
-        await agentSessionService.prompt(payload.sessionId, payload.prompt, payload.attachments, payload.streamingBehavior, payload.images, payload.editorContext)
+        await agentSessionService.prompt(payload.sessionId, payload.prompt, payload.attachments, payload.streamingBehavior, payload.images, payload.editorContext, payload.referencedConversations)
         return { success: true }
     } catch (err: unknown) {
         const error = err instanceof Error ? err.message : String(err)
@@ -1134,6 +1139,46 @@ ipcMain.handle('agent:set-model-favorite', async (_event, payload: { providerId:
 ipcMain.handle('agent:remove-recent-models', async (_event, payload: { items: Array<{ providerId: string; modelId: string }> }) => {
     try {
         const data = agentSessionService.removeRecentModels(Array.isArray(payload?.items) ? payload.items : [])
+        return { success: true, data }
+    } catch (err: unknown) {
+        const error = err instanceof Error ? err.message : String(err)
+        return { success: false, error }
+    }
+})
+
+ipcMain.handle('agent:get-recall-config', async () => {
+    try {
+        const data = agentSessionService.getConversationRecallConfig()
+        return { success: true, data }
+    } catch (err: unknown) {
+        const error = err instanceof Error ? err.message : String(err)
+        return { success: false, error }
+    }
+})
+
+ipcMain.handle('agent:set-recall-config', async (_event, payload: Partial<AgentConversationRecallConfig>) => {
+    try {
+        const data = agentSessionService.setConversationRecallConfig(payload ?? {})
+        return { success: true, data }
+    } catch (err: unknown) {
+        const error = err instanceof Error ? err.message : String(err)
+        return { success: false, error }
+    }
+})
+
+ipcMain.handle('agent:rebuild-recall-index', async () => {
+    try {
+        const data = await agentSessionService.rebuildConversationRecallIndex()
+        return { success: true, data }
+    } catch (err: unknown) {
+        const error = err instanceof Error ? err.message : String(err)
+        return { success: false, error }
+    }
+})
+
+ipcMain.handle('agent:search-conversations-picker', async (_event, payload: AgentConversationPickerQuery) => {
+    try {
+        const data = await agentSessionService.searchConversationsForPicker(payload ?? {})
         return { success: true, data }
     } catch (err: unknown) {
         const error = err instanceof Error ? err.message : String(err)

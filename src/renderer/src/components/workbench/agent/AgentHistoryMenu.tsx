@@ -2,9 +2,10 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRe
 import { createPortal } from 'react-dom'
 import { AppIcon } from '../../icons/AppIcon'
 import { AgentPopover } from './AgentPopover'
-import type { AgentApprovalRequest, AgentSessionSummary } from '../../../types/agent'
+import type { AgentApprovalRequest, AgentReferencedConversation, AgentSessionSummary } from '../../../types/agent'
 import { buildAgentTaskRows, formatAgentTaskElapsed, useGlobalAgentTaskStore, type AgentTaskRow } from '../../../store/agent/agentTaskCenter'
 import { baseName, formatHistoryTime, normalizePath } from './agentRenderUtils'
+import { formatConversationLink } from '../../../../../shared/utils/conversationRef'
 
 interface AgentHistoryTarget {
   id: string
@@ -29,6 +30,7 @@ interface AgentHistoryMenuProps {
   onNewSession: () => void
   onSelectSession: (sessionId: string) => void
   onSelectActiveTask: (task: AgentTaskRow) => void
+  onMentionConversation?: (conv: AgentReferencedConversation) => void
   setRenameTarget: (target: AgentHistoryTarget) => void
   setDeleteTarget: (target: AgentHistoryTarget) => void
 }
@@ -48,6 +50,7 @@ export const AgentHistoryMenu = forwardRef<AgentHistoryMenuHandle, AgentHistoryM
   onNewSession,
   onSelectSession,
   onSelectActiveTask,
+  onMentionConversation,
   setRenameTarget,
   setDeleteTarget
 }: AgentHistoryMenuProps, ref): JSX.Element {
@@ -157,6 +160,31 @@ export const AgentHistoryMenu = forwardRef<AgentHistoryMenuHandle, AgentHistoryM
       }
     },
     [copyText, showHistoryToast]
+  )
+
+  const handleCopySessionLink = useCallback(
+    async (sessionId: string): Promise<void> => {
+      setHistoryMoreMenu(null)
+      const ok = await copyText(formatConversationLink(sessionId))
+      showHistoryToast(ok ? '会话链接已复制' : '复制失败')
+    },
+    [copyText, showHistoryToast]
+  )
+
+  const handleMentionFromHistory = useCallback(
+    (sessionId: string): void => {
+      const target = sessions.find((s) => s.id === sessionId)
+      setHistoryMoreMenu(null)
+      if (!target || !onMentionConversation) return
+      setHistoryMenuOpen(false)
+      onMentionConversation({
+        sessionId: target.id,
+        title: target.name || target.title || '新对话',
+        cwd: target.cwd,
+        updatedAt: target.updatedAt
+      })
+    },
+    [sessions, onMentionConversation]
   )
 
   // 菜单内触发会话切换时保持原有时序：先关闭历史弹层，再交给入口执行恢复/新建编排。
@@ -799,12 +827,30 @@ export const AgentHistoryMenu = forwardRef<AgentHistoryMenuHandle, AgentHistoryM
                   <AppIcon name="content_copy" size={14} className="text-fg-muted shrink-0" />
                   <span>复制对话</span>
                 </button>
+                {onMentionConversation && historyMoreMenu.id !== currentSessionId && (
+                  <button
+                    type="button"
+                    onClick={() => handleMentionFromHistory(historyMoreMenu.id)}
+                    className="w-full px-3 py-1.5 flex items-center gap-2 text-left hover:bg-surface-hover transition-colors"
+                  >
+                    <AppIcon name="add_comment" size={14} className="text-primary shrink-0" />
+                    <span>引用到当前对话</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void handleCopySessionLink(historyMoreMenu.id)}
+                  className="w-full px-3 py-1.5 flex items-center gap-2 text-left hover:bg-surface-hover transition-colors"
+                >
+                  <AppIcon name="link" size={14} className="text-fg-muted shrink-0" />
+                  <span>复制会话链接</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => void handleCopySession(historyMoreMenu.id, 'path')}
                   className="w-full px-3 py-1.5 flex items-center gap-2 text-left hover:bg-surface-hover transition-colors"
                 >
-                  <AppIcon name="link" size={14} className="text-fg-muted shrink-0" />
+                  <AppIcon name="folder" size={14} className="text-fg-muted shrink-0" />
                   <span>复制文件路径</span>
                 </button>
                 {historyMoreMenu.cursor && (

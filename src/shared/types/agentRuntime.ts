@@ -453,4 +453,11 @@ export type AgentModelConnectivityEvent =
       providerId?: string
     }
 
-
+export type {
+  AgentConversationRecallConfig,
+  AgentConversationRecallConfigView,
+  AgentConversationRecallIndexStats,
+  AgentReferencedConversation,
+  AgentConversationPickerHit,
+  AgentConversationPickerQuery
+} from './agentRecall'

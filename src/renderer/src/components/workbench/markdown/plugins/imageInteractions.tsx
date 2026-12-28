@@ -17,7 +17,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useBlockNoteEditor, useEditorDOMElement } from '@blocknote/react'
 import { useWorkbenchStore } from '../../../../store/workbenchStore'
-import { useSurfaceActive, useWorkbenchPaneStoreApi } from '../../../../store/workbenchPaneContext'
+import { useSurfaceVisible, useWorkbenchPaneStoreApi } from '../../../../store/workbenchPaneContext'
 import { AppIcon } from '../../../icons/AppIcon'
 import WorkbenchImageLightbox, { type LightboxImageItem } from '../../WorkbenchImageLightbox'
 import { openWorkbenchHtmlHref } from '../nodes/htmlLinkNavigation'
@@ -70,7 +70,7 @@ export function MarkdownImageInteractions(): JSX.Element | null {
   const editorDom = useEditorDOMElement(editor)
   const wbStoreApi = useWorkbenchPaneStoreApi()
   const activeFilePath = useWorkbenchStore((s) => s.activeFilePath)
-  const surfaceActive = useSurfaceActive()
+  const surfaceVisible = useSurfaceVisible()
   const workspacePath = useWorkbenchStore((s) => s.workspacePath)
   const openInSystem = useWorkbenchStore((s) => s.openInSystem)
   const revealFile = useWorkbenchStore((s) => s.revealFile)
@@ -82,6 +82,7 @@ export function MarkdownImageInteractions(): JSX.Element | null {
   const menuRef = useRef<HTMLDivElement | null>(null)
   const hoverPillRef = useRef<HTMLDivElement | null>(null)
   const hoverRafRef = useRef(0)
+  const scheduleHoverRef = useRef<() => void>(() => undefined)
   const open = activeIndex >= 0 && activeIndex < items.length
   const readerAttributes = useReaderScopeAttributes()
 
@@ -136,24 +137,28 @@ export function MarkdownImageInteractions(): JSX.Element | null {
     setItems([])
   }, [])
 
-  useEffect(() => {
-    closeLightbox()
-    setMenu(null)
-    setHover(null)
-  }, [activeFilePath, closeLightbox])
-
-  // 保活视图失活后组件仍存活，portal 不受内容区隐藏影响；
-  // 必须主动清空，否则旧文档的悬浮工具条会留在新文档上。
-  useEffect(() => {
-    if (surfaceActive) return
+  const clearHover = useCallback((): void => {
     if (hoverRafRef.current) {
       cancelAnimationFrame(hoverRafRef.current)
       hoverRafRef.current = 0
     }
+    setHover((prev) => (prev === null ? prev : null))
+  }, [])
+
+  useEffect(() => {
     closeLightbox()
     setMenu(null)
-    setHover(null)
-  }, [surfaceActive, closeLightbox])
+    clearHover()
+  }, [activeFilePath, closeLightbox, clearHover])
+
+  // 保活视图失活或宿主页面/窗格隐藏后组件仍存活，portal 不受内容区隐藏影响；
+  // 必须主动清空，否则旧文档的悬浮工具条会留在新文档或其他页面上。
+  useEffect(() => {
+    if (surfaceVisible) return
+    clearHover()
+    closeLightbox()
+    setMenu(null)
+  }, [surfaceVisible, clearHover, closeLightbox])
 
   const findImageBlock = useCallback(
     (blockId: string): unknown | null => {
@@ -260,7 +265,7 @@ export function MarkdownImageInteractions(): JSX.Element | null {
   // 空格键拦截：selection 塌陷且光标位于行首、紧邻的上一个节点是 customImage 块时，
   // 按空格开灯箱（「选中图片节点按空格预览 + 拦截防误删」的邻接等价物）。
   useEffect(() => {
-    if (!editorDom) return
+    if (!editorDom || !surfaceVisible) return
     const root = editorDom
 
     const cursorAdjacentImage = (): ImageTarget | null => {
@@ -336,11 +341,11 @@ export function MarkdownImageInteractions(): JSX.Element | null {
     }
     root.addEventListener('keydown', handleKeyDown, true)
     return () => root.removeEventListener('keydown', handleKeyDown, true)
-  }, [editor, editorDom, open, openLightbox])
+  }, [editor, editorDom, surfaceVisible, open, openLightbox])
 
   // 双击 / 右键 / 悬停工具条的 DOM 委托
   useEffect(() => {
-    if (!editorDom) return
+    if (!editorDom || !surfaceVisible) return
     const root = editorDom
 
     const handleDoubleClick = (event: MouseEvent): void => {
@@ -379,8 +384,12 @@ export function MarkdownImageInteractions(): JSX.Element | null {
         const img = hovered.matches('img') ? hovered : hovered.querySelector('img')
         if (target && img) {
           const rect = hovered.getBoundingClientRect()
+          if (rect.width <= 0 || rect.height <= 0) {
+            setHover((prev) => (prev === null ? prev : null))
+            return
+          }
           if (target.embedded && (rect.width < 96 || rect.height < 64)) {
-            setHover(null)
+            setHover((prev) => (prev === null ? prev : null))
             return
           }
           const kind = classifyImageSource(target.src)
@@ -390,31 +399,55 @@ export function MarkdownImageInteractions(): JSX.Element | null {
           return
         }
       }
-      setHover(null)
+      setHover((prev) => (prev === null ? prev : null))
     }
 
     const scheduleHover = (): void => {
       if (hoverRafRef.current) return
       hoverRafRef.current = requestAnimationFrame(recomputeHover)
     }
+    scheduleHoverRef.current = scheduleHover
 
     const handlePointerMove = (): void => {
       scheduleHover()
     }
 
+    // 移出编辑器时清理悬浮工具条；但移入 portal 到 body 的工具条自身时必须保留
+    const handlePointerLeave = (event: PointerEvent): void => {
+      const related = event.relatedTarget
+      if (related instanceof Node && hoverPillRef.current?.contains(related)) return
+      clearHover()
+    }
+
+    const handleDocumentPointerDown = (event: PointerEvent): void => {
+      if (hoverPillRef.current?.contains(event.target as Node)) return
+      clearHover()
+    }
+
     root.addEventListener('dblclick', handleDoubleClick)
     root.addEventListener('contextmenu', handleContextMenu)
     root.addEventListener('pointermove', handlePointerMove)
+    root.addEventListener('pointerleave', handlePointerLeave)
+    document.addEventListener('pointerdown', handleDocumentPointerDown, true)
+    window.addEventListener('scroll', clearHover, { capture: true, passive: true })
+    window.addEventListener('blur', clearHover)
+    window.addEventListener('resize', clearHover)
     return () => {
+      scheduleHoverRef.current = () => undefined
       root.removeEventListener('dblclick', handleDoubleClick)
       root.removeEventListener('contextmenu', handleContextMenu)
       root.removeEventListener('pointermove', handlePointerMove)
+      root.removeEventListener('pointerleave', handlePointerLeave)
+      document.removeEventListener('pointerdown', handleDocumentPointerDown, true)
+      window.removeEventListener('scroll', clearHover, true)
+      window.removeEventListener('blur', clearHover)
+      window.removeEventListener('resize', clearHover)
       if (hoverRafRef.current) {
         cancelAnimationFrame(hoverRafRef.current)
         hoverRafRef.current = 0
       }
     }
-  }, [editor, editorDom, openLightbox, activeFilePath])
+  }, [editor, editorDom, surfaceVisible, openLightbox, activeFilePath, clearHover])
 
   // 右键菜单关闭语义（点击外部 / Esc / blur / resize）
   useEffect(() => {
@@ -467,13 +500,13 @@ export function MarkdownImageInteractions(): JSX.Element | null {
   return (
     <>
       <WorkbenchImageLightbox
-        open={surfaceActive && open}
+        open={surfaceVisible && open}
         items={items}
         activeIndex={activeIndex}
         onSelectIndex={setActiveIndex}
         onClose={closeLightbox}
       />
-      {surfaceActive && hover &&
+      {surfaceVisible && hover &&
         createPortal(
           // 悬停工具条（查看大图/外部打开/路径）：渲染层静态路径标签由 uxStyles 隐藏，
           // 避免同一位置两块胶囊重叠
@@ -483,6 +516,14 @@ export function MarkdownImageInteractions(): JSX.Element | null {
             className="mc-image-hover-pill fixed z-popover flex items-center gap-1 rounded-md border border-overlay-border bg-overlay-control px-1.5 py-1 text-caption text-overlay-fg-strong backdrop-blur-sm"
             style={{ left: hover.rect.right - 8, top: hover.rect.top + 8, transform: 'translateX(-100%)' }}
             onPointerDown={(event) => event.stopPropagation()}
+            onPointerLeave={(event) => {
+              const related = event.relatedTarget
+              if (editorDom && related instanceof Node && closestImageRoot(related, editorDom)) {
+                scheduleHoverRef.current()
+                return
+              }
+              clearHover()
+            }}
           >
             <button
               type="button"
@@ -574,7 +615,7 @@ export function MarkdownImageInteractions(): JSX.Element | null {
           </div>,
           document.body
         )}
-      {surfaceActive && menu && menuTarget &&
+      {surfaceVisible && menu && menuTarget &&
         createPortal(
           <div
             ref={menuRef}

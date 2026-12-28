@@ -95,6 +95,7 @@ export async function registerIpcHandlers(
     await historyManager.ready
     const agentSessionService = new AgentSessionService(store, () => getMainWindow()?.webContents ?? null)
     agentSessionService.setFlowProxyResolver(() => resolveSystemProxyUrl('https://flow.google.com'))
+    agentSessionService.setAgentReachProxyResolver(() => resolveSystemProxyUrl('https://github.com'))
     await agentSessionService.init()
     const managedCliPathByPlugin = new Map<string, string>()
     const pluginService = new PluginService({

@@ -221,11 +221,36 @@ export function resolveRealPaneApi(api: WorkbenchPaneStoreApi): WorkbenchPaneSto
   return maybeSurface.realApi ?? api
 }
 
+const HostVisibleContext = createContext<boolean>(true)
+
+/** 当前组件所在宿主页面及自由窗格是否可见；无 Provider 时恒为 true */
+export function useHostVisible(): boolean {
+  return useContext(HostVisibleContext)
+}
+
+/** 宿主页面/窗格可见性 Provider：与保活标签的 SurfaceActiveContext 独立，避免拆解编辑器桥 */
+export function WorkbenchHostVisibleProvider({
+  visible,
+  children
+}: {
+  visible: boolean
+  children: ReactNode
+}): JSX.Element {
+  return <HostVisibleContext.Provider value={visible}>{children}</HostVisibleContext.Provider>
+}
+
 const SurfaceActiveContext = createContext<boolean>(true)
 
 /** 当前组件所在的文件视图是否处于活动状态；不在任何保活视图中时恒为 true */
 export function useSurfaceActive(): boolean {
   return useContext(SurfaceActiveContext)
+}
+
+/** 文件视图既为当前活动标签，且所属宿主页面/窗格均处于可见状态 */
+export function useSurfaceVisible(): boolean {
+  const surfaceActive = useSurfaceActive()
+  const hostVisible = useHostVisible()
+  return surfaceActive && hostVisible
 }
 
 export interface WorkbenchSurfaceProviderProps {

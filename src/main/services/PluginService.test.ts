@@ -64,6 +64,7 @@ function setOAuthSignInMock(mock: OAuthSignInMock | null): void {
 }
 
 const recordProbe = vi.hoisted(() => vi.fn())
+const recordStop = vi.hoisted(() => vi.fn())
 
 vi.mock('./plugins/pluginCliRuntime', () => ({
   PluginCliRuntime: class {
@@ -81,6 +82,10 @@ vi.mock('./plugins/pluginCliRuntime', () => ({
     async pruneOtherVersions(): Promise<void> {
       await Promise.resolve()
     }
+    async stop(manifest: { id: string }): Promise<void> {
+      recordStop(manifest.id)
+      await Promise.resolve()
+    }
     async install(): Promise<void> {
       const state = this.state()
       if (state.failInstall) throw new Error('操作已取消')
@@ -90,6 +95,7 @@ vi.mock('./plugins/pluginCliRuntime', () => ({
     }
     getManagedInstallDir(manifest: { id: string }): string | null {
       if (manifest.id === 'flow') return join(this.state().installDir!, '..', '..', 'flow', '0.123.0-portable.1')
+      if (manifest.id === 'agent-reach') return join(this.state().installDir!, '..', '..', 'agent-reach', '1.6.3-portable.1')
       return manifest.id === 'computer-use' ? this.state().installDir : null
     }
     isInstalled(): boolean {
@@ -520,5 +526,35 @@ describe('PluginService', () => {
     expect(cliState.removed).toBe(1)
     expect(existsSync(skillFile)).toBe(false)
     expect((await pluginView(service, 'computer-use')).installed).toBe(false)
+  })
+
+  it('Agent Reach 安装即启用，停用与卸载前调用 stop() 并清理 Skill', async () => {
+    const { service, disabled, agentDir, events, cliState } = await setup()
+    recordStop.mockClear()
+    await service.cliAction({ id: 'agent-reach', action: 'install' })
+    const skillFile = join(agentDir, 'skills', 'plugin-agent-reach', 'agent-reach', 'SKILL.md')
+    expect(existsSync(skillFile)).toBe(true)
+    expect(await pluginView(service, 'agent-reach')).toMatchObject({
+      installed: true,
+      status: 'enabled',
+      enabled: true
+    })
+    expect(events.at(-1)).toMatchObject({ pluginId: 'agent-reach', installed: true, enabled: true })
+
+    await service.setEnabled('agent-reach', false)
+    expect(recordStop).toHaveBeenCalledWith('agent-reach')
+    expect(disabled.has('agent-reach')).toBe(true)
+    expect(events.at(-1)).toMatchObject({ pluginId: 'agent-reach', installed: true, enabled: false })
+
+    recordStop.mockClear()
+    await service.setEnabled('agent-reach', true)
+    expect(recordStop).not.toHaveBeenCalled()
+    expect(events.at(-1)).toMatchObject({ pluginId: 'agent-reach', installed: true, enabled: true })
+
+    await service.uninstall('agent-reach')
+    expect(recordStop).toHaveBeenCalledWith('agent-reach')
+    expect(cliState.removed).toBe(1)
+    expect(existsSync(skillFile)).toBe(false)
+    expect((await pluginView(service, 'agent-reach')).installed).toBe(false)
   })
 })

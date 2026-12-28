@@ -2,6 +2,7 @@ import type {
   AgentForkOrigin,
   AgentTurnFileChanges
 } from '../../../../shared/types/agentRuntime'
+import type { AgentReferencedConversation } from '../../../../shared/types/agentRecall'
 import type {
   AgentMessage,
   AgentSessionSummary,
@@ -149,6 +150,7 @@ export interface AgentSessionState {
   agentConfig: AgentConfig | null
   composerInput: string
   attachments: string[]
+  referencedConversations: AgentReferencedConversation[]
   imageAttachments: AgentImageAttachment[]
   /** Whether the agent should automatically receive the currently open workbench file as passive context. */
   activeDocContextEnabled: boolean
@@ -186,6 +188,8 @@ export interface AgentSessionState {
   appendPromptText: (text: string) => void
   addAttachment: (path: string) => void
   mentionFile: (absPath: string) => void
+  mentionConversation: (conv: AgentReferencedConversation) => void
+  removeReferencedConversation: (sessionId: string) => void
   removeAttachment: (index: number) => void
   clearAttachments: () => void
   addImageAttachment: (img: AgentImageAttachment) => void

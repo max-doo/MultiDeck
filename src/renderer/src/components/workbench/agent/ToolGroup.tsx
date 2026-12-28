@@ -329,6 +329,42 @@ function ToolItem({ part, isRunning = false, defaultExpanded = false, cwd }: Sin
       )
     }
 
+    if (toolName === 'search_conversations') {
+      const sid =
+        typeof part.args === 'object' && part.args !== null
+          ? (part.args as { session_id?: string }).session_id || ''
+          : ''
+      const labelArg = inlineArg || sid
+      return (
+        <div className="flex items-center gap-2 min-w-0 flex-1">
+          <AppIcon name="history" size={14} className="text-primary shrink-0" />
+          <span className="text-body text-fg-primary font-medium shrink-0">检索历史对话</span>
+          {labelArg && (
+            <span className="text-body text-fg-secondary truncate">{labelArg}</span>
+          )}
+        </div>
+      )
+    }
+
+    if (toolName === 'read_conversation') {
+      const argsObj = typeof part.args === 'object' && part.args !== null
+        ? (part.args as { session_id?: string; view?: string })
+        : {}
+      const isTrace = argsObj.view === 'trace'
+      const sid = argsObj.session_id ? argsObj.session_id.slice(0, 16) : ''
+      return (
+        <div className="flex items-center gap-2 min-w-0 flex-1">
+          <AppIcon name={isTrace ? 'history' : 'chat'} size={14} className="text-primary shrink-0" />
+          <span className="text-body text-fg-primary font-medium shrink-0">
+            {isTrace ? '读取历史执行记录' : '读取历史对话'}
+          </span>
+          {sid && (
+            <span className="font-mono text-body text-fg-secondary truncate">{sid}</span>
+          )}
+        </div>
+      )
+    }
+
     if (toolName === 'grep') {
       return (
         <div className="flex items-center gap-2 min-w-0 flex-1">

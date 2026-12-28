@@ -14,6 +14,7 @@ import {
   updateActiveAssistantMessage,
   updateLastAssistantMessage
 } from './agentMessageHelpers'
+import { reconcileReferencedConversations } from './agentRecallHelpers'
 
 /** 按会话消费运行态、队列与消息事件，保留实例自己的队列簿记。 */
 export function createAgentEventHandler(
@@ -344,11 +345,19 @@ export function createAgentEventHandler(
               ? { imageAttachments: [...s.imageAttachments, ...recoveredImages] }
               : {}),
             ...(texts.length > 0
-              ? {
-                  composerInput: s.composerInput
+              ? (() => {
+                  const nextInput = s.composerInput
                     ? `${s.composerInput}\n\n${texts.join('\n\n')}`
                     : texts.join('\n\n')
-                }
+                  return {
+                    composerInput: nextInput,
+                    referencedConversations: reconcileReferencedConversations(
+                      nextInput,
+                      s.referencedConversations,
+                      s.sessions
+                    )
+                  }
+                })()
               : {})
           }
         })

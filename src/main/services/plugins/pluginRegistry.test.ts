@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest'
 import { listPluginManifests } from './pluginRegistry'
 
 describe('pluginRegistry', () => {
-  it('首批包含 12 款插件且标识、服务名唯一', () => {
+  it('首批包含 13 款插件且标识、服务名唯一', () => {
     const plugins = listPluginManifests()
-    expect(plugins).toHaveLength(12)
+    expect(plugins).toHaveLength(13)
     expect(plugins[0]?.id).toBe('computer-use')
     expect(new Set(plugins.map((plugin) => plugin.id)).size).toBe(plugins.length)
     const serverNames = plugins.flatMap((plugin) =>
@@ -77,6 +77,30 @@ describe('pluginRegistry', () => {
       expect(asset?.sha256).toMatch(/^[a-f0-9]{64}$/)
       expect(asset?.url).toMatch(
         /^https:\/\/github\.com\/max-doo\/multideck-flow-cli\/releases\/download\/v0\.123\.0-portable\.1\//
+      )
+    }
+  })
+
+  it('Agent Reach 使用便携目录包、JSON 版本探测、stopCmd 与免登录即用契约', () => {
+    const reach = listPluginManifests().find((plugin) => plugin.id === 'agent-reach')
+    expect(reach?.carrier).toBe('cli')
+    expect(reach?.category).toBe('search')
+    expect(reach?.auth.kind).toBe('none')
+    expect(reach?.skills).toEqual(['agent-reach'])
+    expect(reach?.cliRuntime?.pinnedVersion).toBe('1.6.3-portable.1')
+    expect(reach?.cliRuntime?.probeCmd).toEqual(['version'])
+    expect(reach?.cliRuntime?.statusCmd).toBeUndefined()
+    expect(reach?.cliRuntime?.stopCmd).toEqual(['browser', 'stop'])
+    expect(reach?.cliRuntime?.statusTimeoutMs).toBe(30_000)
+    const assets = reach?.cliRuntime?.assets ?? {}
+    expect(assets['win32-x64']).toBeDefined()
+    expect(assets['linux-x64']).toBeDefined()
+    for (const asset of Object.values(assets)) {
+      expect(asset?.layout).toBe('directory')
+      expect(asset?.maxExtractedFiles).toBe(12000)
+      expect(asset?.sha256).toMatch(/^[a-f0-9]{64}$/)
+      expect(asset?.url).toMatch(
+        /^https:\/\/github\.com\/max-doo\/multideck-agent-reach-cli\/releases\/download\/v1\.6\.3-portable\.1\//
       )
     }
   })

@@ -1,13 +1,13 @@
 /**
  * 发布受管 CLI 插件的 Ed25519 签名远程索引到 GitHub Release（固定 tag：cli-plugin-index）。
  *
- * - 从 src/main/services/plugins/pluginRegistry.ts 读取静态基线（或通过 --flow-tag <tag>
- *   拉取 max-doo/multideck-flow-cli Release 与 SHA256SUMS.txt 覆盖 flow 条目）；
+ * - 从 src/main/services/plugins/pluginRegistry.ts 读取静态基线（或通过 --flow-tag <tag> /
+ *   --agent-reach-tag <tag> 拉取对应便携 CLI 仓库 Release 与 SHA256SUMS.txt 覆盖条目）；
  * - 使用 OTA 生产 Ed25519 私钥签名生成 cli-plugin-index.json.sig，并用仓库公钥自检；
  * - 用 gh CLI 创建非 Latest 的 cli-plugin-index Release，按「索引 → 签名」顺序上传并线上验签。
  *
  * 用法：
- *   node scripts/publish-cli-plugin-index.mjs [--dry-run] [--flow-tag <tag>] [--key-file <pem>]
+ *   node scripts/publish-cli-plugin-index.mjs [--dry-run] [--flow-tag <tag>] [--agent-reach-tag <tag>] [--key-file <pem>]
  */
 import { createPrivateKey, createPublicKey, sign, verify } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
@@ -22,11 +22,14 @@ const INDEX_FILE = 'cli-plugin-index.json'
 const SIG_FILE = 'cli-plugin-index.json.sig'
 const RELEASE_BASE = `https://github.com/${REPO}/releases/download/${TAG}`
 const FLOW_REPO = 'max-doo/multideck-flow-cli'
+const AGENT_REACH_REPO = 'max-doo/multideck-agent-reach-cli'
 
 const argv = process.argv.slice(2)
 const dryRun = argv.includes('--dry-run')
 const flowTagIdx = argv.indexOf('--flow-tag')
 const flowTag = flowTagIdx >= 0 ? argv[flowTagIdx + 1] : null
+const agentReachTagIdx = argv.indexOf('--agent-reach-tag')
+const agentReachTag = agentReachTagIdx >= 0 ? argv[agentReachTagIdx + 1] : null
 const keyFileArg = argv.includes('--key-file') ? argv[argv.indexOf('--key-file') + 1] : null
 const defaultKeyFile = process.env.LOCALAPPDATA
   ? join(process.env.LOCALAPPDATA, 'MultiDeck-OTA-ReleaseKey', 'update-private-key.pem')
@@ -62,33 +65,33 @@ function parseSha256Sums(text) {
   return map
 }
 
-async function loadFlowEntryFromRelease(tag) {
-  const view = run('gh', ['release', 'view', tag, '-R', FLOW_REPO, '--json', 'tagName,assets'])
-  if (view.status !== 0) fail(`读取 ${FLOW_REPO}@${tag} Release 失败: ${view.stderr || view.stdout}`)
+async function loadPortableCliEntryFromRelease({ repo, tag, binaryWin, binaryPosix }) {
+  const view = run('gh', ['release', 'view', tag, '-R', repo, '--json', 'tagName,assets'])
+  if (view.status !== 0) fail(`读取 ${repo}@${tag} Release 失败: ${view.stderr || view.stdout}`)
   const release = JSON.parse(view.stdout)
   const version = String(release.tagName).replace(/^v/, '')
   const sumsAsset = (release.assets || []).find((a) => a.name === 'SHA256SUMS.txt')
-  if (!sumsAsset) fail(`${FLOW_REPO}@${tag} 缺少 SHA256SUMS.txt`)
-  const sumsText = (await fetchText(`https://github.com/${FLOW_REPO}/releases/download/${encodeURIComponent(release.tagName)}/SHA256SUMS.txt`)).toString('utf8')
+  if (!sumsAsset) fail(`${repo}@${tag} 缺少 SHA256SUMS.txt`)
+  const sumsText = (await fetchText(`https://github.com/${repo}/releases/download/${encodeURIComponent(release.tagName)}/SHA256SUMS.txt`)).toString('utf8')
   const sums = parseSha256Sums(sumsText)
   const specs = [
-    { key: 'win32-x64', suffix: '-win32-x64.zip', archiveType: 'zip', binaryRelPath: 'gflow.cmd' },
-    { key: 'darwin-arm64', suffix: '-darwin-arm64.tar.gz', archiveType: 'tar.gz', binaryRelPath: 'gflow' },
-    { key: 'darwin-x64', suffix: '-darwin-x64.tar.gz', archiveType: 'tar.gz', binaryRelPath: 'gflow' },
-    { key: 'linux-x64', suffix: '-linux-x64.tar.gz', archiveType: 'tar.gz', binaryRelPath: 'gflow' }
+    { key: 'win32-x64', suffix: '-win32-x64.zip', archiveType: 'zip', binaryRelPath: binaryWin },
+    { key: 'darwin-arm64', suffix: '-darwin-arm64.tar.gz', archiveType: 'tar.gz', binaryRelPath: binaryPosix },
+    { key: 'darwin-x64', suffix: '-darwin-x64.tar.gz', archiveType: 'tar.gz', binaryRelPath: binaryPosix },
+    { key: 'linux-x64', suffix: '-linux-x64.tar.gz', archiveType: 'tar.gz', binaryRelPath: binaryPosix }
   ]
   const assets = {}
   for (const spec of specs) {
     const asset = (release.assets || []).find((a) => a.name.endsWith(spec.suffix))
     if (!asset) {
-      if (spec.key === 'win32-x64') fail(`${FLOW_REPO}@${tag} 缺少必备资产 *${spec.suffix}`)
-      console.warn(`[publish-cli-plugin-index] 警告：${FLOW_REPO}@${tag} 暂缺 ${spec.key} 资产，先跳过`)
+      if (spec.key === 'win32-x64') fail(`${repo}@${tag} 缺少必备资产 *${spec.suffix}`)
+      console.warn(`[publish-cli-plugin-index] 警告：${repo}@${tag} 暂缺 ${spec.key} 资产，先跳过`)
       continue
     }
     const sha256 = sums.get(asset.name)
     if (!sha256) fail(`SHA256SUMS.txt 中缺少 ${asset.name}`)
     assets[spec.key] = {
-      url: `https://github.com/${FLOW_REPO}/releases/download/${encodeURIComponent(release.tagName)}/${encodeURIComponent(asset.name)}`,
+      url: `https://github.com/${repo}/releases/download/${encodeURIComponent(release.tagName)}/${encodeURIComponent(asset.name)}`,
       sha256,
       archiveType: spec.archiveType,
       binaryRelPath: spec.binaryRelPath,
@@ -110,10 +113,26 @@ async function loadPluginsFromRegistry() {
 
 const plugins = await loadPluginsFromRegistry()
 if (flowTag) {
-  plugins.flow = await loadFlowEntryFromRelease(flowTag)
+  plugins.flow = await loadPortableCliEntryFromRelease({
+    repo: FLOW_REPO,
+    tag: flowTag,
+    binaryWin: 'gflow.cmd',
+    binaryPosix: 'gflow'
+  })
+}
+if (agentReachTag) {
+  plugins['agent-reach'] = await loadPortableCliEntryFromRelease({
+    repo: AGENT_REACH_REPO,
+    tag: agentReachTag,
+    binaryWin: 'agent-reach.cmd',
+    binaryPosix: 'agent-reach'
+  })
 }
 if (!plugins.flow || Object.keys(plugins.flow.assets || {}).length === 0) {
   fail('索引中缺少有效的 flow 插件资产条目')
+}
+if (!plugins['agent-reach'] || Object.keys(plugins['agent-reach'].assets || {}).length === 0) {
+  fail('索引中缺少有效的 agent-reach 插件资产条目')
 }
 
 const index = {
@@ -211,6 +230,7 @@ console.log(`[publish-cli-plugin-index] 上传完成：${RELEASE_BASE}/${INDEX_F
 
 let verified = false
 let lastError = ''
+const expectedEntries = Object.entries(plugins)
 for (let attempt = 0; attempt < 12; attempt += 1) {
   try {
     const [onlineIndex, onlineSig] = await Promise.all([
@@ -219,15 +239,19 @@ for (let attempt = 0; attempt < 12; attempt += 1) {
     ])
     const parsed = JSON.parse(onlineIndex.toString('utf8'))
     const sigValid = verify(null, onlineIndex, repoPublicKey, Buffer.from(onlineSig.toString('utf8').trim(), 'base64'))
-    if (sigValid && parsed.plugins?.flow?.pinnedVersion === plugins.flow.pinnedVersion) {
+    const mismatched = expectedEntries
+      .filter(([id, entry]) => parsed.plugins?.[id]?.pinnedVersion !== entry.pinnedVersion)
+      .map(([id, entry]) => `${id}=${parsed.plugins?.[id]?.pinnedVersion}(expected ${entry.pinnedVersion})`)
+    if (sigValid && mismatched.length === 0) {
       verified = true
       break
     }
-    lastError = `sigValid=${sigValid}, flowVersion=${parsed.plugins?.flow?.pinnedVersion}`
+    lastError = `sigValid=${sigValid}, mismatched=[${mismatched.join(', ')}]`
   } catch (error) {
     lastError = String(error?.message || error)
   }
   await new Promise((r) => setTimeout(r, 5000))
 }
 if (!verified) fail(`线上校验未通过: ${lastError}`)
-console.log(`[publish-cli-plugin-index] 线上索引与签名校验通过（flow=${plugins.flow.pinnedVersion}）`)
+const summary = expectedEntries.map(([id, entry]) => `${id}=${entry.pinnedVersion}`).join(', ')
+console.log(`[publish-cli-plugin-index] 线上索引与签名校验通过（${summary}）`)

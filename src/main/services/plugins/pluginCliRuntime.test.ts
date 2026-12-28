@@ -11,7 +11,7 @@ vi.mock('electron', () => ({
   app: { isPackaged: false, getAppPath: () => process.cwd() }
 }))
 
-import { extractDirectoryPackage, PluginCliRuntime } from './pluginCliRuntime'
+import { extractCliVersion, extractDirectoryPackage, PluginCliRuntime } from './pluginCliRuntime'
 import { getPluginManifest } from './pluginRegistry'
 import { addManagedRuntimePath, removeManagedRuntimePath } from '../agentRuntimeEnv'
 
@@ -362,5 +362,66 @@ describe('PluginCliRuntime directory layout', () => {
     const manifest = getPluginManifest('feishu')
     const runtime = new PluginCliRuntime(await tempDir(), () => undefined, () => undefined)
     expect(runtime.getManagedInstallDir(manifest!)).toBeNull()
+  })
+})
+
+describe('extractCliVersion and stopCmd', () => {
+  it('优先从 JSON result.version 或顶层 version 提取，否则回退首行文本', () => {
+    expect(
+      extractCliVersion(
+        '{"schema_version":1,"ok":true,"action":"version","result":{"version":"1.6.3"}}\n',
+        ''
+      )
+    ).toBe('1.6.3')
+    expect(extractCliVersion('{"version":"2.0.1"}', '')).toBe('2.0.1')
+    expect(extractCliVersion('', 'cua-driver 0.85.0\nextra')).toBe('cua-driver 0.85.0')
+    expect(extractCliVersion('{invalid json', '')).toBe('{invalid json')
+    expect(extractCliVersion('', '')).toBe('')
+  })
+
+  it('stop() 尽力执行 stopCmd，失败时不抛错且不发 auth 事件', async () => {
+    const agentDir = await tempDir()
+    const events: string[] = []
+    const runtime = new PluginCliRuntime(
+      agentDir,
+      (event) => events.push(event.phase),
+      () => undefined
+    )
+    const isWin = process.platform === 'win32'
+    const script = isWin ? 'stop-cli.cmd' : 'stop-cli'
+    const manifest = {
+      id: 'stop-cli',
+      name: 'Stop CLI',
+      vendor: 'test',
+      category: 'search' as const,
+      description: 'test',
+      icon: 'terminal',
+      carrier: 'cli' as const,
+      cliRuntime: {
+        binaryName: 'stop-cli',
+        pinnedVersion: '1.0.0',
+        assets: {
+          'win32-x64': directoryAsset('zip', script),
+          'darwin-arm64': directoryAsset('tar.gz', script),
+          'darwin-x64': directoryAsset('tar.gz', script),
+          'linux-x64': directoryAsset('tar.gz', script)
+        },
+        probeCmd: ['version'],
+        stopCmd: ['browser', 'stop']
+      },
+      skills: [],
+      auth: { modeId: 'local', kind: 'none' as const },
+      version: 1
+    }
+    const installDir = runtime.getManagedInstallDir(manifest)!
+    await mkdir(installDir, { recursive: true })
+    const marker = join(agentDir, 'stopped.txt')
+    const scriptBody = isWin
+      ? `@echo off\r\necho %1 %2 > "${marker}"\r\nexit /b 1\r\n`
+      : `#!/bin/sh\necho "$1 $2" > "${marker}"\nexit 1\n`
+    await writeFile(join(installDir, script), scriptBody, { mode: 0o755 })
+    await expect(runtime.stop(manifest)).resolves.toBeUndefined()
+    expect((await readFile(marker, 'utf8')).trim()).toBe('browser stop')
+    expect(events.filter((phase) => ['started', 'completed', 'error', 'cancelled'].includes(phase))).toEqual([])
   })
 })

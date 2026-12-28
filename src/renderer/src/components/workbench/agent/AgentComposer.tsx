@@ -5,7 +5,7 @@ import {
   useAgentWorkspacePath,
   useAgentWorkspaceSnapshot
 } from '../../../store/agentSessionStore'
-import { THINKING_LABELS, type AgentPermissionMode, type AgentSkill, type AgentThinkingLevel } from '../../../types/agent'
+import { THINKING_LABELS, type AgentConversationPickerHit, type AgentPermissionMode, type AgentSkill, type AgentThinkingLevel } from '../../../types/agent'
 import type { WorkbenchFileNode } from '../../../../../shared/types/workbench'
 import FileTypeIcon from '../FileTypeIcon'
 import { extractLocalPath } from '../files/WorkbenchFileTree'
@@ -15,11 +15,13 @@ import { AgentComposerEditor, type AgentComposerEditorHandle } from './AgentComp
 import { AgentPopover } from './AgentPopover'
 import { AgentWorkspaceCapsule } from './AgentWorkspaceCapsule'
 import { findProviderModel, modelSupportsImageInput } from './agentModelCapabilityUtils'
+import { baseName, formatHistoryTime, normalizePath } from './agentRenderUtils'
 import { isFileMentioned } from './filePathUtils'
 import { resolveSkillIcon } from './skillIcons'
 import WorkbenchImageLightbox, { type LightboxImageItem } from '../WorkbenchImageLightbox'
 import { MC_MARKDOWN_BLOCK_MIME } from '../markdown/blockDragState'
 import { useAppStore } from '../../../store/appStore'
+import { formatConversationMentionToken } from '../../../../../shared/utils/conversationRef'
 
 interface AtMention {
   query: string
@@ -41,6 +43,7 @@ interface IndexedMentionNode {
 const EMPTY_FILES: WorkbenchFileNode[] = []
 const EMPTY_INDEXED_FILES: IndexedMentionNode[] = []
 const MENTION_SUGGESTION_LIMIT = 30
+const CONVERSATION_PICKER_PREFIX_RE = /^(?:conversation|对话):/i
 const mentionIndexCache = new WeakMap<WorkbenchFileNode[], IndexedMentionNode[]>()
 
 function getMentionIndex(nodes: WorkbenchFileNode[]): IndexedMentionNode[] {
@@ -82,6 +85,9 @@ export function AgentComposer(): JSX.Element {
   const composerInput = useAgentSessionStore((s) => s.composerInput)
   const setComposerInput = useAgentSessionStore((s) => s.setComposerInput)
   const attachments = useAgentSessionStore((s) => s.attachments)
+  const referencedConversations = useAgentSessionStore((s) => s.referencedConversations)
+  const sessions = useAgentSessionStore((s) => s.sessions)
+  const fetchSessions = useAgentSessionStore((s) => s.fetchSessions)
   const addAttachment = useAgentSessionStore((s) => s.addAttachment)
   const mentionFile = useAgentSessionStore((s) => s.mentionFile)
   const imageAttachments = useAgentSessionStore((s) => s.imageAttachments)
@@ -188,6 +194,10 @@ export function AgentComposer(): JSX.Element {
   }, [imageAttachments.length, lightboxIndex])
   const [atMention, setAtMention] = useState<AtMention | null>(null)
   const [atIndex, setAtIndex] = useState(0)
+  const [atConvScope, setAtConvScope] = useState<'workspace' | 'all'>('workspace')
+  const [remoteConvHits, setRemoteConvHits] = useState<AgentConversationPickerHit[]>([])
+  const [remoteConvLoading, setRemoteConvLoading] = useState(false)
+  const pickerReqSeqRef = useRef(0)
   const [skillMention, setSkillMention] = useState<SkillMention | null>(null)
   const [skillIndex, setSkillIndex] = useState(0)
   const editorRef = useRef<AgentComposerEditorHandle>(null)
@@ -226,17 +236,136 @@ export function AgentComposer(): JSX.Element {
     editorRef.current?.focus(nextCaret)
   }
 
-  // `@` file mention: suggest workspace files/directories, reusing the same
-  // popover pattern as the skill menu. Selecting a file inserts `@<relPath>`
-  // into the text and attaches its absolute path so it reaches the agent.
+  // `@` mention: root mode pins `@conversation` (引用历史对话) above workspace files;
+  // selecting it or typing `@conversation:` / `@对话:` switches into conversation picker mode.
   const isAtMentionOpen = atMention !== null
+  const isConvPickerMode = atMention !== null && CONVERSATION_PICKER_PREFIX_RE.test(atMention.query)
+  const convQuery = useMemo(
+    () => (atMention && isConvPickerMode ? atMention.query.replace(CONVERSATION_PICKER_PREFIX_RE, '') : ''),
+    [atMention, isConvPickerMode]
+  )
+  const showConvCategoryRow = useMemo(() => {
+    if (!atMention || isConvPickerMode) return false
+    const q = atMention.query.trim().toLowerCase()
+    if (!q) return true
+    return (
+      /^(?:conv|chat|hist|对话|历史|会话)/i.test(q) ||
+      'conversation'.includes(q) ||
+      '历史对话'.includes(q)
+    )
+  }, [atMention, isConvPickerMode])
+
+  useEffect(() => {
+    if (!isConvPickerMode) {
+      setRemoteConvHits([])
+      setRemoteConvLoading(false)
+      return
+    }
+    void fetchSessions()
+  }, [isConvPickerMode, fetchSessions])
+
+  useEffect(() => {
+    if (!isConvPickerMode) return
+    const trimmed = convQuery.trim()
+    if (trimmed.length < 2) {
+      setRemoteConvHits([])
+      setRemoteConvLoading(false)
+      return
+    }
+    const seq = ++pickerReqSeqRef.current
+    setRemoteConvLoading(true)
+    const timer = window.setTimeout(() => {
+      if (!window.api?.agentSearchConversationsForPicker) {
+        if (pickerReqSeqRef.current === seq) {
+          setRemoteConvHits([])
+          setRemoteConvLoading(false)
+        }
+        return
+      }
+      void window.api
+        .agentSearchConversationsForPicker({
+          query: trimmed,
+          cwd: workspacePath ?? undefined,
+          excludeSessionId: currentSessionId ?? undefined,
+          scope: atConvScope,
+          limit: 15
+        })
+        .then((res) => {
+          if (pickerReqSeqRef.current !== seq) return
+          if (res.success && res.data) {
+            setRemoteConvHits(res.data)
+          } else {
+            setRemoteConvHits([])
+          }
+        })
+        .catch(() => {
+          if (pickerReqSeqRef.current === seq) setRemoteConvHits([])
+        })
+        .finally(() => {
+          if (pickerReqSeqRef.current === seq) setRemoteConvLoading(false)
+        })
+    }, 150)
+    return () => window.clearTimeout(timer)
+  }, [isConvPickerMode, convQuery, atConvScope, workspacePath, currentSessionId])
+
+  const referencedIdSet = useMemo(
+    () => new Set(referencedConversations.map((c) => c.sessionId)),
+    [referencedConversations]
+  )
+
+  const convCandidates = useMemo(() => {
+    if (!isConvPickerMode) return []
+    const q = convQuery.trim().toLowerCase()
+    const wsNorm = normalizePath(workspacePath)
+    const localRows: Array<AgentConversationPickerHit & { isFork?: boolean }> = []
+    const seen = new Set<string>()
+
+    const localSorted = [...sessions].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+    for (const s of localSorted) {
+      if (s.id === currentSessionId) continue
+      const cwdNorm = normalizePath(s.cwd)
+      if (atConvScope === 'workspace' && wsNorm && cwdNorm && cwdNorm !== wsNorm) continue
+      const title = s.name || s.title || '新对话'
+      if (q) {
+        const hay = `${title} ${s.firstBranchMessage || ''} ${s.id} ${s.cwd || ''}`.toLowerCase()
+        if (!hay.includes(q)) continue
+      }
+      seen.add(s.id)
+      localRows.push({
+        sessionId: s.id,
+        title,
+        cwd: s.cwd || '',
+        updatedAt: s.updatedAt || 0,
+        matchKind: q ? (s.id.toLowerCase().includes(q) ? 'id' : 'title') : 'recent',
+        isFork: Boolean(s.parentSessionId || s.parentSessionTitle)
+      })
+    }
+
+    const merged = [...localRows]
+    for (const hit of remoteConvHits) {
+      if (hit.sessionId === currentSessionId) continue
+      const existing = merged.find((item) => item.sessionId === hit.sessionId)
+      if (existing) {
+        if (hit.snippet) existing.snippet = hit.snippet
+        if (hit.matchKind === 'content') existing.matchKind = 'content'
+      } else {
+        const sessionMeta = sessions.find((s) => s.id === hit.sessionId)
+        merged.push({
+          ...hit,
+          isFork: Boolean(sessionMeta?.parentSessionId || sessionMeta?.parentSessionTitle)
+        })
+      }
+    }
+    return merged.slice(0, 20)
+  }, [isConvPickerMode, convQuery, workspacePath, sessions, currentSessionId, atConvScope, remoteConvHits])
+
   // 展开 @ 时才建一次预排序与小写索引，避免每次击键全量 sort(localeCompare) 与重复 toLowerCase
   const indexedFiles = useMemo(
-    () => (isAtMentionOpen ? getMentionIndex(fileTree) : EMPTY_INDEXED_FILES),
-    [isAtMentionOpen, fileTree]
+    () => (isAtMentionOpen && !isConvPickerMode ? getMentionIndex(fileTree) : EMPTY_INDEXED_FILES),
+    [isAtMentionOpen, isConvPickerMode, fileTree]
   )
   const atSuggestions = useMemo(() => {
-    if (!atMention) return EMPTY_FILES
+    if (!atMention || isConvPickerMode) return EMPTY_FILES
     const q = atMention.query.trim().toLowerCase()
     if (!q) {
       return indexedFiles.slice(0, MENTION_SUGGESTION_LIMIT).map((item) => item.node)
@@ -256,8 +385,10 @@ export function AgentComposer(): JSX.Element {
     }
     if (nameStarts.length >= MENTION_SUGGESTION_LIMIT) return nameStarts
     return [...nameStarts, ...nameContains, ...pathContains].slice(0, MENTION_SUGGESTION_LIMIT)
-  }, [atMention, indexedFiles])
-  const atMenuOpen = atMention !== null && atSuggestions.length > 0
+  }, [atMention, isConvPickerMode, indexedFiles])
+
+  const rootItemCount = (showConvCategoryRow ? 1 : 0) + atSuggestions.length
+  const atMenuOpen = atMention !== null && (isConvPickerMode || rootItemCount > 0)
 
   const handleInputChange = (value: string, cursor: number): void => {
     setComposerInput(value)
@@ -281,6 +412,47 @@ export function AgentComposer(): JSX.Element {
     } else {
       setSkillMention(null)
     }
+  }
+
+  const openConversationPickerFromRoot = (): void => {
+    if (!atMention) return
+    const before = composerInput.slice(0, atMention.triggerIndex)
+    const after = composerInput.slice(atMention.triggerIndex + atMention.query.length + 1)
+    const prefix = '@conversation:'
+    const nextValue = `${before}${prefix}${after}`
+    const nextCaret = before.length + prefix.length
+    setComposerInput(nextValue)
+    setAtMention({ query: 'conversation:', triggerIndex: atMention.triggerIndex })
+    setAtIndex(0)
+    editorRef.current?.focus(nextCaret)
+  }
+
+  const backToRootAtMenu = (): void => {
+    if (!atMention) return
+    const before = composerInput.slice(0, atMention.triggerIndex)
+    const after = composerInput.slice(atMention.triggerIndex + atMention.query.length + 1)
+    const nextValue = `${before}@${after}`
+    const nextCaret = before.length + 1
+    setComposerInput(nextValue)
+    setAtMention({ query: '', triggerIndex: atMention.triggerIndex })
+    setAtIndex(0)
+    editorRef.current?.focus(nextCaret)
+  }
+
+  const applyConversationMention = (hit: AgentConversationPickerHit): void => {
+    if (!atMention) return
+    const before = composerInput.slice(0, atMention.triggerIndex)
+    const after = composerInput.slice(atMention.triggerIndex + atMention.query.length + 1)
+    const token = formatConversationMentionToken(hit.sessionId)
+    const exists = composerInput.includes(token)
+    const insert = exists ? '' : token
+    const nextValue = insert
+      ? (after.startsWith(' ') ? `${before}${insert}${after}` : `${before}${insert} ${after}`)
+      : `${before}${after}`
+    const nextCaret = insert ? before.length + insert.length + 1 : before.length
+    setComposerInput(nextValue)
+    setAtMention(null)
+    editorRef.current?.focus(nextCaret)
   }
 
   const applyAtMention = (node: WorkbenchFileNode): void => {
@@ -344,25 +516,54 @@ export function AgentComposer(): JSX.Element {
       }
     }
     if (atMenuOpen) {
-      if (e.key === 'ArrowDown') {
-        e.preventDefault()
-        setAtIndex((i) => (i + 1) % atSuggestions.length)
-        return
-      }
-      if (e.key === 'ArrowUp') {
-        e.preventDefault()
-        setAtIndex((i) => (i - 1 + atSuggestions.length) % atSuggestions.length)
-        return
-      }
-      if (e.key === 'Enter' || e.key === 'Tab') {
-        e.preventDefault()
-        applyAtMention(atSuggestions[atIndex] || atSuggestions[0])
-        return
-      }
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        setAtMention(null)
-        return
+      if (isConvPickerMode) {
+        if (e.key === 'ArrowDown' && convCandidates.length > 0) {
+          e.preventDefault()
+          setAtIndex((i) => (i + 1) % convCandidates.length)
+          return
+        }
+        if (e.key === 'ArrowUp' && convCandidates.length > 0) {
+          e.preventDefault()
+          setAtIndex((i) => (i - 1 + convCandidates.length) % convCandidates.length)
+          return
+        }
+        if ((e.key === 'Enter' || e.key === 'Tab') && convCandidates.length > 0) {
+          e.preventDefault()
+          applyConversationMention(convCandidates[atIndex] || convCandidates[0])
+          return
+        }
+        if (e.key === 'Escape') {
+          e.preventDefault()
+          setAtMention(null)
+          return
+        }
+      } else {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault()
+          setAtIndex((i) => (i + 1) % rootItemCount)
+          return
+        }
+        if (e.key === 'ArrowUp') {
+          e.preventDefault()
+          setAtIndex((i) => (i - 1 + rootItemCount) % rootItemCount)
+          return
+        }
+        if (e.key === 'Enter' || e.key === 'Tab') {
+          e.preventDefault()
+          if (showConvCategoryRow && atIndex === 0) {
+            openConversationPickerFromRoot()
+            return
+          }
+          const fileIdx = showConvCategoryRow ? atIndex - 1 : atIndex
+          const target = atSuggestions[fileIdx] || atSuggestions[0]
+          if (target) applyAtMention(target)
+          return
+        }
+        if (e.key === 'Escape') {
+          e.preventDefault()
+          setAtMention(null)
+          return
+        }
       }
     }
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -372,7 +573,7 @@ export function AgentComposer(): JSX.Element {
         openModelPicker('图像输入')
         return
       }
-      if (composerInput.trim() || attachments.length > 0 || imageAttachments.length > 0) {
+      if (composerInput.trim() || attachments.length > 0 || referencedConversations.length > 0 || imageAttachments.length > 0) {
         void prompt(composerInput)
       }
       return
@@ -391,7 +592,7 @@ export function AgentComposer(): JSX.Element {
       openModelPicker('图像输入')
       return
     }
-    if (composerInput.trim() || attachments.length > 0 || imageAttachments.length > 0) {
+    if (composerInput.trim() || attachments.length > 0 || referencedConversations.length > 0 || imageAttachments.length > 0) {
       if (!hasActiveModel) {
         requestOpenModelPicker()
         return
@@ -526,7 +727,7 @@ export function AgentComposer(): JSX.Element {
   const showCapsule = Boolean(isWorkspaceReady)
   const lastMessage = messages[messages.length - 1]
   const hasComposerDraft = Boolean(
-    composerInput.trim() || attachments.length > 0 || imageAttachments.length > 0
+    composerInput.trim() || attachments.length > 0 || referencedConversations.length > 0 || imageAttachments.length > 0
   )
   const hasSessionApproval = Boolean(
     currentSessionId && pendingApprovals.some((a) => a.sessionId === currentSessionId)
@@ -629,39 +830,187 @@ export function AgentComposer(): JSX.Element {
         {atMenuOpen && (
           <div
             ref={atListRef}
-            className="absolute left-0 bottom-full mb-1.5 w-full composer-autocomplete-menu rounded-xl py-1 z-popover text-fg-primary text-label max-h-56 overflow-y-auto context-menu-animate context-menu-animate-up"
+            className="absolute left-0 bottom-full mb-1.5 w-full composer-autocomplete-menu rounded-xl py-1 z-popover text-fg-primary text-label max-h-72 overflow-y-auto context-menu-animate context-menu-animate-up"
           >
-            {atSuggestions.map((node, idx) => (
-              <button
-                key={node.id}
-                type="button"
-                data-active={idx === atIndex}
-                title={node.gitIgnored ? '已从 Git 忽略，不参与版本同步' : undefined}
-                onMouseEnter={() => setAtIndex(idx)}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => applyAtMention(node)}
-                className={`w-full text-left px-3 py-1.5 flex items-center gap-2 transition-colors ${
-                  idx === atIndex ? 'bg-primary-fill/10' : 'hover:bg-surface-hover'
-                }`}
-              >
-                {node.isDirectory ? (
-                  <AppIcon
-                    name="folder"
-                    size={14}
-                    className={`shrink-0 text-accent-amber ${node.gitIgnored ? 'opacity-65' : ''}`}
-                  />
+            {isConvPickerMode ? (
+              <>
+                <div className="sticky top-0 z-10 flex items-center justify-between gap-2 border-b border-border-subtle bg-surface-solid px-2.5 py-1.5">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={backToRootAtMenu}
+                      className="flex h-6 w-6 items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg-primary"
+                      title="返回 @ 菜单"
+                      aria-label="返回 @ 菜单"
+                    >
+                      <AppIcon name="arrow_back" size={14} />
+                    </button>
+                    <span className="truncate text-label font-medium text-fg-primary">选择历史对话</span>
+                    {remoteConvLoading && (
+                      <AppIcon name="progress_activity" size={12} className="shrink-0 animate-spin text-primary" />
+                    )}
+                  </div>
+                  <div className="flex shrink-0 items-center rounded-lg border border-border-subtle bg-surface-subtle p-0.5 text-caption">
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        setAtConvScope('workspace')
+                        setAtIndex(0)
+                      }}
+                      className={`rounded-md px-2 py-0.5 transition-colors ${
+                        atConvScope === 'workspace'
+                          ? 'bg-surface-solid text-primary font-medium shadow-sm'
+                          : 'text-fg-muted hover:text-fg-primary'
+                      }`}
+                    >
+                      当前工作区
+                    </button>
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        setAtConvScope('all')
+                        setAtIndex(0)
+                      }}
+                      className={`rounded-md px-2 py-0.5 transition-colors ${
+                        atConvScope === 'all'
+                          ? 'bg-surface-solid text-primary font-medium shadow-sm'
+                          : 'text-fg-muted hover:text-fg-primary'
+                      }`}
+                    >
+                      全部
+                    </button>
+                  </div>
+                </div>
+                {convCandidates.length === 0 ? (
+                  <div className="px-3 py-5 text-center text-caption text-fg-muted">
+                    <div>没有匹配的历史对话</div>
+                    {atConvScope === 'workspace' && (
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => setAtConvScope('all')}
+                        className="mt-1.5 text-primary hover:underline"
+                      >
+                        切换到「全部」工作区查找
+                      </button>
+                    )}
+                  </div>
                 ) : (
-                  <FileTypeIcon
-                    node={node}
-                    className={`w-3.5 h-3.5 ${node.gitIgnored ? 'opacity-65' : ''}`}
-                  />
+                  <div className="py-1">
+                    {convCandidates.map((hit, idx) => {
+                      const isForeign = Boolean(
+                        hit.cwd && workspacePath && normalizePath(hit.cwd) !== normalizePath(workspacePath)
+                      )
+                      const isAlreadyRef = referencedIdSet.has(hit.sessionId)
+                      return (
+                        <button
+                          key={hit.sessionId}
+                          type="button"
+                          data-active={idx === atIndex}
+                          onMouseEnter={() => setAtIndex(idx)}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => applyConversationMention(hit)}
+                          className={`w-full text-left px-3 py-2 flex items-start gap-2 transition-colors ${
+                            idx === atIndex ? 'bg-primary-fill/10' : 'hover:bg-surface-hover'
+                          }`}
+                        >
+                          <AppIcon
+                            name={hit.isFork ? 'git_branch' : 'chat'}
+                            size={14}
+                            className={`mt-0.5 shrink-0 ${hit.isFork ? 'text-primary' : 'text-fg-muted'}`}
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="truncate text-body font-medium text-fg-primary">
+                                {hit.title}
+                              </span>
+                              {isAlreadyRef && (
+                                <span className="shrink-0 rounded-full bg-primary-fill/10 px-1.5 py-0.5 text-tiny font-medium text-primary">
+                                  已引用
+                                </span>
+                              )}
+                            </div>
+                            {hit.snippet && (
+                              <div className="mt-0.5 truncate text-caption text-fg-muted">
+                                {hit.snippet}
+                              </div>
+                            )}
+                            <div className="mt-0.5 flex items-center gap-1.5 text-caption font-mono text-fg-muted/80">
+                              <span>{hit.updatedAt ? formatHistoryTime(hit.updatedAt) : ''}</span>
+                              <span>·</span>
+                              <span>{hit.sessionId.slice(0, 8)}</span>
+                              {isForeign && hit.cwd && (
+                                <span className="inline-flex items-center gap-1 truncate max-w-[140px]">
+                                  <AppIcon name="folder" size={12} className="shrink-0" />
+                                  <span className="truncate">{baseName(hit.cwd)}</span>
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </button>
+                      )
+                    })}
+                  </div>
                 )}
-                <span className={`truncate ${node.gitIgnored ? 'text-fg-muted' : 'text-fg-primary'}`}>
-                  {node.name}
-                </span>
-                <span className="truncate text-fg-muted text-caption font-mono">{node.path}</span>
-              </button>
-            ))}
+              </>
+            ) : (
+              <>
+                {showConvCategoryRow && (
+                  <button
+                    type="button"
+                    data-active={atIndex === 0}
+                    onMouseEnter={() => setAtIndex(0)}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={openConversationPickerFromRoot}
+                    className={`w-full text-left px-3 py-2 flex items-center gap-2 transition-colors ${
+                      atSuggestions.length > 0 ? 'border-b border-border-subtle/70 mb-0.5' : ''
+                    } ${atIndex === 0 ? 'bg-primary-fill/10' : 'hover:bg-surface-hover'}`}
+                  >
+                    <AppIcon name="forum" size={14} className="shrink-0 text-primary" />
+                    <span className="font-medium text-fg-primary shrink-0">引用历史对话</span>
+                    <span className="font-mono text-caption text-fg-muted truncate">@conversation</span>
+                    <AppIcon name="chevron_right" size={14} className="ml-auto shrink-0 text-fg-muted" />
+                  </button>
+                )}
+                {atSuggestions.map((node, idx) => {
+                  const rowIdx = showConvCategoryRow ? idx + 1 : idx
+                  return (
+                    <button
+                      key={node.id}
+                      type="button"
+                      data-active={rowIdx === atIndex}
+                      title={node.gitIgnored ? '已从 Git 忽略，不参与版本同步' : undefined}
+                      onMouseEnter={() => setAtIndex(rowIdx)}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => applyAtMention(node)}
+                      className={`w-full text-left px-3 py-1.5 flex items-center gap-2 transition-colors ${
+                        rowIdx === atIndex ? 'bg-primary-fill/10' : 'hover:bg-surface-hover'
+                      }`}
+                    >
+                      {node.isDirectory ? (
+                        <AppIcon
+                          name="folder"
+                          size={14}
+                          className={`shrink-0 text-accent-amber ${node.gitIgnored ? 'opacity-65' : ''}`}
+                        />
+                      ) : (
+                        <FileTypeIcon
+                          node={node}
+                          className={`w-3.5 h-3.5 ${node.gitIgnored ? 'opacity-65' : ''}`}
+                        />
+                      )}
+                      <span className={`truncate ${node.gitIgnored ? 'text-fg-muted' : 'text-fg-primary'}`}>
+                        {node.name}
+                      </span>
+                      <span className="truncate text-fg-muted text-caption font-mono">{node.path}</span>
+                    </button>
+                  )
+                })}
+              </>
+            )}
           </div>
         )}
 
@@ -740,6 +1089,8 @@ export function AgentComposer(): JSX.Element {
             ref={editorRef}
             value={composerInput}
             attachments={attachments}
+            referencedConversations={referencedConversations}
+            sessions={sessions}
             skills={skills}
             workspacePath={workspacePath}
             disabled={!isWorkspaceReady}
@@ -754,8 +1105,8 @@ export function AgentComposer(): JSX.Element {
                   ? '补充要求，可粘贴图片，Enter 排队执行，Shift+Enter 换行'
                   : '补充要求，Enter 排队执行，Shift+Enter 换行'
                 : supportsConfirmedImageInput
-                  ? '和 Agent 一起工作（Enter 发送，可粘贴图片，@ 引用文件）...'
-                  : '和 Agent 一起工作（Enter 发送，@ 引用文件）...'
+                  ? '和 Agent 一起工作（Enter 发送，可粘贴图片，@ 引用文件或对话）...'
+                  : '和 Agent 一起工作（Enter 发送，@ 引用文件或对话）...'
             }
           />
         </div>

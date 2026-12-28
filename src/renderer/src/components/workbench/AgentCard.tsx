@@ -93,6 +93,7 @@ function AgentCard({
   const currentCwd = useAgentSessionStore((s) => s.currentCwd)
   const pendingApprovals = useAgentSessionStore((s) => s.pendingApprovals)
   const setComposerInput = useAgentSessionStore((s) => s.setComposerInput)
+  const mentionConversation = useAgentSessionStore((s) => s.mentionConversation)
   const newSession = useAgentSessionStore((s) => s.newSession)
   const resumeSession = useAgentSessionStore((s) => s.resumeSession)
   const deleteSession = useAgentSessionStore((s) => s.deleteSession)
@@ -1010,6 +1011,7 @@ function AgentCard({
               onNewSession={handleNewSession}
               onSelectSession={handleSelectSession}
               onSelectActiveTask={handleSelectActiveTask}
+              onMentionConversation={mentionConversation}
               setRenameTarget={setRenameTarget}
               setDeleteTarget={setDeleteTarget}
             />

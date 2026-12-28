@@ -1,6 +1,6 @@
 import { mkdir, readFile, rm } from 'fs/promises'
 import { existsSync } from 'fs'
-import { join, dirname, basename } from 'path'
+import { join, dirname, basename, resolve } from 'path'
 import { homedir } from 'os'
 import { BrowserWindow, Notification, shell, type WebContents } from 'electron'
 import type Store from 'electron-store'
@@ -100,7 +100,27 @@ import { createDeferredToolsCatalogExtension } from '../extensions/deferredTools
 import { createMcpEnabledGuardExtension } from '../extensions/mcpEnabledGuard'
 import { createSystemPromptTrimExtension } from '../extensions/systemPromptTrim'
 import { createWorkbenchContextExtension } from '../extensions/workbenchContext'
-import { fileReadingGuidancePrompt, workerDelegationGuidancePrompt } from './agentGuidancePrompt'
+import {
+  createReferencedConversationsExtension,
+  REFERENCED_SESSION_GRANTS_CUSTOM_TYPE
+} from '../extensions/referencedConversations'
+import {
+  conversationRecallGuidancePrompt,
+  fileReadingGuidancePrompt,
+  workerDelegationGuidancePrompt
+} from './agentGuidancePrompt'
+import { AgentConversationRecallService } from './agent/AgentConversationRecallService'
+import { buildLiveSessionSnapshot } from './agent/conversationProjection'
+import { createConversationRecallTools } from './conversationRecallTools'
+import { extractConversationReferencesFromText } from '../../shared/utils/conversationRef'
+import type {
+  AgentConversationPickerHit,
+  AgentConversationPickerQuery,
+  AgentConversationRecallConfig,
+  AgentConversationRecallConfigView,
+  AgentConversationRecallIndexStats,
+  AgentReferencedConversation
+} from '../../shared/types/agentRecall'
 import { SubagentService, type ChildAssemblyParams, type ChildSessionHandle, type ParentHandle } from './SubagentService'
 import { createParentWorkerTools } from './subagentTools'
 import type { WorkerChangedPayload, WorkerMeta } from '../../shared/types/subagent'
@@ -194,6 +214,10 @@ export interface ActiveSessionEntry extends FileChangeSessionState {
   pendingEditorContext?: AgentEditorContext | null
   /** Last workbench context injected into this session's LLM transcript (for diff-only append). */
   lastInjectedEditorContext?: AgentEditorContext | null
+  /** Explicit `@conversation` session IDs authorized by the user for this session. */
+  explicitlyReferencedSessionIds?: Set<string>
+  /** Compact metadata block for user-referenced conversations staged for before_agent_start. */
+  pendingReferencedConversationsBlock?: string | null
   /** Last memory snapshot hash injected into this session's transcript (content-addressed re-injection). */
   lastInjectedMemoryHash?: string | null
   /** Pending skill-expanded prompts awaiting delivery/persistence, used to restore exact raw user text. */
@@ -289,6 +313,7 @@ interface PendingCompactionPrompt {
   streamingBehavior?: 'steer' | 'followUp'
   images?: Array<{ data: string; mimeType: string }>
   editorContext?: AgentEditorContext
+  referencedConversations?: AgentReferencedConversation[]
 }
 
 /**
@@ -318,6 +343,7 @@ export class AgentSessionService {
   private sessionNamingService: AgentSessionNamingService
   private modelApprovalCoordinator: AgentModelApprovalCoordinator
   private historyService: AgentSessionHistoryService
+  private readonly recallService: AgentConversationRecallService
   private readonly providers: AgentProviderService
   private readonly catalog: AgentModelCatalog
   private connectivityService: ModelConnectivityService
@@ -326,6 +352,8 @@ export class AgentSessionService {
   private computerUseIndicator: ComputerUseIndicator
   private flowProxyResolver: (() => Promise<string | null>) | null = null
   private cachedFlowProxyUrl: string | null = null
+  private agentReachProxyResolver: (() => Promise<string | null>) | null = null
+  private cachedAgentReachProxyUrl: string | null = null
   private mcpCredentialStore: KernelMcpCredentialStore | null = null
   private mcpBridgeError: string | null = null
   private defaultBaseUrls = new Map<string, string>()
@@ -827,6 +855,94 @@ export class AgentSessionService {
     return tools as unknown[]
   }
 
+  private async createRecallToolSet(sessionId: string, cwd: string): Promise<unknown[]> {
+    const tools = await createConversationRecallTools(this.recallService, {
+      callerSessionId: sessionId,
+      callerCwd: cwd,
+      callerRole: 'main',
+      getExplicitlyReferencedSessionIds: () =>
+        this.activeSessions.get(sessionId)?.explicitlyReferencedSessionIds ?? new Set<string>()
+    })
+    return tools as unknown[]
+  }
+
+  private loadExplicitlyReferencedSessionIds(sessionManager: HistorySessionManagerLike): Set<string> {
+    const grants = new Set<string>()
+    try {
+      for (const entry of sessionManager.getBranch()) {
+        if (entry.type === 'custom' && entry.customType === REFERENCED_SESSION_GRANTS_CUSTOM_TYPE) {
+          const data = entry.data as { sessionIds?: unknown } | undefined
+          if (Array.isArray(data?.sessionIds)) {
+            for (const id of data.sessionIds) {
+              if (typeof id === 'string' && id.trim()) grants.add(id.trim())
+            }
+          }
+        }
+      }
+    } catch {
+      // Best-effort grant hydration
+    }
+    return grants
+  }
+
+  private async stageReferencedConversations(
+    active: ActiveSessionEntry,
+    promptText: string,
+    referencedConversations?: AgentReferencedConversation[]
+  ): Promise<void> {
+    const textIds = extractConversationReferencesFromText(promptText)
+    const explicitIds = (referencedConversations ?? []).map((r) => r.sessionId).filter(Boolean)
+    const combined = [...new Set([...explicitIds, ...textIds])]
+    if (combined.length === 0) {
+      active.pendingReferencedConversationsBlock = null
+      return
+    }
+    const result = await this.recallService.buildReferencedConversationContextBlock(
+      active.cwd,
+      combined
+    )
+    if (result.authorizedIds.length > 0) {
+      active.explicitlyReferencedSessionIds ??= new Set()
+      const newlyAdded: string[] = []
+      for (const id of result.authorizedIds) {
+        if (!active.explicitlyReferencedSessionIds.has(id)) {
+          active.explicitlyReferencedSessionIds.add(id)
+          newlyAdded.push(id)
+        }
+      }
+      if (newlyAdded.length > 0) {
+        try {
+          active.session.sessionManager.appendCustomEntry(REFERENCED_SESSION_GRANTS_CUSTOM_TYPE, {
+            sessionIds: newlyAdded
+          })
+        } catch {
+          // Best-effort persistence across resume/fork
+        }
+      }
+    }
+    active.pendingReferencedConversationsBlock = result.contextBlock
+  }
+
+  public getConversationRecallConfig(): AgentConversationRecallConfigView {
+    return this.recallService.getConfigView()
+  }
+
+  public setConversationRecallConfig(
+    patch: Partial<AgentConversationRecallConfig>
+  ): AgentConversationRecallConfigView {
+    return this.recallService.setConfig(patch)
+  }
+
+  public rebuildConversationRecallIndex(): Promise<AgentConversationRecallIndexStats> {
+    return this.recallService.rebuildIndex()
+  }
+
+  public searchConversationsForPicker(
+    params: AgentConversationPickerQuery
+  ): Promise<AgentConversationPickerHit[]> {
+    return this.recallService.searchForPicker(params)
+  }
+
   // 会话/面板级配置持久化：按 会话级 → 面板级 → 旧全局 回落，
   // 迁移期仍写入旧全局键，保证老会话可恢复。
   private readScoped<T>(
@@ -968,6 +1084,47 @@ export class AgentSessionService {
       loadRawUserInputsFromSession
     })
 
+    this.recallService = new AgentConversationRecallService({
+      sessionsDir: this.sessionsDir,
+      findSessionFile: (sessionId) => this.findSessionFile(sessionId),
+      getStoreValue: (key) => this.store.get(key),
+      setStoreValue: (key, value) => {
+        this.store.set(key, value)
+      },
+      liveProvider: {
+        getLiveSnapshot: (sessionId) => {
+          const active = this.activeSessions.get(sessionId)
+          if (!active || active.workerOwned) return null
+          try {
+            const sm = active.session.sessionManager
+            const branch = sm.getBranch()
+            return buildLiveSessionSnapshot({
+              sessionId,
+              filePath: sm.getSessionFile() ?? '',
+              cwd: active.cwd,
+              title: active.title,
+              sessionName: sm.getSessionName(),
+              branch,
+              leafId: sm.getLeafId() ?? null,
+              rawInputs: active.rawUserInputByEntryId,
+              createdAt: active.createdAt,
+              updatedAt: active.updatedAt,
+              isRunning: Boolean(active.isRunning || active.session.isStreaming)
+            })
+          } catch {
+            return null
+          }
+        },
+        listLiveSessionIds: () => {
+          const ids: string[] = []
+          for (const [id, entry] of this.activeSessions.entries()) {
+            if (!entry.workerOwned) ids.push(id)
+          }
+          return ids
+        }
+      }
+    })
+
     this.sessionNamingService = new AgentSessionNamingService({
       store,
       sessionsDir: this.sessionsDir,
@@ -981,7 +1138,8 @@ export class AgentSessionService {
       getActiveSession: (sessionId) => this.activeSessions.get(sessionId),
       extractUserText,
       findSessionFile: (sessionId) => this.findSessionFile(sessionId),
-      listSessions: () => this.listSessions()
+      listSessions: () => this.listSessions(),
+      onSessionRenamed: (sessionId) => this.recallService.markSessionDirty(sessionId)
     })
 
     this.modelApprovalCoordinator = new AgentModelApprovalCoordinator({
@@ -1046,6 +1204,7 @@ export class AgentSessionService {
         join(this.agentDir, 'bin'),
         join(this.agentDir, 'plugins'),
         ...(this.flowProfileProtectedRoots()),
+        ...(this.agentReachProtectedRoots()),
         this.store.path,
         join(dirname(this.store.path), 'Partitions')
       ],
@@ -1347,6 +1506,15 @@ export class AgentSessionService {
           const entry = this.activeSessions.get(sessionId)
           if (entry) entry.lastInjectedMemoryHash = hash
         }
+      }),
+      createReferencedConversationsExtension({
+        consumePendingBlock: () => {
+          const entry = this.activeSessions.get(sessionId)
+          if (!entry) return undefined
+          const block = entry.pendingReferencedConversationsBlock
+          entry.pendingReferencedConversationsBlock = undefined
+          return block
+        }
       })
     ]
 
@@ -1386,7 +1554,8 @@ export class AgentSessionService {
     const needsHook =
       nodeHostExe !== null ||
       (multideckHostExe !== null && cliBundle !== null) ||
-      this.flowProxyResolver !== null
+      this.flowProxyResolver !== null ||
+      this.agentReachProxyResolver !== null
     const spawnHook = needsHook
       ? (context: { command: string; cwd: string; env: NodeJS.ProcessEnv }) => {
           const lines: string[] = []
@@ -1403,6 +1572,17 @@ export class AgentSessionService {
             for (const key of ['HTTPS_PROXY', 'HTTP_PROXY', 'GFLOW_CLI_BROWSER_PROXY']) {
               if (!envCopy[key] || !envCopy[key]?.trim()) {
                 envCopy[key] = this.cachedFlowProxyUrl
+                changed = true
+              }
+            }
+            if (changed) nextEnv = envCopy
+          }
+          if (this.cachedAgentReachProxyUrl && /\bagent-reach(?:\.cmd|\.exe)?\b/i.test(context.command)) {
+            const envCopy: NodeJS.ProcessEnv = nextEnv === context.env ? { ...context.env } : nextEnv
+            let changed = false
+            for (const key of ['HTTPS_PROXY', 'HTTP_PROXY']) {
+              if (!envCopy[key] || !envCopy[key]?.trim()) {
+                envCopy[key] = this.cachedAgentReachProxyUrl
                 changed = true
               }
             }
@@ -1495,6 +1675,7 @@ export class AgentSessionService {
     this.modelRegistry = new ModelRegistry(this.modelRuntime)
 
     await this.providers.initialize()
+    this.recallService.scheduleInitialSync(1500)
   }
 
   /** 安装级稳定设备 ID（pi 内核要求 UUID）；持久化到 agentDir/settings.json 的全局 deviceId 字段。 */
@@ -2016,6 +2197,33 @@ export class AgentSessionService {
     return typeof command === 'string' && /\b(?:gflow|gflow-cli)(?:\.cmd|\.exe)?\b/i.test(command)
   }
 
+  private agentReachProtectedRoots(): string[] {
+    const roots = new Set<string>([join(homedir(), '.agent-reach')])
+    const explicitHome = process.env.HOME?.trim()
+    if (explicitHome) roots.add(join(resolve(explicitHome), '.agent-reach'))
+    return [...roots]
+  }
+
+  public setAgentReachProxyResolver(resolver: () => Promise<string | null>): void {
+    this.agentReachProxyResolver = resolver
+    void this.refreshAgentReachProxyUrl()
+  }
+
+  private async refreshAgentReachProxyUrl(): Promise<void> {
+    if (!this.agentReachProxyResolver) return
+    try {
+      this.cachedAgentReachProxyUrl = await this.agentReachProxyResolver()
+    } catch {
+      this.cachedAgentReachProxyUrl = null
+    }
+  }
+
+  private isAgentReachCliCommand(toolName: string, args: Record<string, unknown>): boolean {
+    if (!SHELL_TOOLS.has(toolName)) return false
+    const command = args.command ?? args.cmd ?? args.script
+    return typeof command === 'string' && /\bagent-reach(?:\.cmd|\.exe)?\b/i.test(command)
+  }
+
   private isCuaDriverCommand(toolName: string, args: Record<string, unknown>): boolean {
     if (!SHELL_TOOLS.has(toolName)) return false
     const command = args.command ?? args.cmd ?? args.script
@@ -2137,6 +2345,9 @@ export class AgentSessionService {
       if (this.isFlowCliCommand(toolName, args)) {
         await this.refreshFlowProxyUrl()
       }
+      if (this.isAgentReachCliCommand(toolName, args)) {
+        await this.refreshAgentReachProxyUrl()
+      }
       if (this.isCuaDriverCommand(toolName, args)) {
         const ready = await this.cuaDriverHost.start()
         if (!ready) {
@@ -2247,6 +2458,7 @@ export class AgentSessionService {
         }
         if (event.type === 'agent_settled' && !worker) {
           this.maybeNotifyRunSettled(sessionId, active, Boolean((event as { aborted?: boolean }).aborted))
+          this.recallService.markSessionDirty(sessionId)
         }
         if (event.type === 'compaction_end') {
           // 自动压缩路径在 finally 才清理控制器（emit compaction_end 在前），
@@ -2367,7 +2579,10 @@ export class AgentSessionService {
       createdAt: Date.now(),
       updatedAt: Date.now(),
       unsubscribe,
-      rawUserInputByEntryId: loadRawUserInputsFromSession(session.sessionManager)
+      rawUserInputByEntryId: loadRawUserInputsFromSession(session.sessionManager),
+      explicitlyReferencedSessionIds: worker
+        ? undefined
+        : this.loadExplicitlyReferencedSessionIds(session.sessionManager)
     }
     if (worker) {
       entry.workerOwned = { workerId: worker.workerId }
@@ -2473,7 +2688,7 @@ export class AgentSessionService {
     const resourceLoader = new AgentResourceLoader({
       cwd: resolvedCwd,
       agentDir: this.agentDir,
-      appendSystemPrompt: [envPrompt, fileReadingGuidancePrompt(), memorySystemPrompt(), workerDelegationGuidancePrompt()],
+      appendSystemPrompt: [envPrompt, fileReadingGuidancePrompt(), memorySystemPrompt(), workerDelegationGuidancePrompt(), conversationRecallGuidancePrompt()],
       extraSkillDirs: this.workspaceConfigService.getExtraSkillDirs(),
       bundledSkillDirs: this.workspaceConfigService.getBundledSkillDirs(),
       disabledSkillNames: this.workspaceConfigService.getDisabledSkills(),
@@ -2497,6 +2712,7 @@ export class AgentSessionService {
         .concat(await createBrowserUseTools(saveAsset, join(this.agentDir, 'browser-shots', 'downloads'), resolvedCwd, true, sessionId))
         .concat(await createWebAiTools(resolvedCwd) as never[])
         .concat(await this.createParentWorkerToolSet(sessionId) as never[])
+        .concat(await this.createRecallToolSet(sessionId, resolvedCwd) as never[])
     })
 
     await this.bindMcpExtensions(sessionId, session)
@@ -2598,7 +2814,7 @@ export class AgentSessionService {
     const resourceLoader = new AgentResourceLoader({
       cwd,
       agentDir: this.agentDir,
-      appendSystemPrompt: [envPrompt, fileReadingGuidancePrompt(), memorySystemPrompt(), workerDelegationGuidancePrompt()],
+      appendSystemPrompt: [envPrompt, fileReadingGuidancePrompt(), memorySystemPrompt(), workerDelegationGuidancePrompt(), conversationRecallGuidancePrompt()],
       extraSkillDirs: this.workspaceConfigService.getExtraSkillDirs(),
       bundledSkillDirs: this.workspaceConfigService.getBundledSkillDirs(),
       disabledSkillNames: this.workspaceConfigService.getDisabledSkills(),
@@ -2626,6 +2842,7 @@ export class AgentSessionService {
         .concat(await createBrowserUseTools(saveAsset, join(this.agentDir, 'browser-shots', 'downloads'), cwd, externalImages, sessionId))
         .concat(await createWebAiTools(cwd) as never[])
         .concat(await this.createParentWorkerToolSet(sessionId) as never[])
+        .concat(await this.createRecallToolSet(sessionId, cwd) as never[])
     })
 
     await this.bindMcpExtensions(sessionId, session)
@@ -2750,7 +2967,8 @@ export class AgentSessionService {
     attachments?: string[],
     streamingBehavior?: 'steer' | 'followUp',
     images?: Array<{ data: string; mimeType: string }>,
-    editorContext?: AgentEditorContext
+    editorContext?: AgentEditorContext,
+    referencedConversations?: AgentReferencedConversation[]
   ): Promise<void> {
     let active = this.touchActiveSession(sessionId)
     if (!active) {
@@ -2766,7 +2984,7 @@ export class AgentSessionService {
     // 用户消息不能丢：暂存完整入参，待 compaction_end 后按序补发。
     if (active.session.isCompacting) {
       active.pendingCompactionPrompts ??= []
-      active.pendingCompactionPrompts.push({ promptText, attachments, streamingBehavior, images, editorContext })
+      active.pendingCompactionPrompts.push({ promptText, attachments, streamingBehavior, images, editorContext, referencedConversations })
       return
     }
 
@@ -2775,7 +2993,7 @@ export class AgentSessionService {
     // 会各自触发 abort 互相踩踏；preflight 窗口（isStreaming 尚未置位）同理。
     // promptLocked 在执行点重新评估 isStreaming/压缩/相位，时序竞争全部收敛。
     const run = (active.interruptChain ?? Promise.resolve()).then(() =>
-      this.promptLocked(sessionId, promptText, attachments, streamingBehavior, images, editorContext)
+      this.promptLocked(sessionId, promptText, attachments, streamingBehavior, images, editorContext, referencedConversations)
     )
     active.interruptChain = run.then(
       () => undefined,
@@ -2792,7 +3010,8 @@ export class AgentSessionService {
     attachments?: string[],
     streamingBehavior?: 'steer' | 'followUp',
     images?: Array<{ data: string; mimeType: string }>,
-    editorContext?: AgentEditorContext
+    editorContext?: AgentEditorContext,
+    referencedConversations?: AgentReferencedConversation[]
   ): Promise<void> {
     let active = this.touchActiveSession(sessionId)
     if (!active) {
@@ -2805,7 +3024,7 @@ export class AgentSessionService {
 
     if (active.session.isCompacting) {
       active.pendingCompactionPrompts ??= []
-      active.pendingCompactionPrompts.push({ promptText, attachments, streamingBehavior, images, editorContext })
+      active.pendingCompactionPrompts.push({ promptText, attachments, streamingBehavior, images, editorContext, referencedConversations })
       return
     }
 
@@ -2821,7 +3040,7 @@ export class AgentSessionService {
 
     if (active.session.isCompacting) {
       active.pendingCompactionPrompts ??= []
-      active.pendingCompactionPrompts.push({ promptText, attachments, streamingBehavior, images, editorContext })
+      active.pendingCompactionPrompts.push({ promptText, attachments, streamingBehavior, images, editorContext, referencedConversations })
       return
     }
 
@@ -2834,7 +3053,7 @@ export class AgentSessionService {
       streamingBehavior !== 'followUp' &&
       ((active.session.isStreaming && active.agentPhase === 'llm') || active.session.isRetrying)
     if (canInterruptForSteer) {
-      const interrupted = await this.tryInterruptSteer(sessionId, active, promptText, attachments, images, editorContext)
+      const interrupted = await this.tryInterruptSteer(sessionId, active, promptText, attachments, images, editorContext, referencedConversations)
       if (interrupted) return
     }
     if (
@@ -2855,6 +3074,8 @@ export class AgentSessionService {
           isDirty: Boolean(editorContext?.isDirty)
         }
       : null
+
+    await this.stageReferencedConversations(active, promptText, referencedConversations)
 
     // 入站计数：从这里到 run 真正启动（或失败）的窗口内，pi 的 isIdle 始终为 true，
     // 挂起的手动压缩若只看 isIdle 会在 preflight 中途与即将到来的 run 并发。
@@ -3183,7 +3404,8 @@ export class AgentSessionService {
     promptText: string,
     attachments: string[] | undefined,
     images: Array<{ data: string; mimeType: string }> | undefined,
-    editorContext?: AgentEditorContext
+    editorContext?: AgentEditorContext,
+    referencedConversations?: AgentReferencedConversation[]
   ): Promise<boolean> {
     // 只打断纯生成：一旦本回合已经发起过工具调用，说明 LLM 正在编排动作链，
     // 打断会把用户意图插进半成品计划中间，且工具批通常很快完成——不值得。
@@ -3240,7 +3462,8 @@ export class AgentSessionService {
         attachments,
         streamingBehavior: 'steer',
         images,
-        editorContext
+        editorContext,
+        referencedConversations
       })
       // 暂存的排队消息不丢：追加到压缩队列尾部，compaction_end 后按序补发。
       // steering 先于 followUp 恢复投递顺序（与内核注入优先级一致）。
@@ -3278,6 +3501,8 @@ export class AgentSessionService {
         finalPrompt = `${finalPrompt}\n\n${unreferenced.map((f) => `@${f}`).join(' ')}`
       }
     }
+    await this.stageReferencedConversations(entry, promptText, referencedConversations)
+
     const normalized = await this.normalizeSkillCommands(entry.session, finalPrompt)
     finalPrompt = normalized.prompt
 
@@ -3646,6 +3871,7 @@ export class AgentSessionService {
     }
     active.interruptCheckpoint = undefined
     active.lastInjectedEditorContext = undefined
+    this.recallService.markSessionDirty(sessionId)
     // rewind 改写历史后 append-only 假设失效，记忆快照注入状态置为 force：
     // 下一回合无论内容是否变化都按当前真实状态强制重注一次，
     // 覆盖"残留旧快照但哈希巧合相同/记忆已清空"的全部剧本。
@@ -3755,7 +3981,7 @@ export class AgentSessionService {
     const resourceLoader = new AgentResourceLoader({
       cwd,
       agentDir: this.agentDir,
-      appendSystemPrompt: [envPrompt, fileReadingGuidancePrompt(), memorySystemPrompt(), workerDelegationGuidancePrompt()],
+      appendSystemPrompt: [envPrompt, fileReadingGuidancePrompt(), memorySystemPrompt(), workerDelegationGuidancePrompt(), conversationRecallGuidancePrompt()],
       extraSkillDirs: this.workspaceConfigService.getExtraSkillDirs(),
       bundledSkillDirs: this.workspaceConfigService.getBundledSkillDirs(),
       disabledSkillNames: this.workspaceConfigService.getDisabledSkills(),
@@ -3782,6 +4008,7 @@ export class AgentSessionService {
         .concat(await createBrowserUseTools(saveAsset, join(this.agentDir, 'browser-shots', 'downloads'), cwd, true, newSessionId))
         .concat(await createWebAiTools(cwd) as never[])
         .concat(await this.createParentWorkerToolSet(newSessionId) as never[])
+        .concat(await this.createRecallToolSet(newSessionId, cwd) as never[])
     })
 
     await this.bindMcpExtensions(newSessionId, forkedSession)
@@ -3824,6 +4051,7 @@ export class AgentSessionService {
     }
 
     const inheritedMessageCount = this.countRenderableContextMessages(forkedSession.sessionManager)
+    this.recallService.markSessionDirty(newSessionId)
     const forkOrigin: AgentForkOrigin = {
       parentSessionId: sessionId,
       parentSessionTitle: sourceTitle,
@@ -3917,8 +4145,10 @@ export class AgentSessionService {
     // 磁盘无独立 GC，生命周期跟随父会话——文件已删目录犹存同样是孤儿占盘。
     for (const workerSessionId of workerSessionIds) {
       this.historyService.invalidateSessionCache({ sessionId: workerSessionId })
+      this.recallService.removeSession(workerSessionId)
       await rm(join(this.sessionsDir, workerSessionId), { recursive: true, force: true }).catch(() => undefined)
     }
+    this.recallService.removeSession(sessionId)
 
     const current = this.store.get('agent_current_session')
     if (current === sessionId) {
@@ -3944,8 +4174,9 @@ export class AgentSessionService {
     return this.historyService.findSessionFile(sessionId)
   }
 
-  public renameSession(sessionId: string, name: string): Promise<void> {
-    return this.historyService.renameSession(sessionId, name)
+  public async renameSession(sessionId: string, name: string): Promise<void> {
+    await this.historyService.renameSession(sessionId, name)
+    this.recallService.markSessionDirty(sessionId)
   }
 
   private resolveLiveSessionTitle(sessionId: string, active: HistoryActiveSessionHandle): string {
@@ -4294,7 +4525,7 @@ export class AgentSessionService {
             }
           } else {
             const replayBehavior = active.session.isStreaming ? ('followUp' as const) : item.streamingBehavior
-            await this.prompt(sessionId, item.promptText, item.attachments, replayBehavior, item.images, item.editorContext)
+            await this.prompt(sessionId, item.promptText, item.attachments, replayBehavior, item.images, item.editorContext, item.referencedConversations)
           }
           // 投递成功才出队；若期间被压缩拦截重新入队（重试链竞态），新副本在队尾，
           // 此处 shift 掉的仍是队首原本，消息总量不变。
@@ -4664,6 +4895,7 @@ export class AgentSessionService {
     this.activeSessions.clear()
     getBrowserUseService()?.endAllControlSessions()
     this.historyService.clearCaches()
+    this.recallService.dispose()
     await withTimeout(this.computerUseIndicator.dispose())
     await withTimeout(this.cuaDriverHost.dispose())
     this.providers.dispose()

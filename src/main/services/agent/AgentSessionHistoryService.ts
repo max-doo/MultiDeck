@@ -7,11 +7,11 @@ import {
   FORK_ORIGIN_CUSTOM_TYPE,
   USER_RAW_INPUT_CUSTOM_TYPE,
   WORKER_ORIGIN_CUSTOM_TYPE,
-  collapseExpandedSkillBlocks,
   type ForkOriginCustomData,
   type SessionListItem,
   type UserRawInputCustomData
 } from './sessionFormat'
+import { projectConversationMessages } from './conversationProjection'
 
 const SESSION_HEADER_PEEK_BYTES = 8192
 
@@ -129,7 +129,7 @@ export class AgentSessionHistoryService {
   }
 
   /**
-   * 从分支消息序列中生成"复制对话"用的精简文本：每个用户回合只保留
+   * 从分支消息序列中生成"复制对话"用的精简文本：复用统一会话投影，每个用户回合只保留
    * 用户 query 与该回合内最后一个带非空文本的 assistant 消息。
    */
   public buildExportTranscript(
@@ -137,46 +137,15 @@ export class AgentSessionHistoryService {
     entries: Array<{ id?: string; type?: string; message?: { role?: string; content?: unknown } }>,
     rawInputs?: Map<string, string>
   ): string {
-    const extractText = (content: unknown): string => {
-      if (typeof content === 'string') return content.trim()
-      if (!Array.isArray(content)) return ''
-      return content
-        .filter(
-          (part): part is { type: 'text'; text: string } =>
-            !!part && typeof part === 'object' && (part as { type?: string }).type === 'text'
-        )
-        .map((part) => part.text)
-        .join('')
-        .trim()
-    }
-
-    interface Turn {
-      query: string
-      answer: string
-    }
-    const turns: Turn[] = []
-    let current: Turn | null = null
-    for (const entry of entries) {
-      if (entry.type !== 'message') continue
-      const role = entry.message?.role
-      if (role === 'user') {
-        const recorded = entry.id ? rawInputs?.get(entry.id) : undefined
-        const query = recorded ?? collapseExpandedSkillBlocks(extractText(entry.message?.content))
-        if (!query) continue
-        current = { query, answer: '' }
-        turns.push(current)
-      } else if (role === 'assistant' && current) {
-        const text = extractText(entry.message?.content)
-        // 同一回合内后面的非空文本覆盖前面的：最后一段才是 final answer。
-        if (text) current.answer = text
-      }
-    }
-
+    const projected = projectConversationMessages(entries, rawInputs, { redact: false })
     const parts: string[] = [`<conversation title="${title || '新对话'}">`]
-    for (const turn of turns) {
-      parts.push(`<user_query>\n${turn.query}\n</user_query>`)
-      if (turn.answer) {
-        parts.push(`<assistant_final_answer>\n${turn.answer}\n</assistant_final_answer>`)
+    for (const msg of projected) {
+      if (msg.role === 'user') {
+        if (msg.imageCount > 0 && msg.text === `[附带 ${msg.imageCount} 张图片]`) continue
+        parts.push(`<user_query>\n${msg.text}\n</user_query>`)
+      } else if (msg.role === 'assistant') {
+        if (!msg.text || (msg.incomplete && msg.text.startsWith('[回复未完成 ('))) continue
+        parts.push(`<assistant_final_answer>\n${msg.text}\n</assistant_final_answer>`)
       }
     }
     parts.push('</conversation>')

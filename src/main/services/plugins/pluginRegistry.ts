@@ -96,6 +96,48 @@ const PLUGINS: PluginManifest[] = [
     version: 1
   },
   {
+    id: 'agent-reach',
+    name: 'Agent Reach',
+    vendor: 'Agent Reach',
+    category: 'search',
+    description: '零 API 费只读抓取与检索小红书、B 站、YouTube、Reddit、X、GitHub、V2EX、雪球等 14 个平台。',
+    icon: 'agent_reach',
+    carrier: 'cli',
+    cliRuntime: {
+      binaryName: 'agent-reach',
+      pinnedVersion: '1.6.3-portable.1',
+      assets: {
+        'win32-x64': {
+          url: 'https://github.com/max-doo/multideck-agent-reach-cli/releases/download/v1.6.3-portable.1/agent-reach-1.6.3-portable.1-win32-x64.zip',
+          sha256: '63dd087b94793d1b1391b9e36a82602b96a70bc0205524f79391b682b60656ef',
+          archiveType: 'zip',
+          binaryRelPath: 'agent-reach.cmd',
+          layout: 'directory',
+          maxExtractedFiles: 12000
+        },
+        'linux-x64': {
+          url: 'https://github.com/max-doo/multideck-agent-reach-cli/releases/download/v1.6.3-portable.1/agent-reach-1.6.3-portable.1-linux-x64.tar.gz',
+          sha256: '15a784bb3a0a77487807528da0eb2c3fac5fdca5fa65af704b95a01ce800b2fb',
+          archiveType: 'tar.gz',
+          binaryRelPath: 'agent-reach',
+          layout: 'directory',
+          maxExtractedFiles: 12000
+        }
+      },
+      probeCmd: ['version'],
+      statusTimeoutMs: 30_000,
+      stopCmd: ['browser', 'stop'],
+      injectSystemProxy: true,
+      proxyProbeUrl: 'https://github.com',
+      proxyEnvNames: ['HTTPS_PROXY', 'HTTP_PROXY'],
+      setupHint: '安装后即可直接查询 GitHub、YouTube、V2EX、雪球与公开网页；首次在对话中启用小红书、B 站、X、Reddit 等平台时，Agent 会按需引导执行 add/login 并在 ~/.agent-reach/ 下载附加组件或专用浏览器。',
+      bypassWarning: 'bypass 模式下，只读抓取与查询可直接执行；add/remove/login/logout/configure/setup/update/uninstall/transcribe 等修改环境、下载组件、变更登录态或付费转录命令仍需人工确认。'
+    },
+    skills: ['agent-reach'],
+    auth: { modeId: 'local', label: '本地运行', kind: 'none' },
+    version: 1
+  },
+  {
     id: 'firecrawl',
     name: 'Firecrawl',
     vendor: 'Firecrawl',
